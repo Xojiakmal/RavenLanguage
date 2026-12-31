@@ -75,6 +75,7 @@ extern "Raven" "raven/socket.h" {
     fn _ws_leave(id: int, topic: str) -> void
     fn _ws_publish(topic: str, text: str) -> void
     fn _ws_close(id: int) -> void
+    fn _ws_begin(id: int) -> void
     fn _ws_end(id: int, code: int, why: str) -> void
 }
 
@@ -401,6 +402,7 @@ fn app[S](state: S) -> App[S] {
 fn App[S]._note(inout self, good: bool) {
     if good { return }
     let e = _error()
+    if self.port() != 0 { panic(e) }
     if self._wrong == "" { self._wrong = e }
 }
 
@@ -593,7 +595,7 @@ fn _finish(r: Req, rep: Reply) -> bool {
         _send(500, "")
         return true
     }
-    if rep._kind == 1 and not _open(rep._path) { return false }
+    if rep._kind != 0 and not _open(rep._path) { return false }
     for k, v in rep.headers { _header(k, v) }
     let secure = if r.https { "; Secure" } else { "" }
     for c in rep._cookies { _header("Set-Cookie", "{c}{secure}") }
@@ -664,6 +666,7 @@ fn _start_socket[S](app: App[S], r: Req, id: int) -> bool {
 }
 
 fn _socket[S](f: fn(Req, S, Socket) -> Result[void], r: Req, s: S, ws: Socket) {
+    _ws_begin(ws._id)
     match _try_socket(f, r, s, ws) {
         some(x) => {
             match x {

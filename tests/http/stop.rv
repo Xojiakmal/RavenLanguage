@@ -1,0 +1,56 @@
+import fs
+import os
+import web
+
+struct St { apps: Channel[web.App[St]], kept: Channel[web.Reply], port: int }
+
+fn slow(r: web.Req, s: int) -> Result[web.Reply] {
+    os.sleep(1.0)
+    return web.text(200, "tugadi")
+}
+
+fn port(r: web.Req, s: St) -> Result[web.Reply] { return web.text(200, "port={s.port}.") }
+
+fn close(r: web.Req, s: St) -> Result[web.Reply] {
+    match s.apps.recv() {
+        some(a) => { a.close() }
+        none => {}
+    }
+    return web.text(200, "yopildi")
+}
+
+fn live(r: web.Req, s: St, ws: web.Socket) -> Result[void] {
+    ws.recv()
+    close(r, s)?
+    return ok()
+}
+
+fn keep(r: web.Req, s: St, next: web.Next[St]) -> Result[web.Reply] {
+    let rep = next.run(r, s)?
+    s.kept.send(rep)
+    return ok(rep)
+}
+
+fn again(r: web.Req, s: St) -> Result[web.Reply] { return ok(s.kept.recv().or_else(web.text(500, "")?)) }
+
+fn main() -> Result[void] {
+    var a = web.app(0)
+    a.get("/", slow)
+    a.start(0)?
+    let apps: Channel[web.App[St]] = channel(1)
+    var b = web.app(St(apps: apps, kept: channel(1), port: a.port()))
+    b.use_at("/s", keep)
+    b.get("/port", port)
+    b.get("/close", close)
+    b.get("/again", again)
+    b.ws("/live", live)
+    b.static("/s", "public")?
+    apps.send(b)
+    b.run(0)?
+    if b.start(0).is_ok() { panic("ikki marta ishga tushdi") }
+    if fs.exists("kut") {
+        fs.remove("kut")?
+        os.sleep(60.0)
+    }
+    return ok()
+}

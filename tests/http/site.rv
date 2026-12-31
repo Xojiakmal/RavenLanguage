@@ -62,6 +62,8 @@ fn form(r: web.Req, s: St) -> Result[web.Reply] {
 
 fn saved(r: web.Req, s: St) -> Result[web.Reply] { return web.file("uploads/{r.params["name"]}") }
 
+fn doc(r: web.Req, s: St) -> Result[web.Reply] { return web.file("public/{r.params["yol"]}") }
+
 fn login(r: web.Req, s: St) -> Result[web.Reply] {
     web.allow("login {r.ip}", 3, 60)?
     var rep = web.redirect("/me")?
@@ -129,12 +131,17 @@ fn main() -> Result[void] {
     app.cors = ["https://ok.uz"]
     app.use(head)
     app.use_at("/admin", admin)
+    app.use_at("/f/docs", admin)
+    app.use_at("/g/docs", admin)
     app.get("/", home)
     app.get("/notes/:id", show)
     app.get("/notes/new", fresh)
     app.post("/notes", create)
     app.get("/notes", list)
     app.get("/echo/:a/*rest", echo)
+    app.get("/f/*yol", doc)
+    app.get("/f", fresh)
+    app.get("/g/:yol", doc)
     app.get("/admin", echo)
     app.get("/admin/x", echo)
     app.get("/boom", boom)

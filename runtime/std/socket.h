@@ -537,6 +537,13 @@ static int64_t web_ws_open(int64_t most, int64_t max) {
     return id;
 }
 
+// Ulanish oqimi boshlandi.
+static void web_ws_begin(int64_t id) {
+    Ws* w = ws_ref(id);
+    web_home = w->app;
+    ws_unref(w);
+}
+
 // Handler tugadi: qolgan xabarlar va Close yuboriladi, mijozning javobi biroz kutiladi.
 static void web_ws_end(int64_t id, int64_t code, RvStr* why) {
     int n = sq_abandon();

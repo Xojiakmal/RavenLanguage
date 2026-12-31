@@ -773,6 +773,13 @@ fn web_wire() {
     s.expect("GET /%61dmin/x", "", 403, &[]);
     s.expect("GET /admin/", "", 403, &[]);
     s.expect("GET /admin/x\nX-Key: kalit", "", 200, &[]);
+    s.expect("GET /f", "", 200, &["aniq yo'l"]);
+    s.expect("GET /f/a.css", "", 200, &["body{}"]);
+    // `web.file` uchun bir xil bo'lgan yo'llar middleware'ni aylanib o'tmaydi.
+    for same in ["f/docs", "f/./docs", "f//docs", "f/%2e/docs", "f/docs%2F.", "g/docs%2Findex.html", "g/.%2Fdocs%2Findex.html"] {
+        s.expect(&format!("GET /{same}/index.html"), "", 403, &[]);
+        s.expect(&format!("GET /{same}"), "", 403, &[]);
+    }
 
     // JSON va formalar.
     let form = "\nContent-Type: application/x-www-form-urlencoded";
@@ -795,6 +802,7 @@ fn web_wire() {
     let tag = r.lines().find_map(|l| l.strip_prefix("ETag: ")).unwrap();
     s.expect(&format!("GET /s/a.css\nIf-None-Match: {tag}"), "", 304, &[]);
     assert!(s.expect("GET /s/a.css\nRange: bytes=1-3", "", 206, &["Content-Range: bytes 1-3/7"]).ends_with("\r\n\r\nody"));
+    s.expect("HEAD /s/a.css\nRange: bytes=1-3", "", 200, &["Content-Length: 7"]);
     s.expect("GET /s/a.css\nRange: bytes=99-", "", 416, &["Content-Range: bytes */7"]);
     s.expect(&format!("GET /s/a.css\nRange: bytes=1-3\nIf-Range: {tag}"), "", 206, &[]);
     s.expect("GET /s/a.css\nRange: bytes=1-3\nIf-Range: \"eski\"", "", 200, &[]);
@@ -826,6 +834,8 @@ fn web_wire() {
     assert!(s.ask(up, &part("rasm", "x.html")).starts_with("HTTP/1.1 400 "));
     assert!(s.ask(up, &part("boshqa", "x.png")).starts_with("HTTP/1.1 400 "));
     assert!(s.ask(up, b"--B\r\nbuzuq").starts_with("HTTP/1.1 400 "));
+    let twice = "Content-Disposition: form-data; filename=\"a\"\r\n".repeat(2);
+    assert!(s.ask(up, format!("--B\r\n{twice}\r\nx\r\n--B--\r\n").as_bytes()).starts_with("HTTP/1.1 400 "));
     assert_eq!(std::fs::read_dir(d.join("uploads")).unwrap().count(), 1);
 
     // Login: sessiya, chiqish va urinishlar cheklovi.
@@ -884,6 +894,49 @@ fn web_wire() {
     s.expect("GET /", "", 200, &[]);
     let err = s.stop();
     assert!(!err.contains("Sanitizer") && !err.contains("runtime error"), "{err}");
+    std::fs::remove_dir_all(&d).unwrap();
+}
+
+/// To'xtatish: signal hamma ilovaning so'rovini kutadi, handler o'z ilovasini yopa oladi.
+#[test]
+fn web_stop() {
+    let d = temp("web_stop");
+    std::fs::create_dir(d.join("public")).unwrap();
+    std::fs::write(d.join("public/a.txt"), "salom").unwrap();
+    let exe = site_exe("stop.rv", &d);
+    let s = Site::start(&exe, &d, "detect_leaks=0");
+    // Saqlab qo'yilgan statik javob boshqa so'rovda faylsiz qoladi.
+    s.expect("GET /s/a.txt", "", 200, &["salom"]);
+    s.expect("GET /again", "", 404, &[]);
+    let r = s.expect("GET /port", "", 200, &[]);
+    let port: u16 = r.split("port=").nth(1).unwrap().split('.').next().unwrap().parse().unwrap();
+    let mut c = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    c.write_all(b"GET / HTTP/1.1\r\nHost: x\r\n\r\n").unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    s.stop();
+    let mut out = String::new();
+    c.read_to_string(&mut out).unwrap();
+    assert!(out.ends_with("tugadi"), "{out}");
+
+    // Handler ham, WebSocket ham o'z ilovasini yopadi. `run` tugagach, signal odatdagidek dasturni to'xtatadi.
+    for live in [false, true] {
+        std::fs::write(d.join("kut"), "").unwrap();
+        let mut s = Site::start(&exe, &d, "detect_leaks=0");
+        let until = std::time::Instant::now() + Duration::from_secs(6);
+        if live {
+            let mut c = Sock::live(&s, "/live");
+            c.say("yop");
+            c.closed(1001, "");
+        } else {
+            s.expect("GET /close", "", 200, &["yopildi"]);
+        }
+        while d.join("kut").exists() {
+            assert!(std::time::Instant::now() < until, "run tugamadi");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(Command::new("kill").args(["-TERM", &s.srv.id().to_string()]).status().unwrap().success());
+        assert_eq!(std::os::unix::process::ExitStatusExt::signal(&s.srv.wait().unwrap()), Some(15));
+    }
     std::fs::remove_dir_all(&d).unwrap();
 }
 

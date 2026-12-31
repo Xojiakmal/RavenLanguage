@@ -151,7 +151,14 @@ static int web_order(const WebPath* a, const WebPath* b) {
             if (c) return c;
         }
     }
-    return b->n - a->n;
+    // `*nom` nol bo'lakka ham mos keladi: `/a` turganda `/a/*nom` uni to'smasin.
+    return a->n - b->n;
+}
+
+static bool web_running(WebApp* a) {
+    // Ishchilar ro'yxatlarni qulfsiz o'qiydi.
+    if (a->ht) rv_fail("", "ilova allaqachon ishga tushgan");
+    return a->ht;
 }
 
 static bool web_bad_route(const char* method, RvStr* path, const char* why) {
@@ -163,6 +170,7 @@ static bool web_bad_route(const char* method, RvStr* path, const char* why) {
 
 static bool web_route(int64_t id, RvStr* method, RvStr* path, int64_t kind, int64_t at) {
     WebApp* a = web_app_of(id);
+    if (web_running(a)) return false;
     WebRoute r = {.kind = (int)kind, .at = at};
     snprintf(r.method, sizeof r.method, "%s", method->data);
     const char* why = web_split(path, &r.path);
@@ -185,6 +193,7 @@ static bool web_route(int64_t id, RvStr* method, RvStr* path, int64_t kind, int6
 
 static int64_t web_dir(int64_t id, RvStr* path) {
     WebApp* a = web_app_of(id);
+    if (web_running(a)) return -1;
     int fd = strlen(path->data) == (size_t)path->len ? open(path->data, O_PATH | O_DIRECTORY | O_CLOEXEC) : (errno = ENOENT, -1);
     if (fd < 0) {
         rv_fail(path->data, strerror(errno));
@@ -210,6 +219,7 @@ static bool web_origin_ok(const char* s) {
 }
 static bool web_allow_origin(int64_t id, RvStr* s) {
     WebApp* a = web_app_of(id);
+    if (web_running(a)) return false;
     if (s->len == 1 && s->data[0] == '*') a->cors_any = true;
     else if (web_origin_ok(s->data)) web_add(&a->cors, &a->ncors, s->data, (size_t)s->len);
     else {
@@ -256,6 +266,7 @@ static bool web_net(const char* net, const WebIp* ip, bool* valid) {
 }
 static bool web_trust(int64_t id, RvStr* s) {
     WebApp* a = web_app_of(id);
+    if (web_running(a)) return false;
     bool valid;
     web_net(s->data, NULL, &valid);
     if (!valid) {
@@ -278,6 +289,8 @@ static bool web_trusted(WebApp* a, const char* ip) {
 // ---- Ishga tushirish va to'xtatish ----
 
 static int web_wake_fd = -1;
+// Signallarni tutib turgan ilova.
+static WebApp* web_main_app;
 static void web_on_signal(int sig) {
     int e = errno;
     // Ikkinchi signal kutmaydi.
@@ -290,10 +303,7 @@ static void web_on_signal(int sig) {
 
 static bool web_start(int64_t id, RvStr* host, int64_t port, int64_t workers, int64_t max_body, bool log) {
     WebApp* a = web_app_of(id);
-    if (a->ht) {
-        rv_fail("", "ilova allaqachon ishga tushgan");
-        return false;
-    }
+    if (web_running(a)) return false;
     // Har WebSocket ikkita deskriptor oladi, odatdagi chegara esa 1024.
     struct rlimit lim;
     if (getrlimit(RLIMIT_NOFILE, &lim) == 0 && lim.rlim_cur < 65536 && lim.rlim_cur < lim.rlim_max) {
@@ -303,10 +313,12 @@ static bool web_start(int64_t id, RvStr* host, int64_t port, int64_t workers, in
     int64_t srv = http_listen(host, port);
     if (rv_err[0]) return false;
     a->srv = srv;
+    a->log = log;
+    web_lock();
     a->ht = ht_srv(srv);
     a->ht->max_body = max_body;
-    a->log = log;
     a->workers = (int)workers;
+    web_unlock();
     return true;
 }
 static int64_t web_port(int64_t id) {
@@ -316,7 +328,10 @@ static int64_t web_port(int64_t id) {
 static void web_signals(int64_t id) {
     WebApp* a = web_app_of(id);
     ht_signal_ms = a->dev ? 1000 : WEB_GRACE;
-    web_wake_fd = a->ht->ev;
+    // Nusxa: server yopilganda `ev` raqami boshqa faylga o'tishi mumkin.
+    if (web_wake_fd >= 0) close(web_wake_fd);
+    web_wake_fd = fcntl(a->ht->ev, F_DUPFD_CLOEXEC, 0);
+    web_main_app = a;
     struct sigaction sa = {.sa_handler = web_on_signal, .sa_flags = SA_RESTART};
     sigaction(SIGTERM, &sa, NULL);
     sigaction(SIGINT, &sa, NULL);
@@ -330,30 +345,6 @@ static void web_worker_end(int64_t id) {
     pthread_cond_broadcast(&web_cv);
     web_unlock();
 }
-static void ws_stop_app(WebApp* a);
-// Hamma ishchi va WebSocket tugashini kutadi. To'xtash signalidan keyin osilib qolgan so'rov uchun abadiy kutilmaydi.
-static void web_wait(int64_t id) {
-    rv_flush();
-    WebApp* a = web_app_of(id);
-    int64_t until = 0;
-    web_lock();
-    while (a->workers > 0 || a->sockets > 0) {
-        if (ht_signal || a->stopping || a->workers == 0) {
-            if (!until) until = ht_now() + (ht_signal ? ht_signal_ms : WEB_GRACE) + 500;
-            web_unlock();
-            ws_stop_app(a);
-            web_lock();
-            if (a->workers == 0 && a->sockets == 0) break;
-        }
-        if (until && ht_now() >= until) break;
-        struct timespec ts;
-        clock_gettime(CLOCK_REALTIME, &ts);
-        ts.tv_nsec += 200000000;
-        if (ts.tv_nsec >= 1000000000) ts.tv_sec++, ts.tv_nsec -= 1000000000;
-        pthread_cond_timedwait(&web_cv, &web_mu, &ts);
-    }
-    web_unlock();
-}
 static void web_stop(int64_t id) {
     WebApp* a = web_app_of(id);
     if (!a->ht) return;
@@ -361,7 +352,7 @@ static void web_stop(int64_t id) {
     a->stopping = true;
     web_unlock();
     ht_lock(a->ht);
-    ht_stop(a->ht, WEB_GRACE);
+    ht_stop(a->ht, ht_signal ? ht_signal_ms : WEB_GRACE);
     // Tarmoqni hech kim kuzatmayotgan bo'lsa ham kutayotganlar uyg'onadi.
     pthread_cond_broadcast(&a->ht->cv);
     ht_unlock(a->ht);
@@ -411,6 +402,61 @@ static _Thread_local struct {
     const char* mime;
 } web_cur;
 static int64_t web_serial;
+
+// Shu oqim xizmat qilayotgan WebSocket'ning ilovasi.
+static _Thread_local WebApp* web_home;
+static void ws_stop_app(WebApp* a);
+static bool web_inside(void) { return web_cur.active || web_home; }
+
+// Signal hamma ilovani to'xtatadi: `main` tugasa, boshqasining so'rovlari ham uzilardi.
+static int web_left(WebApp* a) {
+    if (!ht_signal || web_inside()) return a->workers + a->sockets;
+    int n = 0;
+    for (int64_t i = 0; i < web_napps; i++) n += web_apps[i]->workers + web_apps[i]->sockets;
+    return n;
+}
+// Hamma ishchi va WebSocket tugashini kutadi. To'xtash boshlangach, osilib qolgan so'rov uchun abadiy kutilmaydi.
+static void web_wait(int64_t id) {
+    rv_flush();
+    WebApp* a = web_app_of(id);
+    // Handler o'z ilovasini yopsa, o'zini kutib qolmaydi: javobi ketgach, server o'zi to'xtaydi.
+    if ((web_cur.active && web_cur.app == a) || web_home == a) {
+        ws_stop_app(a);
+        return;
+    }
+    int64_t until = 0;
+    bool all = false;
+    web_lock();
+    while (web_left(a) > 0) {
+        if (ht_signal || a->stopping || a->workers == 0) {
+            bool first = ht_signal && !all;
+            if (first) all = true;
+            if (first || !until) until = ht_now() + (ht_signal ? ht_signal_ms : WEB_GRACE) + 500;
+            int64_t n = web_napps;
+            web_unlock();
+            for (int64_t i = 0; all && i < n; i++) {
+                if (first) web_stop(i);
+                ws_stop_app(web_app_of(i));
+            }
+            if (!all) ws_stop_app(a);
+            web_lock();
+            if (web_left(a) == 0) break;
+        }
+        if (until && ht_now() >= until) break;
+        struct timespec ts;
+        clock_gettime(CLOCK_REALTIME, &ts);
+        ts.tv_nsec += 200000000;
+        if (ts.tv_nsec >= 1000000000) ts.tv_sec++, ts.tv_nsec -= 1000000000;
+        pthread_cond_timedwait(&web_cv, &web_mu, &ts);
+    }
+    // `close()` bilan to'xtagan: endi signal dasturning o'zini tugatishi kerak.
+    if (!ht_signal && web_main_app == a) {
+        signal(SIGTERM, SIG_DFL);
+        signal(SIGINT, SIG_DFL);
+        web_main_app = NULL;
+    }
+    web_unlock();
+}
 
 static WebHead* web_find(const char* name) {
     size_t n = strlen(name);
@@ -650,9 +696,15 @@ static bool web_take(int64_t id) {
     rv_err[0] = 0;
     return true;
 }
+static void web_log_error(RvStr* text);
 static void web_done(void) {
     int n = sq_abandon();
-    if (n) fprintf(stderr, "ogohlantirish: %s tranzaksiyani yopmadi, u bekor qilindi\n", web_cur.path->data);
+    if (n) {
+        static const char why[] = "tranzaksiya yopilmagan edi, bekor qilindi";
+        RvStr* s = rv_str_of(why, sizeof why - 1);
+        web_log_error(s);
+        release_str(s);
+    }
     web_forget();
     web_drop_segs();
     release_str(web_cur.method);
@@ -713,11 +765,28 @@ static RvStr* web_param(int64_t i, bool value) {
     return retain_str(RV_EMPTY);
 }
 
+// `web.file` ochadigan yo'l bo'yicha: diskda `/a/./b`, `/a//b` va `/a%2Fb` ham `/a/b` ning o'zi.
+static bool web_under_disk(const WebPath* w) {
+    int k = 0;
+    for (int i = 0; i < web_cur.nsegs; i++) {
+        const char *p = web_cur.segs[i]->data, *end = p + web_cur.segs[i]->len;
+        for (const char* q; p <= end; p = q + 1) {
+            q = memchr(p, '/', (size_t)(end - p));
+            if (!q) q = end;
+            size_t n = (size_t)(q - p);
+            if (n == 0 || (n == 1 && *p == '.')) continue;
+            if (k == w->n || w->segs[k].kind == WEB_REST) return true;
+            if (w->segs[k].kind == WEB_WORD && (n != (size_t)w->segs[k].len || memcmp(p, w->segs[k].p, n))) return false;
+            k++;
+        }
+    }
+    return k == w->n;
+}
 // So'rov shu yo'l ostidami: middleware uchun.
 static bool web_under(RvStr* prefix) {
     WebPath w;
     if (web_split(prefix, &w)) return false;
-    bool ok = !web_cur.lost && web_match(&w, true);
+    bool ok = !web_cur.lost && (web_match(&w, true) || web_under_disk(&w));
     web_free_path(&w);
     return ok;
 }
@@ -808,7 +877,7 @@ static const char* web_multipart(void) {
             }
             const char* c = memchr(p, ':', (size_t)(q - p));
             if (!c) why = "qism sarlavhasi noto'g'ri";
-            else if (web_same(p, (size_t)(c - p), "content-disposition") && !part.name) {
+            else if (web_same(p, (size_t)(c - p), "content-disposition") && !part.name && !part.file) {
                 part.name = web_attr(c + 1, q, "name");
                 part.file = web_attr(c + 1, q, "filename");
             } else if (web_same(p, (size_t)(c - p), "content-type") && !part.type) {
@@ -1043,7 +1112,9 @@ static bool web_file_ok(RvStr* path) {
     struct stat st;
     return web_safe_path(path) && stat(path->data, &st) == 0 && S_ISREG(st.st_mode);
 }
+// Bo'sh yo'l: statik fayl shu so'rovda ochilganmi. Saqlab qo'yilgan javob boshqa so'rovga tushishi mumkin.
 static bool web_open(RvStr* path) {
+    if (path->len == 0) return web_cur.file != 0;
     return web_safe_path(path) && web_hold_file(open(path->data, O_RDONLY | O_NONBLOCK | O_CLOEXEC), path->data);
 }
 
@@ -1179,7 +1250,8 @@ static void web_send_file(int64_t status) {
     char tag[64], b[200];
     int64_t size = web_cur.st.st_size, from = 0, to = size - 1;
     size_t nt = (size_t)snprintf(tag, sizeof tag, "\"%llx%09lx-%llx\"", (unsigned long long)web_cur.st.st_mtim.tv_sec, web_cur.st.st_mtim.tv_nsec, (unsigned long long)size);
-    bool plain = status == 200 && !(web_cur.set & WEB_S_ETAG);
+    bool get = !strcmp(web_cur.method->data, "GET");
+    bool plain = status == 200 && !(web_cur.set & WEB_S_ETAG) && (get || !strcmp(web_cur.method->data, "HEAD"));
     WebHead* match = plain ? web_find("if-none-match") : NULL;
     web_common(false);
     if (plain) web_puts("Accept-Ranges: bytes\r\n");
@@ -1192,7 +1264,7 @@ static void web_send_file(int64_t status) {
         web_out(304, "", 0, 0, 0);
         return;
     }
-    WebHead *range = plain ? web_find("range") : NULL, *cond = web_find("if-range");
+    WebHead *range = plain && get ? web_find("range") : NULL, *cond = web_find("if-range");
     // Bo'laklab yuklash orasida fayl o'zgargan bo'lsa, boshidan yuboriladi.
     if (range && cond && !web_same(cond->value, cond->nvalue, tag)) range = NULL;
     int r = range ? web_range(range->value, range->nvalue, size, &from, &to) : 0;

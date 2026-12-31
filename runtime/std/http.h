@@ -93,6 +93,7 @@ static void ht_room(HtBuf* b, size_t n) {
     b->p = rv_realloc(b->p, b->cap);
 }
 static void ht_add(HtBuf* b, const char* p, size_t n) {
+    if (!n) return;
     ht_room(b, n);
     memcpy(b->p + b->len, p, n);
     b->len += n;
@@ -842,7 +843,7 @@ static bool ht_stopped(HtSrv* s) {
 }
 
 // Dasturni to'xtatish signali kelganmi: `web` qo'yadi, tarmoqni kuzatayotgan oqim tekshiradi.
-static volatile sig_atomic_t ht_signal;
+static _Atomic int ht_signal;
 static int64_t ht_signal_ms;
 
 // Tayyor so'rovni kutadi va ulanishdan ajratib oladi. Bir vaqtda bitta oqim tarmoqni kuzatadi, qolganlari
