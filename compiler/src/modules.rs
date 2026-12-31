@@ -16,6 +16,7 @@ pub const STD: &[(&str, &str)] = &[
     ("http", include_str!("../../runtime/std/http.rv")),
     ("sqlite", include_str!("../../runtime/std/sqlite.rv")),
     ("crypto", include_str!("../../runtime/std/crypto.rv")),
+    ("web", include_str!("../../runtime/std/web.rv")),
 ];
 
 /// Standart modullarning C qismi, chiqarish tartibida.
@@ -26,6 +27,8 @@ pub const STD_C: &[(&str, &str)] = &[
     ("raven/http.h", include_str!("../../runtime/std/http.h")),
     ("raven/sqlite.h", include_str!("../../runtime/std/sqlite.h")),
     ("raven/crypto.h", include_str!("../../runtime/std/crypto.h")),
+    ("raven/template.h", include_str!("../../runtime/std/template.h")),
+    ("raven/web.h", include_str!("../../runtime/std/web.h")),
 ];
 
 pub struct Source {

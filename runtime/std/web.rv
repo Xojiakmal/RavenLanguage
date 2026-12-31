@@ -1,0 +1,645 @@
+// Veb-framework: yo'llar, middleware, formalar, statik fayllar, kirish va fayl yuklash.
+import crypto
+import http
+import json as js
+import sqlite
+
+extern "Raven" "raven/template.h" {
+    fn _tpl_load(dir: str) -> bool
+    fn _tpl_render(name: str, data: js.Json) -> str
+}
+
+extern "Raven" "raven/web.h" {
+    fn _error() -> str
+    fn _guard() -> bool
+    fn _unguard() -> void
+    fn _new() -> int
+    fn _cpus() -> int
+    fn _route(app: int, method: str, path: str, kind: int, at: int) -> bool
+    fn _dir(app: int, path: str) -> int
+    fn _allow_origin(app: int, site: str) -> bool
+    fn _trust(app: int, net: str) -> bool
+    fn _prefix_ok(prefix: str) -> bool
+    fn _start(app: int, host: str, port: int, workers: int, max_body: int, log: bool) -> bool
+    fn _port(app: int) -> int
+    fn _signals(app: int) -> void
+    fn _worker_end(app: int) -> void
+    fn _wait(app: int) -> void
+    fn _stop(app: int) -> void
+    fn _take(app: int) -> bool
+    fn _done() -> void
+    fn _id() -> int
+    fn _kind() -> int
+    fn _at() -> int
+    fn _https() -> bool
+    fn _wants_html() -> bool
+    fn _is_dev() -> bool
+    fn _preflight() -> bool
+    fn _refused() -> str
+    fn _part(i: int) -> str
+    fn _param(i: int, value: bool) -> str
+    fn _under(prefix: str) -> bool
+    fn _is_multipart() -> bool
+    fn _form(text: str) -> js.Json
+    fn _fields(id: int) -> js.Json
+    fn _soft(on: bool) -> void
+    fn _static_file() -> int
+    fn _file_ok(path: str) -> bool
+    fn _open(path: str) -> bool
+    fn _header(name: str, value: str) -> void
+    fn _log_error(text: str) -> void
+    fn _send(status: int, body: str) -> void
+    fn _send_file(status: int) -> void
+    fn _send_preflight() -> void
+    fn _upload(id: int, name: str, nth: int) -> int
+    fn _upload_name(i: int) -> str
+    fn _upload_type(i: int) -> str
+    fn _upload_size(i: int) -> int
+    fn _upload_text(id: int, i: int) -> str
+    fn _upload_save(id: int, i: int, dir: str, ext: str) -> str
+    fn _limit(key: str, n: int, secs: int) -> bool
+    fn _escape(s: str) -> str
+    fn _token(s: str) -> bool
+    fn _html(s: str) -> str
+}
+
+fn _check[T](value: T) -> Result[T] {
+    let e = _error()
+    if e != "" { return err(e) }
+    return ok(value)
+}
+
+// ---- So'rov ----
+
+struct Req {
+    method: str
+    // Ochilgan manzil, `?` siz.
+    path: str
+    // Yo'ldagi `:nom` lar.
+    params: Map[str, str]
+    query: Map[str, str]
+    // Nomlar kichik harfda.
+    headers: Map[str, str]
+    // Faylli formada bo'sh: unga `data()` va `file()` orqali murojaat qilinadi.
+    body: str
+    ip: str
+    https: bool
+    _query: str
+    _id: int
+}
+
+fn _request() -> Req {
+    var params: Map[str, str] = {}
+    var i = 0
+    while true {
+        let name = _param(i, false)
+        if name == "" { break }
+        params[name] = _param(i, true)
+        i += 1
+    }
+    var headers: Map[str, str] = {}
+    for line in _part(3).split("\n") {
+        match line.find(":") {
+            some(at) => {
+                let k = line.slice(0, at)
+                let v = line.slice(at + 1, line.len)
+                headers[k] = match headers.get(k) {
+                    some(old) => if k == "cookie" { "{old}; {v}" } else { "{old}, {v}" }
+                    none => v
+                }
+            }
+            none => {}
+        }
+    }
+    let query = _part(2)
+    return Req(
+        method: _part(0),
+        path: _part(1),
+        params: params,
+        query: http.parse_query(query),
+        headers: headers,
+        body: _part(4),
+        ip: _part(5),
+        https: _https(),
+        _query: query,
+        _id: _id()
+    )
+}
+
+fn Req.header(self, name: str) -> Option[str] { return self.headers.get(name.lower()) }
+
+// Yo'ldagi yoki `?` dan keyingi qiymat. Yo'q bo'lsa, 400.
+fn Req.arg(self, name: str) -> Result[str] {
+    match self.params.get(name) {
+        some(v) => { return ok(v) }
+        none => {}
+    }
+    match self.query.get(name) {
+        some(v) => { return ok(v) }
+        none => { return fail(400, "`{name}` berilmagan") }
+    }
+}
+
+// Butun sonli qiymat. Yo'lda son bo'lmasa, bunday sahifa yo'q (404).
+fn Req.int(self, name: str) -> Result[int] {
+    let text = self.arg(name)?
+    match text.to_int() {
+        some(n) => { return ok(n) }
+        none => {}
+    }
+    if self.params.has(name) { return fail(404, "Topilmadi") }
+    return fail(400, "`{name}` butun son bo'lishi kerak")
+}
+
+fn Req.cookie(self, name: str) -> Option[str] {
+    let all = self.headers.get_or("cookie", "")
+    for part in all.split(";") {
+        let p = part.trim()
+        if p.starts_with("{name}=") { return some(_unescape(p.slice(name.len + 1, p.len))) }
+    }
+    return none
+}
+
+fn _unescape(s: str) -> str {
+    if not s.contains("%") { return s }
+    // `+` cookie'da oddiy belgi.
+    return http.parse_query("v={s.replace("+", "%2B").replace("&", "%26")}").get_or("v", "")
+}
+
+fn _soft_to[T: Json](form: js.Json) -> Result[T] {
+    _check(true)?
+    _soft(true)
+    let r: Result[T] = form.to()
+    _soft(false)
+    return _bad(r)
+}
+
+// Mijoz yuborgan ma'lumotdagi xato: kod 400.
+fn _bad[T](r: Result[T]) -> Result[T] {
+    match r {
+        ok(v) => { return ok(v) }
+        err(e) => { return err(Error(message: e.message, code: 400)) }
+    }
+}
+
+// Manzildagi `?a=1&b=2` struct'ga: `let q: Search = r.args()?`.
+fn Req.args[T: Json](self) -> Result[T] { return _bad(_soft_to(_form(self._query))) }
+
+// Tanadagi JSON yoki forma struct'ga: `let n: NewNote = r.data()?`.
+fn Req.data[T: Json](self) -> Result[T] {
+    let kind = self.headers.get_or("content-type", "").lower()
+    if kind.starts_with("multipart/form-data") { return _bad(_soft_to(_fields(self._id))) }
+    if kind.starts_with("application/x-www-form-urlencoded") { return _bad(_soft_to(_form(self.body))) }
+    return _bad(js.decode(self.body))
+}
+
+// ---- Yuklangan fayl ----
+
+struct File {
+    // Mijoz bergan nom: faqat ko'rsatish uchun.
+    name: str
+    type: str
+    size: int
+    _req: int
+    _at: int
+}
+
+fn _file_at(id: int, i: int) -> File {
+    return File(name: _upload_name(i), type: _upload_type(i), size: _upload_size(i), _req: id, _at: i)
+}
+
+// Formadagi fayl. Tanlanmagan bo'lsa, 400.
+fn Req.file(self, name: str) -> Result[File] {
+    let i = _bad(_check(_upload(self._id, name, 0)))?
+    if i < 0 { return fail(400, "`{name}` fayli tanlanmagan") }
+    return ok(_file_at(self._id, i))
+}
+
+// `<input type="file" multiple>` dagi hamma fayl.
+fn Req.files(self, name: str) -> Result[List[File]] {
+    var all: List[File] = []
+    while true {
+        let i = _bad(_check(_upload(self._id, name, all.len)))?
+        if i < 0 { return ok(all) }
+        all.push(_file_at(self._id, i))
+    }
+}
+
+fn File.text(self) -> Result[str] { return _check(_upload_text(self._req, self._at)) }
+
+// Papkaga tasodifiy nom bilan saqlaydi va o'sha nomni qaytaradi. Kengaytma ro'yxatda bo'lmasa, 400.
+fn File.save(self, dir: str, allowed: List[str]) -> Result[str] {
+    let name = self.name.lower()
+    for ext in allowed {
+        let e = ext.lower()
+        if not e.starts_with(".") or e.contains("/") { return err("kengaytma `.jpg` ko'rinishida yoziladi: {ext}") }
+        if name.ends_with(e) { return _check(_upload_save(self._req, self._at, dir, e)) }
+    }
+    return fail(400, "Faqat shu turdagi fayllar mumkin: {allowed.join(", ")}")
+}
+
+// ---- Javob ----
+
+struct Reply {
+    status: int
+    headers: Map[str, str]
+    body: str
+    _cookies: List[str]
+    // Tana o'rnidagi fayl. `_kind`: 0 matn, 1 `_path`, 2 statik papkadan ochilgan.
+    _kind: int
+    _path: str
+}
+
+fn _reply(status: int, type: str, body: str) -> Result[Reply] {
+    let headers = if type == "" { {} } else { {"Content-Type": type} }
+    return ok(Reply(status: status, headers: headers, body: body, _cookies: [], _kind: 0, _path: ""))
+}
+
+fn json(status: int, data: js.Json) -> Result[Reply] { return _reply(status, "application/json", js.encode(data)) }
+
+fn text(status: int, body: str) -> Result[Reply] { return _reply(status, "text/plain; charset=utf-8", body) }
+
+// Tayyor HTML. Ma'lumotli sahifa uchun `page`: u qiymatlarni o'zi ekranlaydi.
+fn html(status: int, body: str) -> Result[Reply] { return _reply(status, "text/html; charset=utf-8", body) }
+
+// Shablondan yasalgan sahifa: `web.page(200, "home.html", {"user": u})`.
+fn page(status: int, name: str, data: js.Json) -> Result[Reply] { return html(status, render(name, data)?) }
+
+// Papkadagi hamma `.html` shablonni o'qiydi va tekshiradi, avvalgilarining o'rniga qo'yadi.
+fn templates(dir: str) -> Result[void] {
+    if not _tpl_load(dir) { return err(_error()) }
+    return ok()
+}
+
+// Shablonni to'ldirib, matnini qaytaradi.
+fn render(name: str, data: js.Json) -> Result[str] {
+    let s = _tpl_render(name, data)
+    let e = _error()
+    if e != "" { return err(e) }
+    return ok(s)
+}
+
+// Boshqa sahifaga o'tkazadi (303): formadan keyin brauzer uni qayta yubormaydi.
+fn redirect(to: str) -> Result[Reply] {
+    return ok(Reply(status: 303, headers: {"Location": to}, body: "", _cookies: [], _kind: 0, _path: ""))
+}
+
+// Diskdagi fayl. Turi kengaytmasidan aniqlanadi, `..` li yo'l va yo'q fayl 404 beradi.
+fn file(path: str) -> Result[Reply] {
+    if not _file_ok(path) { return fail(404, "Topilmadi") }
+    return ok(Reply(status: 200, headers: {}, body: "", _cookies: [], _kind: 1, _path: path))
+}
+
+// Cookie qo'yadi. `days` 0 bo'lsa, brauzer yopilguncha saqlanadi, manfiy bo'lsa, o'chiriladi.
+fn Reply.cookie(inout self, name: str, value: str, days: int) {
+    if not _token(name) { panic("cookie nomi noto'g'ri: {name}") }
+    let age = if days == 0 { "" } else if days < 0 { "; Max-Age=0" } else { "; Max-Age={days * 86400}" }
+    self._cookies.push("{name}={_escape(value)}; Path=/{age}; HttpOnly; SameSite=Lax")
+}
+
+// 400-599 kodli xato: matni mijozga ko'rsatiladi.
+fn fail[T](code: int, text: str) -> Result[T] { return err(Error(message: text, code: code)) }
+
+// Qiymat yo'q bo'lsa, 404: `web.found(rows.get(0))?`.
+fn found[T](value: Option[T]) -> Result[T] {
+    match value {
+        some(v) => { return ok(v) }
+        none => { return fail(404, "Topilmadi") }
+    }
+}
+
+// `seconds` ichida `key` uchun ko'pi bilan `times` marta ruxsat, oshsa 429.
+fn allow(key: str, times: int, seconds: int) -> Result[void] {
+    if _limit(key, times, seconds) { return ok() }
+    return fail(429, "Juda ko'p urinish. Birozdan keyin qayta urining")
+}
+
+// ---- Ilova ----
+
+// Middleware'dan keyingi qadamlar: `next.run(r, s)`.
+struct Next[S] {
+    _chain: List[fn(Req, S, Next[S]) -> Result[Reply]]
+    _at: int
+    _last: fn(Req, S) -> Result[Reply]
+}
+
+fn Next[S].run(self, r: Req, s: S) -> Result[Reply] {
+    match self._chain.get(self._at) {
+        some(f) => { return f(r, s, Next(_chain: self._chain, _at: self._at + 1, _last: self._last)) }
+        none => {}
+    }
+    let last = self._last
+    return last(r, s)
+}
+
+struct Middleware[S] {
+    prefix: str
+    run: fn(Req, S, Next[S]) -> Result[Reply]
+}
+
+struct App[S] {
+    // "0.0.0.0": tashqaridan ham ulanish mumkin.
+    host: str
+    // Bir vaqtda ishlanadigan so'rovlar soni.
+    workers: int
+    // So'rov tanasining eng katta hajmi, bayt.
+    max_body: int
+    log: bool
+    // Boshqa saytlardan so'rov yuborishi mumkin bo'lgan manzillar: ["https://sayt.uz"].
+    cors: List[str]
+    // `X-Forwarded-*` sarlavhalariga ishoniladigan proksilar.
+    proxies: List[str]
+    _state: S
+    _id: int
+    _handlers: List[fn(Req, S) -> Result[Reply]]
+    _uses: List[Middleware[S]]
+    _on_error: Option[fn(Req, S, int, str) -> Result[Reply]]
+    // Yo'l qo'shishdagi birinchi xato: `start` qaytaradi.
+    _wrong: str
+}
+
+// `state` hamma handler'ga beriladi: baza, sozlamalar. Har ishchi oqimda o'z nusxasi bo'ladi.
+fn app[S](state: S) -> App[S] {
+    return App(
+        host: "127.0.0.1",
+        workers: max(16, 4 * _cpus()),
+        max_body: 10 * 1024 * 1024,
+        log: true,
+        cors: [],
+        proxies: ["127.0.0.1", "::1"],
+        _state: state,
+        _id: _new(),
+        _handlers: [],
+        _uses: [],
+        _on_error: none,
+        _wrong: ""
+    )
+}
+
+fn App[S]._note(inout self, good: bool) {
+    if good { return }
+    let e = _error()
+    if self._wrong == "" { self._wrong = e }
+}
+
+fn App[S]._add(inout self, method: str, path: str, f: fn(Req, S) -> Result[Reply]) {
+    self._note(_route(self._id, method, path, 0, self._handlers.len))
+    self._handlers.push(f)
+}
+
+fn App[S].get(inout self, path: str, f: fn(Req, S) -> Result[Reply]) { self._add("GET", path, f) }
+
+fn App[S].post(inout self, path: str, f: fn(Req, S) -> Result[Reply]) { self._add("POST", path, f) }
+
+fn App[S].put(inout self, path: str, f: fn(Req, S) -> Result[Reply]) { self._add("PUT", path, f) }
+
+fn App[S].patch(inout self, path: str, f: fn(Req, S) -> Result[Reply]) { self._add("PATCH", path, f) }
+
+fn App[S].delete(inout self, path: str, f: fn(Req, S) -> Result[Reply]) { self._add("DELETE", path, f) }
+
+// Papkadagi fayllarni `prefix` ostida beradi. Nuqtali fayllar va symlink'lar berilmaydi.
+fn App[S].static(inout self, prefix: str, dir: str) -> Result[void] {
+    let at = _check(_dir(self._id, dir))?
+    let base = if prefix.ends_with("/") { prefix } else { "{prefix}/" }
+    self._note(_route(self._id, "GET", "{base}*fayl", 1, at))
+    return ok()
+}
+
+// Sahifalar shablonlari turgan papka, `web.page` shulardan foydalanadi.
+fn App[S].templates(self, dir: str) -> Result[void] { return templates(dir) }
+
+// Har so'rovdan oldin ishlaydi, qo'shilgan tartibda.
+fn App[S].use(inout self, f: fn(Req, S, Next[S]) -> Result[Reply]) { self._uses.push(Middleware(prefix: "/", run: f)) }
+
+// Faqat `prefix` va uning ostidagi manzillar uchun.
+fn App[S].use_at(inout self, prefix: str, f: fn(Req, S, Next[S]) -> Result[Reply]) {
+    self._note(_prefix_ok(prefix))
+    self._uses.push(Middleware(prefix: prefix, run: f))
+}
+
+// O'z xato sahifangiz: kod va mijozga ko'rsatiladigan matn beriladi.
+fn App[S].on_error(inout self, f: fn(Req, S, int, str) -> Result[Reply]) { self._on_error = some(f) }
+
+// Serverni orqa fonda yoqadi. Port 0 bo'lsa, bo'sh portni o'zi tanlaydi.
+fn App[S].start(self, port: int) -> Result[void] {
+    if self._wrong != "" { return err(self._wrong) }
+    if self.workers < 1 { return err("workers kamida 1 bo'lishi kerak") }
+    for site in self.cors { _check(_allow_origin(self._id, site))? }
+    for net in self.proxies { _check(_trust(self._id, net))? }
+    _check(_start(self._id, self.host, port, self.workers, self.max_body, self.log))?
+    for i in 0..self.workers { spawn _worker(self) }
+    return ok()
+}
+
+fn App[S].port(self) -> int { return _port(self._id) }
+
+// Yangi so'rov qabul qilinmaydi, boshlanganlari tugashi kutiladi.
+fn App[S].close(self) {
+    _stop(self._id)
+    _wait(self._id)
+}
+
+// Serverni yoqadi va to'xtatilguncha kutadi (Ctrl+C yoki SIGTERM).
+fn App[S].run(self, port: int) -> Result[void] {
+    self.start(port)?
+    _signals(self._id)
+    let host = if self.host == "0.0.0.0" or self.host == "::" { "localhost" } else { self.host }
+    print("http://{host}:{self.port()}")
+    _wait(self._id)
+    return ok()
+}
+
+// ---- So'rovga javob berish ----
+
+fn _worker[S](app: App[S]) {
+    while _take(app._id) {
+        if _preflight() {
+            _send_preflight()
+        } else {
+            _serve(app, _request())
+        }
+        _done()
+    }
+    _worker_end(app._id)
+}
+
+fn _serve[S](app: App[S], r: Req) {
+    let refused = _refused()
+    let result = if refused != "" { some(fail(403, refused)) } else { _try(app, r) }
+    match result {
+        some(x) => {
+            match x {
+                ok(rep) => {
+                    if not _finish(r, rep) { _fail(app, r, Error(message: "Topilmadi", code: 404)) }
+                }
+                err(e) => { _fail(app, r, e) }
+            }
+        }
+        // Panic: `_try` ichidan sakrab chiqilgan.
+        none => { _fail(app, r, Error(message: _error(), code: 0)) }
+    }
+}
+
+fn _fail[S](app: App[S], r: Req, e: Error) {
+    let shown = e.code >= 400 and e.code <= 599
+    let code = if shown { e.code } else { 500 }
+    if not shown { _log_error(e.message) }
+    let text = if shown or _is_dev() { e.message } else { "Serverda xato yuz berdi" }
+    match app._on_error {
+        some(f) => {
+            match _try_error(f, r, app._state, code, text) {
+                some(x) => {
+                    match x {
+                        ok(rep) => {
+                            if _finish(r, rep) { return }
+                        }
+                        err(bad) => { _log_error("on_error: {bad.message}") }
+                    }
+                }
+                none => { _log_error("on_error: {_error()}") }
+            }
+        }
+        none => {}
+    }
+    let plain = if _wants_html() { html(code, _error_page(code, text)) } else { json(code, {"error": text}) }
+    match plain {
+        ok(rep) => { _finish(r, rep) }
+        err(bad) => {}
+    }
+}
+
+fn _error_page(code: int, text: str) -> str {
+    let style = "body\{font:18px/1.5 system-ui,sans-serif;max-width:40rem;margin:15vh auto;padding:0 1rem\}h1\{font-size:4rem;margin:0\}p\{white-space:pre-wrap\}"
+    return "<!doctype html><html lang=\"uz\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width\"><title>{code}</title><style>{style}</style><h1>{code}</h1><p>{_html(text)}</p></html>"
+}
+
+// Panic bo'lsa, none: `_guard` ikkinchi marta false qaytaradi.
+fn _try[S](app: App[S], r: Req) -> Option[Result[Reply]] {
+    if _guard() {
+        let x = _chain(app).run(r, app._state)
+        _unguard()
+        return some(x)
+    }
+    return none
+}
+
+fn _try_error[S](f: fn(Req, S, int, str) -> Result[Reply], r: Req, s: S, code: int, text: str) -> Option[Result[Reply]] {
+    if _guard() {
+        let x = f(r, s, code, text)
+        _unguard()
+        return some(x)
+    }
+    return none
+}
+
+fn _chain[S](app: App[S]) -> Next[S] {
+    var chain: List[fn(Req, S, Next[S]) -> Result[Reply]] = []
+    for u in app._uses {
+        if u.prefix == "/" or _under(u.prefix) { chain.push(u.run) }
+    }
+    let kind = _kind()
+    let last = if kind == 0 { app._handlers[_at()] } else if kind == 1 { _static } else { _no_route }
+    return Next(_chain: chain, _at: 0, _last: last)
+}
+
+fn _static[S](r: Req, s: S) -> Result[Reply] {
+    let found = _static_file()
+    if found == 0 { return fail(404, "Topilmadi") }
+    if found == 2 {
+        let query = if r._query == "" { "" } else { "?{r._query}" }
+        return redirect("{_escape(r.path)}/{query}")
+    }
+    return ok(Reply(status: 200, headers: {}, body: "", _cookies: [], _kind: 2, _path: ""))
+}
+
+fn _no_route[S](r: Req, s: S) -> Result[Reply] {
+    if _kind() == 2 { return fail(404, "Topilmadi") }
+    if _kind() == 3 { return fail(405, "Bu manzilda {r.method} ishlamaydi") }
+    return _reply(204, "", "")
+}
+
+// Javobni yuboradi. Fayl shu orada yo'qolgan bo'lsa, false.
+fn _finish(r: Req, rep: Reply) -> bool {
+    if rep.status < 200 or rep.status > 599 {
+        _log_error("javob kodi 200..599 bo'lishi kerak: {rep.status}")
+        _send(500, "")
+        return true
+    }
+    if rep._kind == 1 and not _open(rep._path) { return false }
+    for k, v in rep.headers { _header(k, v) }
+    let secure = if r.https { "; Secure" } else { "" }
+    for c in rep._cookies { _header("Set-Cookie", "{c}{secure}") }
+    if rep.status == 405 or _kind() == 4 { _header("Allow", _part(6)) }
+    if rep._kind == 0 { _send(rep.status, rep.body) } else { _send_file(rep.status) }
+    return true
+}
+
+// ---- Kirish ----
+
+// Sessiyalar bazada saqlanadi: server qayta yoqilsa ham foydalanuvchi chiqib ketmaydi.
+struct Auth { _db: sqlite.Db }
+
+let _IDLE = 1209600
+let _DAYS = 90
+
+fn auth(db: sqlite.Db) -> Result[Auth] {
+    db.exec("create table if not exists web_sessions(token text primary key, user integer not null, seen integer not null, until integer not null) without rowid", [])?
+    db.exec("create index if not exists web_sessions_user on web_sessions(user)", [])?
+    return ok(Auth(_db: db))
+}
+
+struct Session { user: int, seen: int }
+
+struct Clock { now: int }
+
+fn _now(db: sqlite.Db) -> Result[int] {
+    let rows: List[Clock] = db.select("select unixepoch() as now", [])?
+    return ok(rows[0].now)
+}
+
+// `__Host-` cookie'ni faqat shu saytning o'zi HTTPS orqali qo'ya oladi.
+fn _cookie_name(r: Req) -> str { return if r.https { "__Host-raven" } else { "raven" } }
+
+fn _session(r: Req) -> str {
+    let token = r.cookie(_cookie_name(r)).or_else("")
+    return if token.len == 43 { crypto.sha256(token) } else { "" }
+}
+
+// Foydalanuvchini kiritadi: `rep` ga yangi sessiya cookie'si qo'yiladi. Avval parol tekshirilgan bo'lishi kerak.
+fn Auth.login(self, r: Req, user: int, inout rep: Reply) -> Result[void] {
+    let now = _now(self._db)?
+    let old = _session(r)
+    self._db.exec("delete from web_sessions where token = ? or until <= ? or seen <= ?", [old, now, now - _IDLE])?
+    let token = crypto.token()
+    self._db.exec("insert into web_sessions(token, user, seen, until) values(?, ?, ?, ?)", [crypto.sha256(token), user, now, now + _DAYS * 86400])?
+    rep.cookie(_cookie_name(r), token, _DAYS)
+    return ok()
+}
+
+// Kirgan foydalanuvchi raqami. Kirmagan bo'lsa, 401.
+fn Auth.user(self, r: Req) -> Result[int] {
+    let token = _session(r)
+    if token == "" { return fail(401, "Avval kiring") }
+    let now = _now(self._db)?
+    let rows: List[Session] = self._db.select("select user, seen from web_sessions where token = ? and until > ? and seen > ?", [token, now, now - _IDLE])?
+    match rows.get(0) {
+        some(s) => {
+            // Har so'rovda bazaga yozilmaydi.
+            if now - s.seen > 3600 { self._db.exec("update web_sessions set seen = ? where token = ?", [now, token])? }
+            return ok(s.user)
+        }
+        none => { return fail(401, "Avval kiring") }
+    }
+}
+
+fn Auth.logout(self, r: Req, inout rep: Reply) -> Result[void] {
+    self._db.exec("delete from web_sessions where token = ?", [_session(r)])?
+    rep.cookie(_cookie_name(r), "", 0 - 1)
+    return ok()
+}
+
+// Hamma qurilmadan chiqaradi: parol almashganda chaqiring.
+fn Auth.logout_all(self, user: int) -> Result[void] {
+    self._db.exec("delete from web_sessions where user = ?", [user])?
+    return ok()
+}

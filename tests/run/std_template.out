@@ -1,0 +1,251 @@
+err(Error(message: "a.html: andozalar yuklanmagan: avval `web.templates(\"views\")` ni chaqiring"))
+<!DOCTYPE html>
+<html lang="uz">
+<head>
+    <title>A &amp; B | Admin</title>
+</head>
+<body>
+<nav>
+    <b>&lt;Ali&gt;</b>
+</nav>
+    <main>
+<section><ul>
+    <li class="admin">0: Vali</li>
+    <li>1: G&#39;ani</li>
+</ul>
+</section>
+    </main>
+    <footer>2027</footer>
+</body>
+</html>
+
+<!DOCTYPE html>
+<html lang="uz">
+<head>
+    <title>Sayt</title>
+</head>
+<body>
+<nav>
+    <a href="/login">Kirish</a>
+</nav>
+    <main>
+        <p>bo'sh</p>
+    </main>
+    <footer>2026</footer>
+</body>
+</html>
+
+0 0.0 "" [] {} null yo'q
+ikki
+2 1.5 9007199254740993 3.0 true [] [1,&quot;b&quot;] {&quot;a&quot;:1,&quot;b&quot;:[null,&quot;&lt;&quot;]}
+true true true false true true
+true false true true true true
+true true false -5 2500.0 -9223372036854775808 }} %}
+zaxira bor
+1;b;
+
+0=1;1=b;
+
+a;b;
+
+a=1;b=[null,&quot;&lt;&quot;];
+
+
+11 1b b1 bb 2
+1.x 1.y 2.z 
+    ichkarida
+2 { { x } } % }
+&lt;b&gt;&#39;&quot;&amp;&lt;/b&gt; <b>'"&</b>
+1b oxiri
+
+<p title="a&#39;b&quot;c&lt;d&gt;&amp;e -" data-a='a&#39;b&quot;c&lt;d&gt;&amp;e -' hidden>a&#39;b&quot;c&lt;d&gt;&amp;e -</p>
+<title>a&#39;b&quot;c&lt;d&gt;&amp;e -</title><textarea>a&#39;b&quot;c&lt;d&gt;&amp;e -</textarea><!-- a&#39;b&quot;c&lt;d&gt;&amp;e &#45;--><!--a&#39;b&quot;c&lt;d&gt;&amp;e &#45; -->
+<a href="a%27b%22c%3Cd%3E&amp;e%20-">1</a><a HREF="/a/a%27b%22c%3Cd%3E%26e%20-/b?q=a%27b%22c%3Cd%3E%26e%20-#a%27b%22c%3Cd%3E%26e%20-">2</a><a href=' a%27b%22c%3Cd%3E&amp;e%20-?a=a%27b%22c%3Cd%3E%26e%20-&amp;b=a%27b%22c%3Cd%3E%26e%20-'>3</a>
+<img srcset="a%27b%22c%3Cd%3E&amp;e%20- 1x, /b/a%27b%22c%3Cd%3E%26e%20- 2x" style="width: "><use xlink:href="a%27b%22c%3Cd%3E&amp;e%20-"/>
+<script type="application/json">{"a": "a'b\"c\u003cd\u003e\u0026e -"}</script><script type='Application/LD+JSON'>"a'b\"c\u003cd\u003e\u0026e -"</script>
+<p title="javascript:alert(1)" data-a='javascript:alert(1)' hidden>javascript:alert(1)</p>
+<title>javascript:alert(1)</title><textarea>javascript:alert(1)</textarea><!-- javascript:alert(1)--><!--javascript:alert(1) -->
+<a href="#">1</a><a HREF="/a/javascript%3Aalert%281%29/b?q=javascript%3Aalert%281%29#javascript%3Aalert%281%29">2</a><a href=' #?a=javascript%3Aalert%281%29&amp;b=javascript%3Aalert%281%29'>3</a>
+<img srcset="# 1x, /b/javascript%3Aalert%281%29 2x" style="width: "><use xlink:href="#"/>
+<script type="application/json">{"a": "javascript:alert(1)"}</script><script type='Application/LD+JSON'>"javascript:alert(1)"</script>
+<p title=" Java	Script:x" data-a=' Java	Script:x' hidden> Java	Script:x</p>
+<title> Java	Script:x</title><textarea> Java	Script:x</textarea><!--  Java	Script:x--><!-- Java	Script:x -->
+<a href="#">1</a><a HREF="/a/%20Java%09Script%3Ax/b?q=%20Java%09Script%3Ax#%20Java%09Script%3Ax">2</a><a href=' #?a=%20Java%09Script%3Ax&amp;b=%20Java%09Script%3Ax'>3</a>
+<img srcset="# 1x, /b/%20Java%09Script%3Ax 2x" style="width: "><use xlink:href="#"/>
+<script type="application/json">{"a": " Java\tScript:x"}</script><script type='Application/LD+JSON'>" Java\tScript:x"</script>
+<p title="https://a.uz/x?a=1&amp;b=%20#z" data-a='https://a.uz/x?a=1&amp;b=%20#z' hidden>https://a.uz/x?a=1&amp;b=%20#z</p>
+<title>https://a.uz/x?a=1&amp;b=%20#z</title><textarea>https://a.uz/x?a=1&amp;b=%20#z</textarea><!-- https://a.uz/x?a=1&amp;b=%20#z--><!--https://a.uz/x?a=1&amp;b=%20#z -->
+<a href="https://a.uz/x?a=1&amp;b=%20#z">1</a><a HREF="/a/https%3A//a.uz/x%3Fa%3D1%26b%3D%2520%23z/b?q=https%3A%2F%2Fa.uz%2Fx%3Fa%3D1%26b%3D%2520%23z#https%3A%2F%2Fa.uz%2Fx%3Fa%3D1%26b%3D%2520%23z">2</a><a href=' https://a.uz/x?a=1&amp;b=%20#z?a=https%3A%2F%2Fa.uz%2Fx%3Fa%3D1%26b%3D%2520%23z&amp;b=https%3A%2F%2Fa.uz%2Fx%3Fa%3D1%26b%3D%2520%23z'>3</a>
+<img srcset="https://a.uz/x?a=1&amp;b=%20#z 1x, /b/https%3A//a.uz/x%3Fa%3D1%26b%3D%2520%23z 2x" style="width: "><use xlink:href="https://a.uz/x?a=1&amp;b=%20#z"/>
+<script type="application/json">{"a": "https://a.uz/x?a=1\u0026b=%20#z"}</script><script type='Application/LD+JSON'>"https://a.uz/x?a=1\u0026b=%20#z"</script>
+<p title="/yo&#39;l/ö b?x=1" data-a='/yo&#39;l/ö b?x=1' hidden>/yo&#39;l/ö b?x=1</p>
+<title>/yo&#39;l/ö b?x=1</title><textarea>/yo&#39;l/ö b?x=1</textarea><!-- /yo&#39;l/ö b?x=1--><!--/yo&#39;l/ö b?x=1 -->
+<a href="/yo%27l/%C3%B6%20b?x=1">1</a><a HREF="/a//yo%27l/%C3%B6%20b%3Fx%3D1/b?q=%2Fyo%27l%2F%C3%B6%20b%3Fx%3D1#%2Fyo%27l%2F%C3%B6%20b%3Fx%3D1">2</a><a href=' /yo%27l/%C3%B6%20b?x=1?a=%2Fyo%27l%2F%C3%B6%20b%3Fx%3D1&amp;b=%2Fyo%27l%2F%C3%B6%20b%3Fx%3D1'>3</a>
+<img srcset="/yo%27l/%C3%B6%20b?x=1 1x, /b//yo%27l/%C3%B6%20b%3Fx%3D1 2x" style="width: "><use xlink:href="/yo%27l/%C3%B6%20b?x=1"/>
+<script type="application/json">{"a": "/yo'l/ö b?x=1"}</script><script type='Application/LD+JSON'>"/yo'l/ö b?x=1"</script>
+<p title="mailto:a@b.uz" data-a='mailto:a@b.uz' hidden>mailto:a@b.uz</p>
+<title>mailto:a@b.uz</title><textarea>mailto:a@b.uz</textarea><!-- mailto:a@b.uz--><!--mailto:a@b.uz -->
+<a href="mailto:a@b.uz">1</a><a HREF="/a/mailto%3Aa%40b.uz/b?q=mailto%3Aa%40b.uz#mailto%3Aa%40b.uz">2</a><a href=' mailto:a@b.uz?a=mailto%3Aa%40b.uz&amp;b=mailto%3Aa%40b.uz'>3</a>
+<img srcset="mailto:a@b.uz 1x, /b/mailto%3Aa%40b.uz 2x" style="width: "><use xlink:href="mailto:a@b.uz"/>
+<script type="application/json">{"a": "mailto:a@b.uz"}</script><script type='Application/LD+JSON'>"mailto:a@b.uz"</script>
+<p title="data:text/html,x" data-a='data:text/html,x' hidden>data:text/html,x</p>
+<title>data:text/html,x</title><textarea>data:text/html,x</textarea><!-- data:text/html,x--><!--data:text/html,x -->
+<a href="#">1</a><a HREF="/a/data%3Atext/html%2Cx/b?q=data%3Atext%2Fhtml%2Cx#data%3Atext%2Fhtml%2Cx">2</a><a href=' #?a=data%3Atext%2Fhtml%2Cx&amp;b=data%3Atext%2Fhtml%2Cx'>3</a>
+<img srcset="# 1x, /b/data%3Atext/html%2Cx 2x" style="width: "><use xlink:href="#"/>
+<script type="application/json">{"a": "data:text/html,x"}</script><script type='Application/LD+JSON'>"data:text/html,x"</script>
+<p title="--&gt;&lt;script&gt;x&lt;/script&gt;" data-a='--&gt;&lt;script&gt;x&lt;/script&gt;' hidden>--&gt;&lt;script&gt;x&lt;/script&gt;</p>
+<title>--&gt;&lt;script&gt;x&lt;/script&gt;</title><textarea>--&gt;&lt;script&gt;x&lt;/script&gt;</textarea><!-- --&gt;&lt;script&gt;x&lt;/script&gt;--><!----&gt;&lt;script&gt;x&lt;/script&gt; -->
+<a href="--%3E%3Cscript%3Ex%3C/script%3E">1</a><a HREF="/a/--%3E%3Cscript%3Ex%3C/script%3E/b?q=--%3E%3Cscript%3Ex%3C%2Fscript%3E#--%3E%3Cscript%3Ex%3C%2Fscript%3E">2</a><a href=' --%3E%3Cscript%3Ex%3C/script%3E?a=--%3E%3Cscript%3Ex%3C%2Fscript%3E&amp;b=--%3E%3Cscript%3Ex%3C%2Fscript%3E'>3</a>
+<img srcset="--%3E%3Cscript%3Ex%3C/script%3E 1x, /b/--%3E%3Cscript%3Ex%3C/script%3E 2x" style="width: "><use xlink:href="--%3E%3Cscript%3Ex%3C/script%3E"/>
+<script type="application/json">{"a": "--\u003e\u003cscript\u003ex\u003c/script\u003e"}</script><script type='Application/LD+JSON'>"--\u003e\u003cscript\u003ex\u003c/script\u003e"</script>
+<p title="red; x: url(y)" data-a='red; x: url(y)' hidden>red; x: url(y)</p>
+<title>red; x: url(y)</title><textarea>red; x: url(y)</textarea><!-- red; x: url(y)--><!--red; x: url(y) -->
+<a href="#">1</a><a HREF="/a/red%3B%20x%3A%20url%28y%29/b?q=red%3B%20x%3A%20url%28y%29#red%3B%20x%3A%20url%28y%29">2</a><a href=' #?a=red%3B%20x%3A%20url%28y%29&amp;b=red%3B%20x%3A%20url%28y%29'>3</a>
+<img srcset="# 1x, /b/red%3B%20x%3A%20url%28y%29 2x" style="width: "><use xlink:href="#"/>
+<script type="application/json">{"a": "red; x: url(y)"}</script><script type='Application/LD+JSON'>"red; x: url(y)"</script>
+<p title="12px" data-a='12px' hidden>12px</p>
+<title>12px</title><textarea>12px</textarea><!-- 12px--><!--12px -->
+<a href="12px">1</a><a HREF="/a/12px/b?q=12px#12px">2</a><a href=' 12px?a=12px&amp;b=12px'>3</a>
+<img srcset="12px 1x, /b/12px 2x" style="width: 12px"><use xlink:href="12px"/>
+<script type="application/json">{"a": "12px"}</script><script type='Application/LD+JSON'>"12px"</script>
+<p title="&lt;/title&gt;&lt;/textarea&gt;" data-a='&lt;/title&gt;&lt;/textarea&gt;' hidden>&lt;/title&gt;&lt;/textarea&gt;</p>
+<title>&lt;/title&gt;&lt;/textarea&gt;</title><textarea>&lt;/title&gt;&lt;/textarea&gt;</textarea><!-- &lt;/title&gt;&lt;/textarea&gt;--><!--&lt;/title&gt;&lt;/textarea&gt; -->
+<a href="%3C/title%3E%3C/textarea%3E">1</a><a HREF="/a/%3C/title%3E%3C/textarea%3E/b?q=%3C%2Ftitle%3E%3C%2Ftextarea%3E#%3C%2Ftitle%3E%3C%2Ftextarea%3E">2</a><a href=' %3C/title%3E%3C/textarea%3E?a=%3C%2Ftitle%3E%3C%2Ftextarea%3E&amp;b=%3C%2Ftitle%3E%3C%2Ftextarea%3E'>3</a>
+<img srcset="%3C/title%3E%3C/textarea%3E 1x, /b/%3C/title%3E%3C/textarea%3E 2x" style="width: "><use xlink:href="%3C/title%3E%3C/textarea%3E"/>
+<script type="application/json">{"a": "\u003c/title\u003e\u003c/textarea\u003e"}</script><script type='Application/LD+JSON'>"\u003c/title\u003e\u003c/textarea\u003e"</script>
+<p title=" \" data-a=' \' hidden> \</p>
+<title> \</title><textarea> \</textarea><!--  \--><!-- \ -->
+<a href="%E2%80%A8%5C">1</a><a HREF="/a/%E2%80%A8%5C/b?q=%E2%80%A8%5C#%E2%80%A8%5C">2</a><a href=' %E2%80%A8%5C?a=%E2%80%A8%5C&amp;b=%E2%80%A8%5C'>3</a>
+<img srcset="%E2%80%A8%5C 1x, /b/%E2%80%A8%5C 2x" style="width: "><use xlink:href="%E2%80%A8%5C"/>
+<script type="application/json">{"a": "\u2028\\"}</script><script type='Application/LD+JSON'>"\u2028\\"</script>
+<p title="" data-a='' ></p>
+<title></title><textarea></textarea><!-- --><!-- -->
+<a href="">1</a><a HREF="/a//b?q=#">2</a><a href=' ?a=&amp;b='>3</a>
+<img srcset=" 1x, /b/ 2x" style="width: "><use xlink:href=""/>
+<script type="application/json">{"a": ""}</script><script type='Application/LD+JSON'>""</script>
+<p title="1.5" data-a='1.5' hidden>1.5</p>
+<title>1.5</title><textarea>1.5</textarea><!-- 1.5--><!--1.5 -->
+<a href="1.5">1</a><a HREF="/a/1.5/b?q=1.5#1.5">2</a><a href=' 1.5?a=1.5&amp;b=1.5'>3</a>
+<img srcset="1.5 1x, /b/1.5 2x" style="width: 1.5"><use xlink:href="1.5"/>
+<script type="application/json">{"a": 1.5}</script><script type='Application/LD+JSON'>1.5</script>
+<p title="" data-a='' ></p>
+<title></title><textarea></textarea><!-- --><!-- -->
+<a href="">1</a><a HREF="/a//b?q=#">2</a><a href=' ?a=&amp;b='>3</a>
+<img srcset=" 1x, /b/ 2x" style="width: "><use xlink:href=""/>
+<script type="application/json">{"a": null}</script><script type='Application/LD+JSON'>null</script>
+<p title="true" data-a='true' hidden>true</p>
+<title>true</title><textarea>true</textarea><!-- true--><!--true -->
+<a href="true">1</a><a HREF="/a/true/b?q=true#true">2</a><a href=' true?a=true&amp;b=true'>3</a>
+<img srcset="true 1x, /b/true 2x" style="width: true"><use xlink:href="true"/>
+<script type="application/json">{"a": true}</script><script type='Application/LD+JSON'>true</script>
+<p title="{&quot;a&quot;:[&quot;&lt;/script&gt;&quot;,1]}" data-a='{&quot;a&quot;:[&quot;&lt;/script&gt;&quot;,1]}' hidden>{&quot;a&quot;:[&quot;&lt;/script&gt;&quot;,1]}</p>
+<title>{&quot;a&quot;:[&quot;&lt;/script&gt;&quot;,1]}</title><textarea>{&quot;a&quot;:[&quot;&lt;/script&gt;&quot;,1]}</textarea><!-- {&quot;a&quot;:[&quot;&lt;/script&gt;&quot;,1]}--><!--{&quot;a&quot;:[&quot;&lt;/script&gt;&quot;,1]} -->
+<a href="#">1</a><a HREF="/a/%7B%22a%22%3A%5B%22%3C/script%3E%22%2C1%5D%7D/b?q=%7B%22a%22%3A%5B%22%3C%2Fscript%3E%22%2C1%5D%7D#%7B%22a%22%3A%5B%22%3C%2Fscript%3E%22%2C1%5D%7D">2</a><a href=' #?a=%7B%22a%22%3A%5B%22%3C%2Fscript%3E%22%2C1%5D%7D&amp;b=%7B%22a%22%3A%5B%22%3C%2Fscript%3E%22%2C1%5D%7D'>3</a>
+<img srcset="# 1x, /b/%7B%22a%22%3A%5B%22%3C/script%3E%22%2C1%5D%7D 2x" style="width: "><use xlink:href="#"/>
+<script type="application/json">{"a": {"a":["\u003c/script\u003e",1]}}</script><script type='Application/LD+JSON'>{"a":["\u003c/script\u003e",1]}</script>
+<script>if (a < b && "</div>") { f("<!-- <script>x</script> -->"); }</script><style>a > b { color: red }</style>
+<button onclick="save()" class="c1 c2 ">ok</button>
+<a href="/a/a%20b/../%3F%26">4</a> <a href="https://a%20b/../%3F%26/">5</a> <a href="https://a.uz/x?y=a%20b%2F..%2F%3F%26">6</a>
+<input value="a b/../?&amp;" checked/><a href=/static>7</a> 1 < 2
+
+err(Error(message: "yoq.html: bunday sahifa yo'q, bor: admin/mid.html, admin/users.html, base.html, escape.html, lang.html, parts/nav.html"))
+err(Error(message: "../tests/run/std_template_views/lang.html: sahifa ma'lumoti obyekt bo'lishi kerak: `{\"nom\": qiymat}`"))
+views/x.html:1: `{{` yopilmagan: oxiriga `}}` yozing, qo'shtirnoqlarni ham tekshiring
+views/x.html:2: `{% if %}` yopilmagan: `{% end %}` qo'ying
+views/x.html:1: `{#` izohi yopilmagan: oxiriga `#}` yozing
+views/x.html:1: `salom` tushunarsiz: if, for, block, include, extends, else yoki end kerak
+views/x.html:1: teg tugab qoldi: if, for, block, include, extends, else yoki end kerak
+views/x.html:1: `endif` tegi yo'q: `{% end %}` yozing
+views/x.html:1: `elif` tegi yo'q: `{% else if %}` yozing
+views/x.html:2: `{% if %}` yopilmagan: `{% end %}` qo'ying
+views/x.html:2: ortiqcha `{% end %}`: ochiq teg yo'q
+views/x.html:1: `{% else %}` dan keyin yana `else` bo'lmaydi
+views/x.html:1: `{% else %}` faqat `{% if %}` ichida bo'ladi
+views/x.html:1: `of l` tushunarsiz: `in` kerak
+views/x.html:1: ikkala o'zgaruvchi ham `x`: nomlari har xil bo'lsin
+views/x.html:1: `not in l` tushunarsiz: sikl o'zgaruvchisi nomi kerak
+views/x.html:1: teg tugab qoldi: nom, satr yoki son kerak
+views/x.html:1: `b` tushunarsiz: shu yerda `}}` kerak
+views/x.html:1: `upper` tushunarsiz: `raw` (boshqa filtr yo'q) kerak
+views/x.html:1: teg tugab qoldi: `)` kerak
+views/x.html:1: teg tugab qoldi: nuqtadan keyin maydon nomi kerak
+views/x.html:1: solishtirish zanjirlanmaydi: `a < b and b < c` yozing
+views/x.html:1: `not a == b` ikki xil o'qiladi: `not (a == b)` yozing
+views/x.html:1: son `int` ga sig'maydi
+views/x.html:1: `12abc` tushunarsiz: to'g'ri yozilgan son kerak
+views/x.html:1: `{{` yopilmagan: oxiriga `}}` yozing, qo'shtirnoqlarni ham tekshiring
+views/x.html:1: `extends` bor faylda matn faqat `{% block %}` ichida bo'ladi
+views/x.html:2: `extends` bor faylda `{{ }}` faqat `{% block %}` ichida bo'ladi
+views/x.html:2: `extends` bor faylda `{% if %}` faqat `{% block %}` ichida bo'ladi
+views/x.html:1: `{% extends %}` bitta va faylning eng boshida bo'lishi kerak
+views/x.html:1: `yoq.html` fayli yo'q, bor: base.html, x.html
+views/x.html:1: `base` tushunarsiz: qo'shtirnoq ichida fayl nomi kerak
+views/x.html:2: `base.html` da `yoq` bloki yo'q, bor: title
+views/x.html:1: `yoq.html` fayli yo'q, bor: base.html, x.html
+views/x.html:1: halqa: `x.html` o'zini o'zi chaqiradi (`extends` yoki `include` orqali)
+views/x.html:1: halqa: `x.html` o'zini o'zi chaqiradi (`extends` yoki `include` orqali)
+views/x.html:2: `a` bloki ikki marta yozilgan (birinchisi 1-qatorda)
+views/x.html:1: `href=` qiymatini qo'shtirnoqqa oling: `href="{{ ... }}"`
+views/x.html:1: `<` dan keyin `{{ }}` mumkin emas: oddiy belgi bo'lsa `&lt;` yozing
+views/x.html:1: teg yoki atribut nomida `{{ }}` mumkin emas: `{% if %}` bilan tayyor nomlardan tanlang
+views/x.html:1: teg yoki atribut nomida `{{ }}` mumkin emas: `{% if %}` bilan tayyor nomlardan tanlang
+views/x.html:1: teg yoki atribut nomida `{{ }}` mumkin emas: `{% if %}` bilan tayyor nomlardan tanlang
+views/x.html:1: `onclick` atributida `{{ }}` mumkin emas: qiymatni `data-` atributda bering va skriptda o'qing
+views/x.html:1: `srcdoc` atributida `{{ }}` mumkin emas: alohida sahifa qilib, `src` bering
+views/x.html:2: `<script>` ichida `{{ }}` mumkin emas: qiymatni `data-` atributda yoki `<script type="application/json">` da bering
+views/x.html:1: `<script>` ichida `{{ }}` mumkin emas: qiymatni `data-` atributda yoki `<script type="application/json">` da bering
+views/x.html:1: `<script>` ichida `{{ }}` mumkin emas: qiymatni `data-` atributda yoki `<script type="application/json">` da bering
+views/x.html:1: `<style>` ichida `{{ }}` mumkin emas: `style="..."` atributi yoki tayyor klass ishlating
+views/x.html:1: `javascript:` yoki `data:` havolasida `{{ }}` mumkin emas: qiymatni `data-` atributda bering
+views/x.html:2: `javascript:` yoki `data:` havolasida `{{ }}` mumkin emas: qiymatni `data-` atributda bering
+views/x.html:1: `javascript:` yoki `data:` havolasida `{{ }}` mumkin emas: qiymatni `data-` atributda bering
+views/x.html:1: `javascript:` yoki `data:` havolasida `{{ }}` mumkin emas: qiymatni `data-` atributda bering
+views/x.html:1: `href` havolasi boshidagi `&` sxemani yashirishi mumkin: `&` ni `?` dan keyin yozing
+views/x.html:1: havolada `{{ }}` dan keyin `:` turibdi: sxemani matnning o'zida yozing, masalan `https://{{ x }}`
+views/x.html:1: havolada `{{ }}` dan keyingi `&...;` belgisi `:` bo'lishi mumkin: belgining o'zini yoki `&amp;` yozing
+views/x.html:1: `{{ }}` havola boshidami yoki o'rtasidami noma'lum: butun havolani bitta `{{ }}` da bering
+views/x.html:1: `| raw` faqat oddiy matnda ishlaydi, atribut, izoh yoki maxsus teg ichida emas
+views/x.html:1: `| raw` faqat oddiy matnda ishlaydi, atribut, izoh yoki maxsus teg ichida emas
+views/x.html:1: izohda `-` va `{{ }}` orasiga bo'sh joy qo'ying
+views/x.html:1: bu `>` izohni yopishi ham, yopmasligi ham mumkin: `<!--` dan keyin bo'sh joy qo'ying
+views/x.html:3: `<a` tegi ichida kutilmagan `"`: oldingi qo'shtirnoq yoki `>` yopilganini tekshiring
+views/x.html:2: sahifa tugadi, lekin `href="` qo'shtirnog'i ochiq: uni yoping
+views/x.html:2: sahifa tugadi, lekin `<script>` ochiq: uni yoping
+views/x.html:1: sahifa tugadi, lekin `<!--` izohi ochiq: uni yoping
+views/x.html:1: `if` shoxlari turli joyda tugaydi: birida `title="` qo'shtirnog'i ochiq, boshqasida oddiy matn
+views/x.html:1: `if` shoxlari turli joyda tugaydi: birida `<script>` ochiq, boshqasida oddiy matn
+views/x.html:1: `for` tanasi boshlangan joyida tugamaydi: boshida oddiy matn, oxirida `<b` tegi ochiq
+views/x.html:1: `for` tanasi boshlangan joyida tugamaydi: boshida `title="` qo'shtirnog'i ochiq, oxirida `<a` tegi ochiq
+views/x.html:1: `<a` tegi ichida `{% end %}` dan keyin bo'sh joy qo'ying
+views/x.html:1: `<a` tegi ichida `{% end %}` dan keyin bo'sh joy qo'ying
+views/x.html:1: `<title/>` yopilmagan hisoblanadi: `<title></title>` yozing
+views/x.html:1: HTML da `<![CDATA[` ishlatilmaydi: matnni oddiy yozing
+views/x.html:1: havolada `{{ }}` dan keyingi `&...;` belgisi `:` bo'lishi mumkin: belgining o'zini yoki `&amp;` yozing
+views/x.html:1: `href="` qo'shtirnog'i ochiq, lekin havola har yo'lda boshqacha boshlanadi: butun havolani bitta `{{ }}` da bering
+views/x.html:1: havolada `{{ }}` dan keyingi `&...;` belgisi `:` bo'lishi mumkin: belgining o'zini yoki `&amp;` yozing
+views/x.html:1: `<svg>` yoki `<math>` ichidagi `<title>` da `<` teg ochadi: `&lt;` yozing yoki `<title>` ni tashqariga chiqaring
+views/x.html:1: `<svg>` yoki `<math>` ichidagi `<script>` da `<` teg ochadi: `&lt;` yozing yoki `<script>` ni tashqariga chiqaring
+render views/x.html:1: `titel` nomi yo'q, bor: note
+render views/x.html:2: `note` da `titel` yo'q, bor: id, text
+render views/x.html:1: `yoq` nomi yo'q, bor: note
+render views/x.html:1: `note.id` da `x` maydoni yo'q: u obyekt emas, int
+render views/x.html:1: `note.id` da `x` maydoni yo'q: u obyekt emas, int
+render views/x.html:1: `yoq` nomi yo'q, bor: note
+render views/x.html:1: `yoq` nomi yo'q, bor: note
+render views/x.html:1: `for` faqat ro'yxat yoki obyekt bo'ylab yuradi, bu yerda int
+render views/x.html:1: `for` faqat ro'yxat yoki obyekt bo'ylab yuradi, bu yerda satr
+render views/x.html:1: kichik-kattalikka faqat ikki son yoki ikki satr solishtiriladi, bu yerda int va satr
+render views/x.html:1: kichik-kattalikka faqat ikki son yoki ikki satr solishtiriladi, bu yerda obyekt va obyekt
+render views/x.html:1: `yoq` nomi yo'q, bor: note
+render views/x.html:1: `m` nomi yo'q, bor: v, k, note
+true eski
+
+ok
+views/x.html:1: teglar 100 dan ortiq ichma-ich
+ok
+ok
+views/x.html:1: ifoda juda uzun: uni Raven kodida hisoblang
+views/x.html:1: ifoda juda uzun: uni Raven kodida hisoblang
+views/x.html: faylda nol bayt bor: bu matn emas
+err(Error(message: "x.html: bunday sahifa yo'q, bor: hech qaysi"))
+err(Error(message: "/yoq: No such file or directory")) err(Error(message: "andozalar papkasi: nomi bo'sh"))

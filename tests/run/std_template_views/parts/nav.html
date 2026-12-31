@@ -1,0 +1,7 @@
+<nav>
+    {% if user %}
+    <b>{{ user.name }}</b>
+    {% else %}
+    <a href="/login">Kirish</a>
+    {% end %}
+</nav>

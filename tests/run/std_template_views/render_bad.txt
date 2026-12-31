@@ -1,0 +1,26 @@
+{{ titel }}
+----
+
+{{ note.titel }}
+----
+{{ yoq.titel }}
+----
+{{ note.id.x }}
+----
+{% if note.id.x %}{% end %}
+----
+{% if yoq.x %}{% end %}
+----
+{% for x in yoq %}{% end %}
+----
+{% for x in note.id %}{% end %}
+----
+{% for i, x in note.text %}{% end %}
+----
+{% if note.id < "a" %}{% end %}
+----
+{% if note < note %}{% end %}
+----
+{% if yoq < 1 %}{% end %}
+----
+{% for k, v in note %}{{ m }}{% end %}

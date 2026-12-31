@@ -1,0 +1,80 @@
+import fs
+import json
+import os
+import web
+
+let VIEWS = "../tests/run/std_template_views"
+
+// Har namunani `x.html` qilib yozadi va xatosini chiqaradi.
+fn each_bad(dir: str, file: str, data: json.Json) -> Result[void] {
+    let base = "<title>\{% block title %\}\{% end %\}</title>"
+    fs.write("{dir}/base.html", base)?
+    for t in fs.read("{VIEWS}/{file}")?.split("----\n") {
+        fs.write("{dir}/x.html", t)?
+        match web.templates(dir) {
+            err(e) => print(e.message.replace(dir, "views"))
+            ok => match web.render("x.html", data) {
+                err(e) => print("render", e.message.replace(dir, "views"))
+                ok(s) => print("XATO TOPILMADI", t, s)
+            }
+        }
+    }
+    return ok()
+}
+
+fn deep(n: int, open: str, close: str) -> str { return "{open.repeat(n)}x{close.repeat(n)}" }
+
+fn main() -> Result[void] {
+    print(web.render("a.html", {}))
+    web.templates("{VIEWS}/")?
+    print(web.render("admin/users.html", {
+        "title": "A & B",
+        "user": {"name": "<Ali>"},
+        "users": [{"name": "Vali", "admin": true}, {"name": "G'ani", "admin": false}],
+    })?)
+    print(web.render("base.html", {})?)
+    print(web.render("lang.html", {
+        "zero": 0, "fzero": 0.0, "empty": "", "none": [], "nomap": {}, "nil": none,
+        "n": 2, "f": 1.5, "big": 9007199254740993, "whole": 3.0, "yes": true,
+        "list": [1, "b"], "map": {"a": 1, "b": [none, "<"]},
+        "rows": [{"id": 1, "cells": ["x", "y"]}, {"id": 2, "cells": ["z"]}],
+        "html": "<b>'\"&</b>",
+    })?)
+    print(web.render("escape.html", {
+        "values": [
+            "a'b\"c<d>&e -", "javascript:alert(1)", " Java\tScript:x", "https://a.uz/x?a=1&b=%20#z", "/yo'l/ö b?x=1",
+            "mailto:a@b.uz", "data:text/html,x", "--><script>x</script>", "red; x: url(y)", "12px", "</title></textarea>",
+            "\u{2028}\\", "", 1.5, none, true, {"a": ["</script>", 1]},
+        ],
+        "yes": true, "list": [1, 2], "id": "a b/../?&", "base": "https://a.uz",
+    })?)
+    print(web.render("yoq.html", {}))
+    print(web.render("lang.html", [1]))
+    let dir = "/tmp/raven-tpl-{os.time()}-{os.clock()}"
+    fs.mkdir(dir)?
+    each_bad(dir, "bad.txt", {"x": 1})?
+    each_bad(dir, "render_bad.txt", {"note": {"id": 1, "text": "a"}})?
+    // Yuklash muvaffaqiyatsiz bo'lsa, oldingi to'plam ishlayveradi.
+    fs.write("{dir}/x.html", "eski\n")?
+    web.templates(dir)?
+    fs.write("{dir}/x.html", "\{\{")?
+    print(web.templates(dir).is_err(), web.render("x.html", {})?)
+    for t in [
+        deep(100, "\{% if true %\}", "\{% end %\}"), deep(101, "\{% if true %\}", "\{% end %\}"),
+        deep(100, "\{% for i, x in l %\}", "\{% end %\}"),
+        "\{\{ {deep(300, "(", ")")} \}\}", "\{\{ {deep(600, "(", ")")} \}\}", "\{\{ {deep(600, "not ", "")} \}\}", "a\u{0}b",
+    ] {
+        fs.write("{dir}/x.html", t)?
+        match web.templates(dir) {
+            ok => print("ok")
+            err(e) => print(e.message.replace(dir, "views"))
+        }
+    }
+    fs.remove("{dir}/x.html")?
+    fs.remove("{dir}/base.html")?
+    web.templates(dir)?
+    print(web.render("x.html", {}))
+    fs.remove(dir)?
+    print(web.templates("/yoq"), web.templates(""))
+    return ok()
+}

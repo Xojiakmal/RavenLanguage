@@ -1,0 +1,9 @@
+{% extends "admin/mid.html" %}
+{% block title %}{{ title }} | Admin{% end %}
+{% block body %}
+<ul>
+    {% for i, u in users %}
+    <li{% if u.admin %} class="admin"{% end %}>{{ i }}: {{ u.name }}</li>
+    {% end %}
+</ul>
+{% end %}

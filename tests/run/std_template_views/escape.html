@@ -1,0 +1,13 @@
+{% for x in values %}
+<p title="{{ x }}" data-a='{{ x }}' {% if x %}hidden{% end %}>{{ x }}</p>
+<title>{{ x }}</title><textarea>{{ x }}</textarea><!-- {{ x }}--><!--{{ x }} -->
+<a href="{{ x }}">1</a><a HREF="/a/{{ x }}/b?q={{ x }}#{{ x }}">2</a><a href=' {{ x }}?a={{ x }}&amp;b={{ x }}'>3</a>
+<img srcset="{{ x }} 1x, /b/{{ x }} 2x" style="width: {{ x }}"><use xlink:href="{{ x }}"/>
+<script type="application/json">{"a": {{ x }}}</script><script type='Application/LD+JSON'>{{ x }}</script>
+{% end %}
+{% if yes %}
+<script>if (a < b && "</div>") { f("<!-- <script>x</script> -->"); }</script><style>a > b { color: red }</style>
+<button onclick="{% if yes %}save(){% else %}stop(){% end %}" class="{% for x in list %}c{{ x }} {% end %}">ok</button>
+{% end %}
+<a href="{% if yes %}/a{% else %}/b{% end %}/{{ id }}">4</a> <a href="https://{{ id }}/">5</a> <a href="{{ base }}/x?y={{ id }}">6</a>
+<input value="{{ id }}" {% if yes %}checked{% end %}/><a href=/static>7</a> 1 < 2

@@ -432,6 +432,213 @@ fn http_wire() {
 }
 
 /// Formatter: repodagi kod allaqachon tartibli, buzilgan bo'sh joylar esa tiklanadi.
+/// Sinov serverlari: `tests/http/NAME.rv` sanitizer ostida, `cwd` papkasida ishga tushadi.
+struct Site {
+    srv: std::process::Child,
+    port: u16,
+}
+
+impl Site {
+    fn start(exe: &Path, cwd: &Path, asan: &str) -> Site {
+        let mut c = Command::new(exe);
+        c.current_dir(cwd).env("ASAN_OPTIONS", asan).stdout(Stdio::piped()).stderr(Stdio::piped());
+        let mut srv = c.spawn().unwrap();
+        let mut url = String::new();
+        BufReader::new(srv.stdout.take().unwrap()).read_line(&mut url).unwrap();
+        Site { srv, port: url.trim().rsplit(':').next().unwrap().parse().unwrap() }
+    }
+
+    /// `head` ning birinchi qatori `GET /yo'l`, qolganlari sarlavhalar.
+    fn ask(&self, head: &str, body: &[u8]) -> String {
+        let (line, rest) = head.split_once('\n').unwrap_or((head, ""));
+        let mut req = format!("{line} HTTP/1.1\r\nHost: x.uz\r\nConnection: close\r\n");
+        for h in rest.lines() {
+            req += &format!("{h}\r\n");
+        }
+        if !line.starts_with("GET") {
+            req += &format!("Content-Length: {}\r\n", body.len());
+        }
+        let mut c = TcpStream::connect(("127.0.0.1", self.port)).unwrap();
+        c.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+        c.write_all(&[req.as_bytes(), b"\r\n", body].concat()).unwrap();
+        let mut out = Vec::new();
+        c.read_to_end(&mut out).unwrap_or_else(|e| panic!("{e}: {head}"));
+        String::from_utf8_lossy(&out).into_owned()
+    }
+
+    fn expect(&self, head: &str, body: &str, code: u16, has: &[&str]) -> String {
+        let r = self.ask(head, body.as_bytes());
+        assert!(r.starts_with(&format!("HTTP/1.1 {code} ")), "{code} kerak: {head}\n{r}");
+        for h in has {
+            assert!(r.contains(h), "`{h}` yo'q: {head}\n{r}");
+        }
+        r
+    }
+
+    /// SIGTERM yuboradi, chiqish kodi 0 bo'lishi shart. Stderr matnini qaytaradi.
+    fn stop(mut self) -> String {
+        let pid = self.srv.id().to_string();
+        assert!(Command::new("kill").args(["-TERM", &pid]).status().unwrap().success());
+        let mut err = String::new();
+        self.srv.stderr.take().unwrap().read_to_string(&mut err).unwrap();
+        assert_eq!(self.srv.wait().unwrap().code(), Some(0), "{err}");
+        err
+    }
+}
+
+fn site_exe(name: &str, out: &Path) -> PathBuf {
+    let exe = out.join("app");
+    let mut o = Command::new(env!("CARGO_BIN_EXE_raven"));
+    let o = o.args(["build", "--sanitize"]).arg(dir("http").join(name)).arg("-o").arg(&exe).output().unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    exe
+}
+
+/// `web` moduli: yo'llar, himoya, statik fayllar, formalar, yuklash, login, panic va buzilgan so'rovlar.
+#[test]
+fn web_wire() {
+    let d = temp("web");
+    std::fs::create_dir_all(d.join("public/docs")).unwrap();
+    std::fs::create_dir(d.join("views")).unwrap();
+    for (name, text) in [("public/a.css", "body{}\n"), ("public/index.html", "bosh"), ("public/docs/index.html", "ichki"),
+        ("views/p.html", "<p title=\"{{ x }}\">{{ x }}</p>"), ("public/.secret", "sir"), ("tashqi.txt", "sir")] {
+        std::fs::write(d.join(name), text).unwrap();
+    }
+    std::os::unix::fs::symlink("/etc/passwd", d.join("public/link")).unwrap();
+    let exe = site_exe("site.rv", &d);
+    let s = Site::start(&exe, &d, "");
+
+    // Yo'llar.
+    let r = s.expect("GET /", "", 200, &["\r\nX-Mid: bor  X-Bad: 1\r\n", "nosniff", "X-Frame-Options: SAMEORIGIN", "<h1>salom</h1>"]);
+    assert!(!r.contains("\r\nX-Bad"), "{r}");
+    s.expect("GET /notes/new", "", 200, &["aniq yo'l"]);
+    s.expect("GET /notes/5", "", 404, &["{\"error\":\"Topilmadi\"}"]);
+    s.expect("GET /notes/abc", "", 404, &[]);
+    s.expect("GET /yoq\nAccept: text/html", "", 404, &["<h1>404</h1>"]);
+    s.expect("GET /yoq\nAccept: application/json", "", 404, &["{\"error\""]);
+    s.expect("DELETE /notes", "", 405, &["Allow: POST, GET, HEAD, OPTIONS"]);
+    s.expect("OPTIONS /notes", "", 204, &[]);
+    assert!(s.expect("HEAD /", "", 200, &["Content-Length: 14"]).ends_with("\r\n\r\n"));
+    s.expect("GET /echo/a%2Fb/c/d%2F../e", "", 200, &["{\"a\":\"a/b\",\"rest\":\"c/d%2F../e\"}"]);
+    s.expect("GET /page", "", 200, &["<p title=\"&lt;b&gt;\">&lt;b&gt;</p>", "text/html"]);
+    s.expect("GET /admin", "", 403, &["Ruxsat yo'q"]);
+    s.expect("GET /%61dmin/x", "", 403, &[]);
+    s.expect("GET /admin/", "", 403, &[]);
+    s.expect("GET /admin/x\nX-Key: kalit", "", 200, &[]);
+
+    // JSON va formalar.
+    let form = "\nContent-Type: application/x-www-form-urlencoded";
+    s.expect(&format!("POST /notes{form}"), "text=salom+dunyo&tags=a&tags=b&done=on&n=5", 201,
+        &["{\"id\":1,\"note\":{\"text\":\"salom dunyo\",\"done\":true,\"tags\":[\"a\",\"b\"],\"n\":5}}"]);
+    s.expect(&format!("POST /form{form}"), "text=x&tags=yakka&n=", 200, &["{\"text\":\"x\",\"done\":false,\"tags\":[\"yakka\"],\"n\":null}"]);
+    s.expect("POST /notes\nContent-Type: application/json", "{\"text\":5}", 400, &["text: satr kutilgan"]);
+    s.expect("GET /notes?page=2&q=a%26b", "", 200, &["{\"page\":2,\"q\":\"a&b\"}"]);
+    s.expect("GET /notes?page=x", "", 400, &["page"]);
+    s.expect("GET /echo/1\nCookie: til=o%27z", "", 200, &["\"til\":\"o'z\""]);
+
+    // Statik fayllar.
+    s.expect("GET /s", "", 303, &["Location: /s/"]);
+    s.expect("GET /s/", "", 200, &["bosh"]);
+    s.expect("GET /s/docs/", "", 200, &["ichki"]);
+    for bad in ["../tashqi.txt", "%2e%2e/tashqi.txt", "..%2ftashqi.txt", ".secret", "link", "a.css/", "%00", "docs/../.secret"] {
+        s.expect(&format!("GET /s/{bad}"), "", 404, &[]);
+    }
+    let r = s.expect("GET /s/a.css", "", 200, &["Content-Type: text/css; charset=utf-8", "Cache-Control: no-cache"]);
+    let tag = r.lines().find_map(|l| l.strip_prefix("ETag: ")).unwrap();
+    s.expect(&format!("GET /s/a.css\nIf-None-Match: {tag}"), "", 304, &[]);
+    assert!(s.expect("GET /s/a.css\nRange: bytes=1-3", "", 206, &["Content-Range: bytes 1-3/7"]).ends_with("\r\n\r\nody"));
+    s.expect("GET /s/a.css\nRange: bytes=99-", "", 416, &["Content-Range: bytes */7"]);
+    s.expect(&format!("GET /s/a.css\nRange: bytes=1-3\nIf-Range: {tag}"), "", 206, &[]);
+    s.expect("GET /s/a.css\nRange: bytes=1-3\nIf-Range: \"eski\"", "", 200, &[]);
+
+    // Begona saytlar, CORS va proksi.
+    s.expect(&format!("POST /form\nOrigin: https://yomon.uz{form}"), "text=a", 403, &[]);
+    s.expect(&format!("POST /form\nSec-Fetch-Site: cross-site{form}"), "text=a", 403, &[]);
+    s.expect(&format!("POST /form\nOrigin: http://x.uz{form}"), "text=a", 200, &[]);
+    s.expect(&format!("POST /form\nOrigin: https://ok.uz{form}"), "text=a", 200, &["Access-Control-Allow-Origin: https://ok.uz", "Vary: Origin"]);
+    s.expect("OPTIONS /notes\nOrigin: https://ok.uz\nAccess-Control-Request-Method: POST", "", 204, &["Access-Control-Allow-Methods: POST"]);
+    let r = s.expect("GET /\nOrigin: https://yomon.uz", "", 200, &[]);
+    assert!(!r.contains("Access-Control"), "{r}");
+    s.expect("GET /echo/1\nX-Forwarded-For: 9.9.9.9, 1.2.3.4\nX-Forwarded-Proto: https", "", 200, &["\"ip\":\"1.2.3.4\",\"https\":true"]);
+
+    // Fayl yuklash. Ichida `\0` va chegaraga o'xshash baytlar bor.
+    let data: Vec<u8> = (0..100_000u32).map(|i| (i * 7 % 256) as u8).chain(*b"\r\n--Bx\r\n--").collect();
+    let part = |field: &str, name: &str| {
+        let head = format!("--B\r\nContent-Disposition: form-data; name=\"{field}\"; filename=\"{name}\"\r\nContent-Type: image/png\r\n\r\n");
+        [b"--B\r\nContent-Disposition: form-data; name=\"text\"\r\n\r\nsalom\r\n", head.as_bytes(), &data, b"\r\n--B--\r\n"].concat()
+    };
+    let up = "POST /upload\nContent-Type: multipart/form-data; boundary=B";
+    let r = s.ask(up, &part("rasm", "../../yomon.png"));
+    assert!(r.contains(&format!("\"size\":{}", data.len())), "{r}");
+    let name = r.split("\"saved\":\"").nth(1).unwrap().split('"').next().unwrap();
+    assert!(name.len() == 36 && name.ends_with(".png"), "{r}");
+    assert_eq!(std::fs::read(d.join("uploads").join(name)).unwrap(), data);
+    s.expect(&format!("GET /saved/{name}"), "", 200, &["Content-Type: image/png"]);
+    s.expect("GET /saved/..%2ftashqi.txt", "", 404, &[]);
+    assert!(s.ask(up, &part("rasm", "x.html")).starts_with("HTTP/1.1 400 "));
+    assert!(s.ask(up, &part("boshqa", "x.png")).starts_with("HTTP/1.1 400 "));
+    assert!(s.ask(up, b"--B\r\nbuzuq").starts_with("HTTP/1.1 400 "));
+    assert_eq!(std::fs::read_dir(d.join("uploads")).unwrap().count(), 1);
+
+    // Login: sessiya, chiqish va urinishlar cheklovi.
+    s.expect("GET /me", "", 401, &[]);
+    let r = s.expect("POST /login", "", 303, &["Location: /me", "; Path=/; Max-Age=7776000; HttpOnly; SameSite=Lax\r\n"]);
+    let jar = r.split("Set-Cookie: ").nth(1).unwrap().split(';').next().unwrap().to_string();
+    s.expect(&format!("GET /me\nCookie: {jar}"), "", 200, &["siz 7"]);
+    s.expect(&format!("GET /me\nCookie: {jar}x"), "", 401, &[]);
+    let r = s.expect(&format!("POST /login\nCookie: {jar}"), "", 303, &[]);
+    let new = r.split("Set-Cookie: ").nth(1).unwrap().split(';').next().unwrap().to_string();
+    s.expect(&format!("GET /me\nCookie: {jar}"), "", 401, &[]);
+    s.expect(&format!("POST /logout\nCookie: {new}"), "", 303, &["Max-Age=0"]);
+    s.expect(&format!("GET /me\nCookie: {new}"), "", 401, &[]);
+    s.expect("POST /login\nX-Forwarded-Proto: https", "", 303, &["__Host-raven=", "; Secure"]);
+    s.expect("POST /login", "", 429, &[]);
+
+    // Ochiq qolgan tranzaksiya bekor bo'ladi, matni yashiriladi.
+    for _ in 0..2 {
+        let r = s.expect("GET /broken", "", 500, &["Serverda xato yuz berdi"]);
+        assert!(!r.contains("sqlite"), "{r}");
+    }
+    let err = s.stop();
+    assert!(err.contains("xato: GET /broken: sqlite: no such table: yoq") && !err.contains("Sanitizer") && !err.contains("runtime error"), "{err}");
+
+    // Panic faqat o'z so'rovini to'xtatadi. Uning xotirasi ozod bo'lmaydi, shuning uchun oqish tekshirilmaydi.
+    let s = Site::start(&exe, &d, "detect_leaks=0");
+    for _ in 0..100 {
+        s.expect("GET /boom?i=5", "", 500, &["Serverda xato yuz berdi"]);
+    }
+    s.expect("GET /boom?i=0", "", 200, &[]);
+    let seeds: [&[u8]; 4] = [
+        b"GET /s/docs/?a=%41&b HTTP/1.1\r\nHost: x\r\nRange: bytes=0-1,3-\r\nIf-None-Match: \"a\", W/\"b\"\r\n\r\n",
+        b"POST /form HTTP/1.1\r\nHost: x\r\nOrigin: http://x\r\nCookie: a=%20; til=1\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: 16\r\n\r\ntext=%41&tags=b+",
+        b"POST /upload HTTP/1.1\r\nHost: x\r\nX-Forwarded-For: 1.2.3.4, ::1\r\nContent-Type: multipart/form-data; boundary=\"B\"\r\nContent-Length: 90\r\n\r\n--B\r\nContent-Disposition: form-data; name=\"rasm\"; filename=\"a\\\"b.gif\"\r\n\r\nxyz\r\n--B--\r\n     ",
+        b"POST /notes HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\nContent-Length: 36\r\n\r\n{\"text\":\"\\u0041\",\"done\":true,\"n\":-1}",
+    ];
+    let mut rng = Rng(99);
+    for _ in 0..2000 {
+        let mut b = seeds[rng.below(4)].to_vec();
+        for _ in 0..rng.below(4) + 1 {
+            let i = rng.below(b.len());
+            match rng.below(3) {
+                0 => b[i] = rng.below(256) as u8,
+                1 => drop(b.drain(i..(i + 5).min(b.len()))),
+                _ => drop(b.splice(i..i, *b"%\"")),
+            }
+        }
+        let mut c = TcpStream::connect(("127.0.0.1", s.port)).unwrap();
+        let _ = c.write_all(&b);
+        // Yarmida javobini kutadi, aks holda server ko'pini o'qimay tashlaydi.
+        if rng.below(2) == 0 {
+            c.shutdown(std::net::Shutdown::Write).unwrap();
+            let _ = c.read_to_end(&mut Vec::new());
+        }
+    }
+    s.expect("GET /", "", 200, &[]);
+    let err = s.stop();
+    assert!(!err.contains("Sanitizer") && !err.contains("runtime error"), "{err}");
+    std::fs::remove_dir_all(&d).unwrap();
+}
+
 #[test]
 fn format() {
     let std: Vec<_> = ["run", "../examples", "../runtime/std", "../bench", "http"].iter().flat_map(|d| files(d)).collect();

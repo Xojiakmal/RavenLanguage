@@ -1,0 +1,167 @@
+salom {{ x
+----
+
+{% if x
+%}
+----
+{# izoh
+----
+{% salom %}
+----
+{% %}
+----
+{% if a %}{% endif %}
+----
+{% if a %}{% elif b %}{% end %}
+----
+<p>
+{% if a %}
+</p>
+----
+<p></p>
+{% end %}
+----
+{% if a %}{% else %}{% else %}{% end %}
+----
+{% for x in l %}{% else %}{% end %}
+----
+{% for x of l %}{% end %}
+----
+{% for x, x in l %}{% end %}
+----
+{% for not in l %}{% end %}
+----
+{{ }}
+----
+{{ a b }}
+----
+{{ a | upper }}
+----
+{{ (a }}
+----
+{{ a. }}
+----
+{{ 1 < 2 < 3 }}
+----
+{{ not a == b }}
+----
+{{ 9223372036854775808 }}
+----
+{{ 12abc }}
+----
+{{ "a }}
+----
+{% extends "base.html" %}
+salom
+----
+{% extends "base.html" %}
+{{ x }}
+----
+{% extends "base.html" %}
+{% if x %}{% end %}
+----
+salom {% extends "base.html" %}
+----
+{% extends "yoq.html" %}
+----
+{% extends base %}
+----
+{% extends "base.html" %}
+{% block yoq %}{% end %}
+----
+{% include "yoq.html" %}
+----
+{% include "x.html" %}
+----
+{% extends "x.html" %}
+----
+{% block a %}{% end %}
+{% block a %}{% end %}
+----
+<a href={{ x }}>
+----
+<{{ x }}>
+----
+<a{{ x }}>
+----
+<a {{ x }}="b">
+----
+<a data-{{ x }}="b">
+----
+<a onclick="f({{ x }})">
+----
+<iframe srcdoc="{{ x }}"></iframe>
+----
+<script>
+var a = {{ x }};
+</script>
+----
+<script type="module">{{ x }}</script>
+----
+<script type="{{ x }}">{{ x }}</script>
+----
+<style>a { color: {{ x }} }</style>
+----
+<a href="JavaScript:f({{ x }})">
+----
+<a href=" java
+script:{{ x }}">
+----
+<a href="vbscript:{{ x }}">
+----
+<iframe src="data:text/html,{{ x }}"></iframe>
+----
+<a href="java&#115;cript:{{ x }}">
+----
+<a href="{{ x }}:{{ y }}">
+----
+<a href="{{ x }}&colon;{{ y }}">
+----
+<a href="{% if x %}/a/{% end %}{{ x }}">
+----
+<a title="{{ x | raw }}">
+----
+<title>{{ x | raw }}</title>
+----
+<!-- {{ x }}-{{ x }} -->
+----
+<!--{{ x }}>
+----
+<a title="x>
+{{ x }}
+<b title="y">
+----
+<p>
+<a href="x
+----
+<div>
+<script>
+f()
+----
+<!-- salom
+----
+{% if x %}<b title="{% end %}">
+----
+{% if x %}<script>{% else %}<b>{% end %}
+----
+{% for x in l %}<b {% end %}>
+----
+{% for x in l %}"{% end %}<a title="{% for x in l %}"{% end %}>
+----
+<a {% if x %}class{% end %}="b">
+----
+<a {% if x %}class="a"{% end %}{% if y %}b{% end %}c>
+----
+<title/>
+----
+<![CDATA[x]]>
+----
+<a href="{{ x }}&#58;y">
+----
+<a href="{% if x %}{{ x }}{% else %}a&b{% end %}:f()">
+----
+<a href="{% if x %}{{ x }}&{% else %}y{% end %}colon;f()">
+----
+<svg><title><b title="{{ x }}"></title></svg>
+----
+<svg>{% if x %}</svg>{% end %}<script type="application/json"><!-- {{ x }}</script>

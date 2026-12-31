@@ -1,0 +1,32 @@
+{% if zero %}xato{% else %}0{% end %} {% if fzero %}xato{% else %}0.0{% end %} {% if empty %}xato{% else %}""{% end %} {% if none %}xato{% else %}[]{% end %} {% if nomap %}xato{% else %}{}{% end %} {% if nil %}xato{% else %}null{% end %} {% if yoq %}xato{% else %}yo'q{% end %}
+{% if n == 1 %}
+bir
+{% else if n == 2 %}
+ikki
+{% else %}
+ko'p
+{% end %}
+{{ n }} {{ f }} {{ big }} {{ whole }} {{ yes }} [{{ nil }}] {{ list }} {{ map }}
+{{ 1 < 2 and 2 <= 2 and 3 > 2 and 3 >= 3 }} {{ "a" < "b" }} {{ n == 2.0 }} {{ n == "2" }} {{ n != "2" }} {{ 'x' == "x" }}
+{{ true or false and false }} {{ (true or false) and false }} {{ not (n == 1) }} {{ not yoq }} {{ yoq == null }} {{ map.yoq == null }}
+{{ list == list }} {{ map == map }} {{ list == map }} {{ -5 }} {{ 2.5e3 }} {{ -9223372036854775808 }} {{ "}}" }} {{ '%}' }}
+{{ yoq or "zaxira" }} {{ n and "bor" }}
+{% for x in list %}{{ x }};{% end %}
+
+{% for i, x in list %}{{ i }}={{ x }};{% end %}
+
+{% for k in map %}{{ k }};{% end %}
+
+{% for k, v in map %}{{ k }}={{ v }};{% end %}
+
+{% for x in none %}xato{% end %}
+{% for n in list %}{% for x in list %}{{ n }}{{ x }} {% end %}{% end %}{{ n }}
+{% for r in rows %}{% for c in r.cells %}{{ r.id }}.{{ c }} {% end %}{% end %}
+    {% if yes %}  {# yolg'iz qator #}
+    ichkarida
+    {% end %}
+{{
+    n
+}} { { x } } % }
+{{ html }} {{ html | raw }}
+{% for in_list in list %}{{ in_list }}{% end %} oxiri

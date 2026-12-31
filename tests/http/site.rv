@@ -1,0 +1,118 @@
+import sqlite
+import web
+
+struct St { db: sqlite.Db, auth: web.Auth }
+
+struct Note { id: int, text: str }
+
+struct NewNote { text: str, done: bool, tags: List[str], n: Option[int] }
+
+fn page(r: web.Req, s: St) -> Result[web.Reply] { return web.page(200, "p.html", {"x": "<b>"}) }
+
+struct Page { page: int, q: Option[str] }
+
+fn home(r: web.Req, s: St) -> Result[web.Reply] { return web.html(200, "<h1>salom</h1>") }
+
+fn show(r: web.Req, s: St) -> Result[web.Reply] {
+    let rows: List[Note] = s.db.select("select id, text from notes where id = ?", [r.int("id")?])?
+    return web.json(200, web.found(rows.get(0))?)
+}
+
+fn fresh(r: web.Req, s: St) -> Result[web.Reply] { return web.text(200, "aniq yo'l") }
+
+fn create(r: web.Req, s: St) -> Result[web.Reply] {
+    let n: NewNote = r.data()?
+    if n.text == "" { return web.fail(400, "Matn bo'sh") }
+    s.db.exec("insert into notes(text) values(?)", [n.text])?
+    return web.json(201, {"id": s.db.last_id(), "note": n})
+}
+
+fn list(r: web.Req, s: St) -> Result[web.Reply] {
+    let p: Page = r.args()?
+    return web.json(200, p)
+}
+
+fn echo(r: web.Req, s: St) -> Result[web.Reply] {
+    return web.json(200, {"path": r.path, "params": r.params, "ip": r.ip, "https": r.https, "til": r.cookie("til").or_else("-")})
+}
+
+fn boom(r: web.Req, s: St) -> Result[web.Reply] {
+    let xs = [1]
+    return web.text(200, "{xs[r.int("i")?]}")
+}
+
+fn broken(r: web.Req, s: St) -> Result[web.Reply] {
+    s.db.exec("begin immediate", [])?
+    s.db.exec("select * from yoq", [])?
+    return web.text(200, "")
+}
+
+fn upload(r: web.Req, s: St) -> Result[web.Reply] {
+    let f = r.file("rasm")?
+    let n = r.files("rasm")?.len
+    let name = f.save("uploads", [".png", ".jpg"])?
+    return web.json(200, {"name": f.name, "type": f.type, "size": f.size, "n": n, "saved": name})
+}
+
+fn form(r: web.Req, s: St) -> Result[web.Reply] {
+    let n: NewNote = r.data()?
+    return web.json(200, n)
+}
+
+fn saved(r: web.Req, s: St) -> Result[web.Reply] { return web.file("uploads/{r.params["name"]}") }
+
+fn login(r: web.Req, s: St) -> Result[web.Reply] {
+    web.allow("login {r.ip}", 3, 60)?
+    var rep = web.redirect("/me")?
+    s.auth.login(r, 7, &rep)?
+    rep.cookie("til", "o'zbek; tili", 30)
+    return ok(rep)
+}
+
+fn logout(r: web.Req, s: St) -> Result[web.Reply] {
+    var rep = web.redirect("/")?
+    s.auth.logout(r, &rep)?
+    return ok(rep)
+}
+
+fn me(r: web.Req, s: St) -> Result[web.Reply] { return web.text(200, "siz {s.auth.user(r)?}") }
+
+fn head(r: web.Req, s: St, next: web.Next[St]) -> Result[web.Reply] {
+    var rep = next.run(r, s)?
+    rep.headers["X-Mid"] = "bor\r\nX-Bad: 1"
+    return ok(rep)
+}
+
+fn admin(r: web.Req, s: St, next: web.Next[St]) -> Result[web.Reply] {
+    if r.header("X-Key").or_else("") != "kalit" { return web.fail(403, "Ruxsat yo'q") }
+    return next.run(r, s)
+}
+
+fn main() -> Result[void] {
+    let db = sqlite.open(":memory:")?
+    db.exec("create table notes(id integer primary key, text text)", [])?
+    var app = web.app(St(db: db, auth: web.auth(db)?))
+    app.cors = ["https://ok.uz"]
+    app.use(head)
+    app.use_at("/admin", admin)
+    app.get("/", home)
+    app.get("/notes/:id", show)
+    app.get("/notes/new", fresh)
+    app.post("/notes", create)
+    app.get("/notes", list)
+    app.get("/echo/:a/*rest", echo)
+    app.get("/admin", echo)
+    app.get("/admin/x", echo)
+    app.get("/boom", boom)
+    app.get("/broken", broken)
+    app.post("/upload", upload)
+    app.post("/form", form)
+    app.get("/saved/:name", saved)
+    app.post("/login", login)
+    app.post("/logout", logout)
+    app.get("/me", me)
+    app.static("/s", "public")?
+    app.templates("views")?
+    app.get("/page", page)
+    return app.run(0)
+}

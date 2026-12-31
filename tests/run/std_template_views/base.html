@@ -1,0 +1,19 @@
+<!DOCTYPE html>
+<html lang="uz">
+<head>
+    <title>{% block title %}Sayt{% end %}</title>
+    {% block head %}{% end %}
+</head>
+<body>
+    {# izoh sahifaga chiqmaydi: {{ yoq }} #}
+    {% include "parts/nav.html" %}
+    <main>
+        {% block main %}
+        <p>bo'sh</p>
+        {% end %}
+    </main>
+    {% block foot %}
+    <footer>{% block year %}2026{% end %}</footer>
+    {% end %}
+</body>
+</html>
