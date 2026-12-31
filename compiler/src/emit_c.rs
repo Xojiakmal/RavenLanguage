@@ -1179,9 +1179,19 @@ impl<'a> Gen<'a> {
                 if items.is_empty() {
                     return self.konst(format!("(&empty_{m})"), ty);
                 }
+                let n = items.len();
+                if n >= 32 && items.iter().all(|e| matches!(e.kind, TKind::Int(_) | TKind::Float(_) | TKind::Bool(_))) {
+                    // Minglab alohida yozuvni gcc -O2 kvadrat vaqtda kompilyatsiya qiladi.
+                    let vs: Vec<_> = items.iter().map(|e| self.ex(e).c).collect();
+                    let k = self.fresh();
+                    let el = self.cty(&self.ty(&items[0].ty));
+                    w!(self.out, "static const {el} {k}[] = {{{}}};", vs.join(", "));
+                    let t = self.temp(&format!("new_{m}({n})"), ty);
+                    w!(self.out, "memcpy({0}->data, {k}, sizeof {k});\n{0}->len = {n};", t.c);
+                    return t;
+                }
                 let vs = self.exs(&items.iter().collect::<Vec<_>>());
-                let t = self.temp(&format!("new_{m}({})", vs.len()), ty);
-                let n = vs.len();
+                let t = self.temp(&format!("new_{m}({n})"), ty);
                 for (i, v) in vs.into_iter().enumerate() {
                     let c = self.take(v);
                     w!(self.out, "{}->data[{i}] = {c};", t.c);

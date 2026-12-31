@@ -18,9 +18,11 @@ FNS = 6
 SAN = os.environ.get("SAN", "1") == "1"
 
 PRE_RV = """struct S { v: List[int], n: int }
+struct Q { y: int, ok: bool }
+struct P { x: int, q: Q, l: List[int] }
 fn bump(inout x: int, d: int) { x = (x * 3 + d) % 1009 }
-fn show(g: List[List[int]], h: List[List[int]], a: List[int], b: List[int], ss: List[S], s: S) {
-    print(g, h, a, b, ss, s)
+fn show(g: List[List[int]], h: List[List[int]], a: List[int], b: List[int], ss: List[S], s: S, ps: List[P], fl: List[float], m: Map[str, List[int]]) {
+    print(g, h, a, b, ss, s, ps, fl, m)
 }
 """
 PRE_PY = """import sys
@@ -28,6 +30,13 @@ from copy import deepcopy as C
 class S:
     def __init__(s, v, n): s.v, s.n = v, n
     def __repr__(s): return f"S(v: {s.v}, n: {s.n})"
+class Q:
+    def __init__(s, y, ok): s.y, s.ok = y, ok
+    def __repr__(s): return f"Q(y: {s.y}, ok: {str(s.ok).lower()})"
+class P:
+    def __init__(s, x, q, l): s.x, s.q, s.l = x, q, l
+    def __repr__(s): return f"P(x: {s.x}, q: {s.q}, l: {s.l})"
+def show(*a): print(*[str(x).replace("'", '"') for x in a])
 class Stop(Exception): pass
 def G(x, i):
     if not 0 <= i < len(x): raise Stop
@@ -57,14 +66,26 @@ class Gen:
         if self.loops and r.random() < 0.88:
             i = r.choice(self.loops[-2:])
             k = r.random()
-            if k < 0.985:
+            if k < 0.9:
                 return i, i
+            if k < 0.95:
+                return f"abs(2 - {i})", f"abs(2 - {i})"
+            if k < 0.975:
+                return f"min({i}, 2)", f"min({i}, 2)"
+            if k < 0.985:
+                x = self.r.choice([("a", "a"), ("ps", "ps"), ("fl", "fl")])
+                return f"max({x[0]}.len - 1 - {i}, 0)", f"max(len({x[1]}) - 1 - {i}, 0)"
             return (f"({i} + 1)",) * 2 if k < 0.993 else (f"({i} - 1)",) * 2
         return (str(r.choice([0, 0, 1, 1, 2, 3 if r.random() < 0.1 else 0])),) * 2
 
     def row(self):
         """List[int] tipidagi joy."""
         k = self.r.random()
+        if k < 0.1:
+            i = self.idx()
+            return f"ps[{i[0]}].l", f"G(ps, {i[1]}).l"
+        if k < 0.15:
+            return ('m["a"]',) * 2
         if k < 0.5:
             n, i = self.r.choice("gggh"), self.idx()
             return f"{n}[{i[0]}]", f"G({n}, {i[1]})"
@@ -87,9 +108,17 @@ class Gen:
             return f"{x[0]}.len", f"len({x[1]})"
         if k < 0.35:
             return "s.n", "s.n"
+        if k < 0.45:
+            x = self.cell()
+            return (f"int({x[0]})", f"int({x[1]})") if x[0][:2] == "fl" else x
         x = r.choice([self.row(), ("k[0]", "G(k, 0)")]) if r.random() < 0.3 else self.row()
         i = self.idx()
         return f"{x[0]}[{i[0]}]", f"G({x[1]}, {i[1]})"
+
+    def cell(self):
+        """Hisoblagichsiz maydon yoki float element."""
+        i = self.idx()
+        return self.r.choice([(f"{t}[{i[0]}]{f}", f"G({t}, {i[1]}){f}") for t, f in (("ps", ".x"), ("ps", ".q.y"), ("fl", ""), ("ss", ".n"))])
 
     def value(self):
         a, b = self.read(), self.read()
@@ -110,9 +139,32 @@ class Gen:
                 self.emit(f"bump(&{x[0]}[{i[0]}], {v[0]})", f"_v = {v[1]}; _x = {x[1]}; W(_x, {i[1]}, mod(G(_x, {i[1]}) * 3 + _v, 1009))")
         elif k < 0.75:
             self.loop(depth)
-        elif k < 0.8:
+        elif k < 0.77:
             v = self.value()
             self.emit(f"s.n = {v[0]}", f"s.n = {v[1]}")
+        elif k < 0.8:
+            x, v = self.cell(), self.value()
+            c = "float" if x[0][:2] == "fl" else ""
+            y = f"{x[1]}" if x[0][:2] != "fl" else None
+            if y:
+                o, f = y.rsplit(".", 1)
+                self.emit(f"{x[0]} = {v[0]}", f"_v = {v[1]}; {o}.{f} = _v")
+            else:
+                i = x[0][3:-1]
+                j = x[1][6:-1]
+                self.emit(f"{x[0]} = float({v[0]})", f"_v = {v[1]}; W(fl, {j}, float(_v))")
+        elif k < 0.82:
+            i, v = self.idx(), self.value()
+            self.emit(f"match ps[{i[0]}].q.ok {{", f"if G(ps, {i[1]}).q.ok:")
+            self.ind += 1
+            self.emit(f"true => ps[{i[0]}].q.ok = {v[0]} > 30", f"_v = {v[1]}; G(ps, {i[1]}).q.ok = _v > 30")
+            self.ind -= 1
+            self.emit("    false => {", "else:")
+            self.ind += 1
+            self.stmt(3)
+            self.emit("}", "pass")
+            self.ind -= 1
+            self.emit("}", "pass")
         elif k < 0.88:
             v = self.value()
             self.emit(f"if {v[0]} > 20 {{", f"if {v[1]} > 20:")
@@ -130,8 +182,16 @@ class Gen:
         """Ro'yxatni almashtiradi yoki ikkinchi ega qo'shadi."""
         r = self.r
         x, y = self.row(), self.row()
-        k = r.randint(0, 7)
-        if k == 0:
+        k = r.randint(0, 10)
+        if k == 8:
+            i = self.idx()
+            self.emit(f"ps[{i[0]}].l = {x[0]}", f"_v = C({x[1]}); G(ps, {i[1]}).l = _v")
+        elif k == 9 and r.random() < 0.3:
+            self.emit("let _ = ps.pop()", "pop(ps)")
+        elif k >= 9:
+            i = self.idx()
+            self.emit(f"ps.push(ps[{i[0]}])", f"push(ps, C(G(ps, {i[1]})))")
+        elif k == 0:
             self.emit("h = g", "h = C(g)")
         elif k == 1:
             self.emit("g = h", "g = C(h)")
@@ -196,12 +256,16 @@ class Gen:
             self.emit("var b = g[0]", "b = C(g[0])")
             self.emit("var s = S(v: b, n: 5)", "s = S(C(b), 5)")
             self.emit("var ss = [s, S(v: a, n: 1), s]", "ss = [C(s), S(C(a), 1), C(s)]")
+            self.emit("var ps = [P(x: 1, q: Q(y: 2, ok: true), l: a), P(x: 3, q: Q(y: 4, ok: false), l: b)]", "ps = [P(1, Q(2, True), C(a)), P(3, Q(4, False), C(b))]")
+            self.emit("ps += ps", "ps += C(ps)")
+            self.emit("var fl = [1.0, 2.0, 3.0, 4.0]", "fl = [1.0, 2.0, 3.0, 4.0]")
+            self.emit('var m = {"a": a}', 'm = {"a": C(a)}')
             if r.random() < 0.6:
                 # Egalikni ajratib, tez nusxani tez-tez ishlatadi.
                 self.emit(f"for z in 0..{rows} {{ g[z][0] += z }}", f"for z in range({rows}): g[z][0] += z")
             for _ in range(r.randint(2, 4)):
                 self.loop(0)
-                self.emit("show(g, h, a, b, ss, s)", "print(g, h, a, b, ss, s)")
+                self.emit("show(g, h, a, b, ss, s, ps, fl, m)", "show(g, h, a, b, ss, s, ps, fl, m)")
             rv.append(f"fn f{f}(inout g: List[List[int]], k: List[List[int]]) {{\n" + "\n".join(self.rv) + "\n}\n")
             py.append(f"def f{f}(g, k):\n" + "\n".join(self.py) + "\n    return g\n")
             self.main = getattr(self, "main", []) + [(f, g)]
@@ -247,7 +311,7 @@ def main():
         print(rv)
         print(py, file=sys.stderr)
         return 0
-    with ThreadPoolExecutor(os.cpu_count()) as ex:
+    with ThreadPoolExecutor(int(os.environ.get("JOBS", os.cpu_count()))) as ex:
         res = list(ex.map(one, range(first, first + count)))
     bad = [b for r, _ in res for b in r]
     for seed, f, text in bad[:6]:

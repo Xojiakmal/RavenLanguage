@@ -71,6 +71,7 @@ Struct va enum parametrlari ham cheklov oladi: `struct Set[T: Hash] { m: Map[T, 
 - Bir blokda nomni qayta e'lon qilib bo'lmaydi, ichki blokda mumkin.
 - **Hammasi qiymat.** `var b = a` dan keyin `b` ning o'zgarishi `a` ga ta'sir qilmaydi. `str`, `List`, `Map` ichida reference counting va copy-on-write bor, shuning uchun nusxalash arzon.
 - Umumiy o'zgaruvchan havola yo'q, demak sikl hosil bo'lmaydi va xotira blok oxirida aniq bo'shatiladi.
+- Yagona istisno kanal: kanal o'zi turgan qiymatni o'ziga yuborsangiz va u o'qilmay qolsa, shu xotira dastur oxirigacha bo'shamaydi.
 - Parametr nusxasiz, faqat o'qish uchun beriladi. `inout` parametr chaqiruvchi o'zgaruvchisini o'zgartiradi: `fn bump(inout n: int)`, chaqiruv `bump(&count)`. Metodda `inout self` uchun `&` yozilmaydi.
 - `&` ostida faqat `var` ga tegishli joy turadi. Bitta chaqiruvda bir o'zgaruvchi ikki marta `&` bilan berilmaydi (metodda `inout self` ham hisobga kiradi). Uni oddiy argument sifatida ham berish mumkin: funksiya chaqiruvdan oldingi qiymatni ko'radi.
 

@@ -1,0 +1,21 @@
+fn add(inout xs: List[int], n: int) -> int { xs[n] += 1
+    return xs[n] }
+fn table() -> List[int] {
+    return [0, 1, 4, 9, 16, 25, 36, 49, 64, 81, 100, 121, 144, 169, 196, 225, 256, 289, 324, 361, 400, 441, 484, 529, 576, 625, 676, 729, 784, 841, 900, 961, 1024, 9223372036854775807]
+}
+fn main() {
+    // Uzun literal jadvaldan nusxalanadi: o'zgartirish keyingi chaqiruvga o'tmaydi.
+    var a = table()
+    print(add(&a, 2), a.len, a[33])
+    print(table()[2], a == table())
+    var fl = [0.5, 1.0, 1e300, 0.1, 0.0, 0.5, 1.0, 1e300, 0.1, 0.0, 0.5, 1.0, 1e300, 0.1, 0.0, 0.5, 1.0, 1e300, 0.1, 0.0, 0.5, 1.0, 1e300, 0.1, 0.0, 0.5, 1.0, 1e300, 0.1, 0.0, 0.5, 2.5]
+    fl.push(3.0)
+    print(fl.len, fl[2], fl[31], fl[32])
+    var n = 0
+    for i in 0..3 {
+        var b = [true, false, true, true, false, true, true, false, true, true, false, true, true, false, true, true, false, true, true, false, true, true, false, true, true, false, true, true, false, true, true, false]
+        for x in b { if x { n += 1 } }
+        b[i] = false
+    }
+    print(n)
+}

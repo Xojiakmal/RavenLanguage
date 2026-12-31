@@ -19,5 +19,6 @@
 - `editors/vscode/test.sh VSCODE_PAPKASI`: kengaytmani haqiqiy VS Code'da oynasiz sinaydi (`cargo test` ga kirmaydi).
 - `fuzz/diff.py [nechta] [urug']`: tasodifiy dasturlarni Python nusxasi bilan solishtiradi, sanitizer ostida. Kod generatori yoki runtime o'zgarganda ishga tushiring.
 - `fuzz/loops.py [nechta] [urug']`: xuddi shunday, lekin ro'yxatli sikllar uchun: umumiy nusxalar, chegaradan chiqish, `inout`. `SAN=0` sanitizersiz `-O2` da ishlatadi. `hoist.rs` yoki sikl kodi o'zgarganda ishga tushiring.
+- `fuzz/typed.py [nechta] [urug']`: har dasturda tasodifiy struct, enum va generiklar; `match`, `?`, kanal, `spawn`, float, Unicode, hisoblash tartibi va panic matni ichki interpretator bilan solishtiriladi. `nechta` 0 bo'lsa, dasturni chop etadi. `emit_c.rs` yoki runtime o'zgarganda ishga tushiring.
 
 `run/*.out` fayllari har dasturning Python'dagi alohida nusxasi bilan hisoblangan; `semantics.out` va `loop_*.out` qo'lda tekshirilgan.
