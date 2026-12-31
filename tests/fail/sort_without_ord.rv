@@ -1,0 +1,5 @@
+struct P { x: int }
+fn main() {
+    var ps = [P(x: 1)]
+    ps.sort() // xato: E0302
+}

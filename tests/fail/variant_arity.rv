@@ -1,0 +1,6 @@
+fn main() {
+    match some(1) {
+        some(a, b) => print(a) // xato: E0507
+        none => print(0)
+    }
+}

@@ -1,0 +1,2 @@
+struct point { x: int } // xato: E0110
+fn main() { }

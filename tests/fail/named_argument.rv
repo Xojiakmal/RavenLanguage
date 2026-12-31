@@ -1,0 +1,4 @@
+fn f(n: int) -> int { return n }
+fn main() {
+    print(f(n: 1)) // xato: E0313
+}

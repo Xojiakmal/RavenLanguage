@@ -1,0 +1,1577 @@
+//! Nomlar, tiplar, o'zgaruvchanlik va oqimni tekshiradi, natijada tipli IR beradi.
+
+use crate::ast::*;
+use crate::diag::{Diag, Span, err};
+use crate::exhaust;
+use crate::tir::*;
+use crate::types::*;
+use std::collections::HashMap;
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+enum Head {
+    Struct(usize),
+    Enum(usize),
+}
+
+struct Sig {
+    name: String,
+    tparams: Vec<TParamInfo>,
+    params: Vec<(String, Type, bool)>,
+    ret: Type,
+}
+
+/// O'rnatilgan metod imzosi.
+struct BSig {
+    params: Vec<Type>,
+    ret: Type,
+    mutates: bool,
+    bounds: Vec<(Type, Bound)>,
+}
+
+/// Joriy funksiya holati.
+#[derive(Default)]
+struct FnState {
+    tparams: Vec<TParamInfo>,
+    ret: Option<Type>,
+    locals: Vec<Local>,
+    scopes: Vec<HashMap<String, usize>>,
+    vars: Vec<Option<Type>>,
+    new_vars: Vec<(usize, Span)>,
+    bounds: Vec<(Type, Bound, Span)>,
+    loops: usize,
+}
+
+struct Checker {
+    defs: Defs,
+    types: HashMap<String, Head>,
+    sigs: Vec<Sig>,
+    fns: HashMap<String, usize>,
+    methods: HashMap<(Head, String), usize>,
+    consts: HashMap<String, (TKind, Type)>,
+    diags: Vec<Diag>,
+    f: FnState,
+}
+
+const BUILTIN_FNS: &[&str] = &[
+    "print", "input", "args", "panic", "assert", "abs", "min", "max", "sqrt", "pow", "floor", "ceil", "sin", "cos",
+    "wrap_add", "wrap_mul", "int", "float", "str", "some", "none", "ok", "err",
+];
+const BUILTIN_TYPES: &[&str] = &["List", "Map", "Option", "Result", "Error"];
+
+pub fn check(decls: &[Decl]) -> Result<Program, Vec<Diag>> {
+    let mut c = Checker {
+        defs: Defs::new(),
+        types: HashMap::from([
+            ("Error".to_string(), Head::Struct(ERROR)),
+            ("Option".to_string(), Head::Enum(OPTION)),
+            ("Result".to_string(), Head::Enum(RESULT)),
+        ]),
+        sigs: vec![],
+        fns: HashMap::new(),
+        methods: HashMap::new(),
+        consts: HashMap::new(),
+        diags: vec![],
+        f: FnState::default(),
+    };
+    c.declare(decls);
+    let mut fns = Vec::new();
+    let bodies: Vec<&FnDecl> = decls.iter().filter_map(|d| if let Decl::Fn(f) = d { Some(f) } else { None }).collect();
+    if c.sigs.len() == bodies.len() {
+        for (i, f) in bodies.iter().enumerate() {
+            fns.push(c.function(i, f));
+        }
+    }
+    let main = c.fns.get("main").copied();
+    match main {
+        None if c.diags.is_empty() => {
+            c.diags.push(err("E0201", Span { line: 1, col: 1, len: 1 }, "`fn main()` topilmadi"))
+        }
+        Some(m) => {
+            let s = &c.sigs[m];
+            if !s.params.is_empty() || !s.tparams.is_empty() || !(s.ret == Type::Void || s.ret == result(Type::Void)) {
+                let msg = "`main` parametrsiz bo'ladi va hech narsa yoki `Result[void]` qaytaradi";
+                c.diags.push(err("E0202", bodies[m].name.span, msg));
+            }
+        }
+        _ => {}
+    }
+    if c.diags.is_empty() {
+        Ok(Program { defs: c.defs, fns, main: main.unwrap() })
+    } else {
+        c.diags.sort_by_key(|d| (d.span.line, d.span.col));
+        Err(c.diags)
+    }
+}
+
+impl Checker {
+    fn error(&mut self, code: &'static str, span: Span, msg: impl Into<String>) {
+        self.diags.push(err(code, span, msg));
+    }
+
+    fn show(&self, t: &Type) -> String {
+        self.defs.show(&self.zonk(t), &self.f.tparams)
+    }
+
+    // ---- E'lonlar ----
+
+    fn declare(&mut self, decls: &[Decl]) {
+        for d in decls {
+            let (name, head) = match d {
+                Decl::Struct(s) => {
+                    let id = self.defs.structs.len();
+                    self.defs.structs.push(StructInfo { name: s.name.s.clone(), tparams: vec![], fields: vec![] });
+                    (&s.name, Head::Struct(id))
+                }
+                Decl::Enum(e) => {
+                    let id = self.defs.enums.len();
+                    self.defs.enums.push(EnumInfo { name: e.name.s.clone(), tparams: vec![], variants: vec![] });
+                    (&e.name, Head::Enum(id))
+                }
+                _ => continue,
+            };
+            if self.types.insert(name.s.clone(), head).is_some() || BUILTIN_TYPES.contains(&name.s.as_str()) {
+                self.error("E0203", name.span, format!("`{}` tipi allaqachon bor", name.s));
+                return;
+            }
+        }
+        let (mut si, mut ei) = (1, 2);
+        // Avval cheklovlar: maydon tiplari boshqa struct cheklovlariga tayanadi.
+        for d in decls {
+            match d {
+                Decl::Struct(s) => {
+                    self.defs.structs[si].tparams = self.tparam_infos(&s.tparams);
+                    si += 1;
+                }
+                Decl::Enum(e) => {
+                    self.defs.enums[ei].tparams = self.tparam_infos(&e.tparams);
+                    ei += 1;
+                }
+                _ => {}
+            }
+        }
+        (si, ei) = (1, 2);
+        let mut checks = Vec::new();
+        for d in decls {
+            match d {
+                Decl::Struct(s) => {
+                    self.f.tparams = self.defs.structs[si].tparams.clone();
+                    let mut fields: Vec<(String, Type)> = Vec::new();
+                    for (n, t) in &s.fields {
+                        if fields.iter().any(|f| f.0 == n.s) {
+                            self.error("E0203", n.span, format!("`{}` maydoni takrorlangan", n.s));
+                        }
+                        let ty = self.value_type(t);
+                        checks.push((ty.clone(), t.span, self.f.tparams.clone()));
+                        fields.push((n.s.clone(), ty));
+                    }
+                    self.defs.structs[si].fields = fields;
+                    si += 1;
+                }
+                Decl::Enum(e) => {
+                    self.f.tparams = self.defs.enums[ei].tparams.clone();
+                    let mut variants: Vec<(String, Vec<Type>)> = Vec::new();
+                    for (n, ts) in &e.variants {
+                        if variants.iter().any(|v| v.0 == n.s) {
+                            self.error("E0203", n.span, format!("`{}` varianti takrorlangan", n.s));
+                        }
+                        let mut tys = Vec::new();
+                        for t in ts {
+                            let ty = self.value_type(t);
+                            checks.push((ty.clone(), t.span, self.f.tparams.clone()));
+                            tys.push(ty);
+                        }
+                        variants.push((n.s.clone(), tys));
+                    }
+                    if variants.is_empty() {
+                        self.error("E0204", e.name.span, "enum'da kamida bitta variant bo'lishi kerak");
+                    }
+                    self.defs.enums[ei].variants = variants;
+                    ei += 1;
+                }
+                _ => {}
+            }
+        }
+        si = 1;
+        for d in decls {
+            if let Decl::Struct(s) = d {
+                let params = (0..self.defs.structs[si].tparams.len()).map(Type::Param).collect();
+                if self.contains_itself(&Type::Struct(si, params), &mut vec![]) {
+                    let msg = format!("`{0}` o'zini o'z ichiga oladi: `Option[{0}]` yoki `List[{0}]` ishlating", s.name.s);
+                    self.error("E0205", s.name.span, msg);
+                }
+                si += 1;
+            }
+        }
+        for (ty, span, tparams) in checks {
+            self.f.tparams = tparams;
+            self.well_formed(&ty, span);
+        }
+        for d in decls {
+            match d {
+                Decl::Const(n, t, e) => self.constant(n, t.as_ref(), e),
+                Decl::Fn(f) => self.signature(f),
+                _ => {}
+            }
+        }
+    }
+
+    /// Struct'ning maydonlari orqali (enum va kolleksiyasiz) o'ziga qaytishi.
+    fn contains_itself(&self, t: &Type, path: &mut Vec<Type>) -> bool {
+        let Type::Struct(i, a) = t else { return false };
+        if path.contains(t) || t.size() > MAX_SIZE {
+            return true;
+        }
+        path.push(t.clone());
+        let found = self.defs.structs[*i].fields.iter().any(|f| self.contains_itself(&f.1.subst(a), path));
+        path.pop();
+        found
+    }
+
+    fn tparam_infos(&mut self, tps: &[TParam]) -> Vec<TParamInfo> {
+        let mut out: Vec<TParamInfo> = Vec::new();
+        for tp in tps {
+            if out.iter().any(|o| o.name == tp.name.s) || self.types.contains_key(&tp.name.s) {
+                self.error("E0203", tp.name.span, format!("`{}` nomi band", tp.name.s));
+            }
+            let bound = match tp.bound.as_ref().map(|b| (b.s.as_str(), b.span)) {
+                None => Bound::None,
+                Some(("Eq", _)) => Bound::Eq,
+                Some(("Ord", _)) => Bound::Ord,
+                Some(("Hash", _)) => Bound::Hash,
+                Some((other, span)) => {
+                    self.error("E0206", span, format!("noma'lum cheklov `{other}`: `Eq`, `Ord` yoki `Hash` bo'ladi"));
+                    Bound::None
+                }
+            };
+            out.push(TParamInfo { name: tp.name.s.clone(), bound });
+        }
+        out
+    }
+
+    fn constant(&mut self, n: &Name, t: Option<&TypeExpr>, e: &Expr) {
+        let (kind, ty) = match &e.kind {
+            ExprKind::Int(v) => (TKind::Int(*v), Type::Int),
+            ExprKind::Float(v) => (TKind::Float(*v), Type::Float),
+            ExprKind::Bool(v) => (TKind::Bool(*v), Type::Bool),
+            ExprKind::Str(p) if matches!(p[..], [StrPart::Lit(_)]) => {
+                let StrPart::Lit(s) = &p[0] else { unreachable!() };
+                (TKind::Str(s.clone()), Type::Str)
+            }
+            _ => {
+                self.error("E0207", e.span, "global `let` qiymati faqat literal bo'ladi");
+                (TKind::Bad, Type::Err)
+            }
+        };
+        self.f.tparams.clear();
+        if let Some(t) = t {
+            let want = self.value_type(t);
+            self.unify_at(&want, &ty, e.span);
+        }
+        if self.global_taken(&n.s) {
+            self.error("E0203", n.span, format!("`{}` nomi band", n.s));
+        }
+        self.consts.insert(n.s.clone(), (kind, ty));
+    }
+
+    fn global_taken(&self, n: &str) -> bool {
+        self.consts.contains_key(n) || self.fns.contains_key(n) || BUILTIN_FNS.contains(&n)
+    }
+
+    fn signature(&mut self, f: &FnDecl) {
+        let id = self.sigs.len();
+        let mut tparams = self.tparam_infos(&f.tparams);
+        let mut self_ty = Type::Err;
+        if let Some(owner) = &f.owner {
+            match self.types.get(&owner.s).copied() {
+                Some(h) if h != Head::Struct(ERROR) && h != Head::Enum(OPTION) && h != Head::Enum(RESULT) => {
+                    let (want, members): (Vec<TParamInfo>, Vec<String>) = match h {
+                        Head::Struct(i) => {
+                            let s = &self.defs.structs[i];
+                            (s.tparams.clone(), s.fields.iter().map(|f| f.0.clone()).collect())
+                        }
+                        Head::Enum(i) => (self.defs.enums[i].tparams.clone(), vec![]),
+                    };
+                    if want.len() != f.owner_tparams {
+                        let msg = format!("`{}` tipida {} ta tip parametri bor", owner.s, want.len());
+                        self.error("E0208", owner.span, msg);
+                    }
+                    // Tipning o'z cheklovi metodda ham amal qiladi.
+                    for (tp, w) in tparams.iter_mut().zip(&want) {
+                        if tp.bound == Bound::None {
+                            tp.bound = w.bound;
+                        }
+                    }
+                    let args = (0..want.len()).map(Type::Param).collect();
+                    self_ty = match h {
+                        Head::Struct(i) => Type::Struct(i, args),
+                        Head::Enum(i) => Type::Enum(i, args),
+                    };
+                    if members.contains(&f.name.s)
+                        || self.methods.insert((h, f.name.s.clone()), id).is_some()
+                    {
+                        let msg = format!("`{}` tipida `{}` allaqachon bor", owner.s, f.name.s);
+                        self.error("E0203", f.name.span, msg);
+                    }
+                }
+                _ => self.error("E0209", owner.span, format!("`{}` tipiga metod qo'shib bo'lmaydi", owner.s)),
+            }
+        } else {
+            if self.global_taken(&f.name.s) {
+                self.error("E0203", f.name.span, format!("`{}` nomi band", f.name.s));
+            }
+            self.fns.insert(f.name.s.clone(), id);
+        }
+        self.f.tparams = tparams.clone();
+        let mut params: Vec<(String, Type, bool)> = Vec::new();
+        for p in &f.params {
+            let ty = match &p.ty {
+                None => self_ty.clone(),
+                Some(t) => {
+                    let ty = self.value_type(t);
+                    self.well_formed(&ty, t.span);
+                    ty
+                }
+            };
+            if params.iter().any(|q| q.0 == p.name.s) {
+                self.error("E0203", p.name.span, format!("`{}` parametri takrorlangan", p.name.s));
+            }
+            params.push((p.name.s.clone(), ty, p.inout));
+        }
+        let ret = match &f.ret {
+            None => Type::Void,
+            Some(t) => {
+                let ty = self.type_of(t);
+                self.well_formed(&ty, t.span);
+                ty
+            }
+        };
+        self.sigs.push(Sig { name: f.name.s.clone(), tparams, params, ret });
+    }
+
+    // ---- Tiplar ----
+
+    fn type_of(&mut self, t: &TypeExpr) -> Type {
+        let (name, args) = match &t.kind {
+            TypeKind::Fn(ps, r) => {
+                let ps = ps.iter().map(|p| self.value_type(p)).collect();
+                return Type::Fn(ps, Box::new(self.type_of(r)));
+            }
+            TypeKind::Name(n, a) => (n.as_str(), a),
+        };
+        let want = match name {
+            "int" | "float" | "bool" | "str" | "void" => 0,
+            "List" => 1,
+            "Map" => 2,
+            _ => {
+                if let Some(i) = self.f.tparams.iter().position(|p| p.name == name) {
+                    if !args.is_empty() {
+                        self.error("E0208", t.span, format!("`{name}` tip argumenti olmaydi"));
+                    }
+                    return Type::Param(i);
+                }
+                match self.types.get(name) {
+                    Some(Head::Struct(i)) => self.defs.structs[*i].tparams.len(),
+                    Some(Head::Enum(i)) => self.defs.enums[*i].tparams.len(),
+                    None => {
+                        self.error("E0210", t.span, format!("`{name}` tipi topilmadi"));
+                        return Type::Err;
+                    }
+                }
+            }
+        };
+        if args.len() != want {
+            self.error("E0208", t.span, format!("`{name}` {want} ta tip argumenti oladi, {} ta berilgan", args.len()));
+            return Type::Err;
+        }
+        let mut a: Vec<Type> = args
+            .iter()
+            .map(|t| if name == "Result" { self.type_of(t) } else { self.value_type(t) })
+            .collect();
+        match name {
+            "int" => Type::Int,
+            "float" => Type::Float,
+            "bool" => Type::Bool,
+            "str" => Type::Str,
+            "void" => Type::Void,
+            "List" => list(a.remove(0)),
+            "Map" => {
+                let k = a.remove(0);
+                Type::Map(Box::new(k), Box::new(a.remove(0)))
+            }
+            _ => match self.types[name] {
+                Head::Struct(i) => Type::Struct(i, a),
+                Head::Enum(i) => Type::Enum(i, a),
+            },
+        }
+    }
+
+    fn value_type(&mut self, t: &TypeExpr) -> Type {
+        let ty = self.type_of(t);
+        if ty == Type::Void {
+            self.error("E0211", t.span, "`void` qiymat tipi bo'la olmaydi");
+            return Type::Err;
+        }
+        ty
+    }
+
+    /// Tip argumentlari cheklovlarga mosligini tekshiradi.
+    fn well_formed(&mut self, t: &Type, span: Span) {
+        let (args, bounds): (Vec<Type>, Vec<Bound>) = match t {
+            Type::List(a) => (vec![(**a).clone()], vec![Bound::None]),
+            Type::Map(k, v) => (vec![(**k).clone(), (**v).clone()], vec![Bound::Hash, Bound::None]),
+            Type::Struct(i, a) => (a.clone(), self.defs.structs[*i].tparams.iter().map(|p| p.bound).collect()),
+            Type::Enum(i, a) => (a.clone(), self.defs.enums[*i].tparams.iter().map(|p| p.bound).collect()),
+            Type::Fn(p, r) => {
+                let all: Vec<Type> = p.iter().cloned().chain([(**r).clone()]).collect();
+                let n = all.len();
+                (all, vec![Bound::None; n])
+            }
+            _ => return,
+        };
+        for (a, b) in args.iter().zip(bounds) {
+            self.well_formed(a, span);
+            self.require(a, b, span);
+        }
+    }
+
+    fn require(&mut self, t: &Type, b: Bound, span: Span) {
+        let t = self.zonk(t);
+        if !self.satisfies(&t, b, &mut vec![]) {
+            let what = match b {
+                Bound::Eq => "`==` bilan solishtirib bo'lmaydi",
+                Bound::Ord => "tartiblab bo'lmaydi (`Ord`)",
+                _ => "`Map` kaliti yoki `Hash` bo'la olmaydi",
+            };
+            self.error("E0302", span, format!("`{}` tipini {what}", self.show(&t)));
+        }
+    }
+
+    fn satisfies(&self, t: &Type, b: Bound, seen: &mut Vec<Type>) -> bool {
+        if b == Bound::None || seen.contains(t) || seen.len() > MAX_SIZE || t.size() > MAX_SIZE {
+            return true;
+        }
+        match t {
+            Type::Err | Type::Never | Type::Var(_) => true,
+            Type::Int | Type::Str => true,
+            Type::Float => b != Bound::Hash,
+            Type::Bool => b != Bound::Ord,
+            Type::Param(i) => {
+                let have = self.f.tparams.get(*i).map_or(Bound::None, |p| p.bound);
+                have == b || (b == Bound::Eq && have != Bound::None)
+            }
+            Type::List(t) => b == Bound::Eq && self.satisfies(t, b, seen),
+            Type::Map(_, v) => b == Bound::Eq && self.satisfies(v, b, seen),
+            Type::Struct(i, a) => {
+                seen.push(t.clone());
+                b != Bound::Ord
+                    && self.defs.structs[*i].fields.iter().all(|f| self.satisfies(&f.1.subst(a), b, seen))
+            }
+            Type::Enum(i, a) => {
+                seen.push(t.clone());
+                b != Bound::Ord
+                    && self.defs.enums[*i]
+                        .variants
+                        .iter()
+                        .all(|v| v.1.iter().all(|f| self.satisfies(&f.subst(a), b, seen)))
+            }
+            // `Result[void]` ichida.
+            Type::Void => b != Bound::Ord,
+            Type::Fn(..) => false,
+        }
+    }
+
+    // ---- Unifikatsiya ----
+
+    fn fresh(&mut self, span: Span) -> Type {
+        self.f.vars.push(None);
+        let v = self.f.vars.len() - 1;
+        self.f.new_vars.push((v, span));
+        Type::Var(v)
+    }
+
+    fn resolve(&self, t: &Type) -> Type {
+        let mut t = t.clone();
+        while let Type::Var(v) = t {
+            match &self.f.vars[v] {
+                Some(u) => t = u.clone(),
+                None => break,
+            }
+        }
+        t
+    }
+
+    fn zonk(&self, t: &Type) -> Type {
+        self.resolve(t).map(&mut |t| self.zonk(t))
+    }
+
+    fn unify(&mut self, a: &Type, b: &Type) -> bool {
+        let (a, b) = (self.resolve(a), self.resolve(b));
+        match (&a, &b) {
+            (Type::Err, _) | (_, Type::Err) => true,
+            (Type::Var(x), Type::Var(y)) if x == y => true,
+            (Type::Var(x), t) | (t, Type::Var(x)) => {
+                let t = self.zonk(t);
+                if t.any(&|u| *u == Type::Var(*x)) {
+                    return false;
+                }
+                self.f.vars[*x] = Some(t);
+                true
+            }
+            (Type::List(x), Type::List(y)) => self.unify(x, y),
+            (Type::Map(k, v), Type::Map(l, w)) => self.unify(k, l) && self.unify(v, w),
+            (Type::Struct(i, x), Type::Struct(j, y)) | (Type::Enum(i, x), Type::Enum(j, y)) => {
+                i == j && x.iter().zip(y).all(|(x, y)| self.unify(x, y))
+            }
+            (Type::Fn(p, r), Type::Fn(q, s)) => {
+                p.len() == q.len() && p.iter().zip(q).all(|(x, y)| self.unify(x, y)) && self.unify(r, s)
+            }
+            _ => a == b,
+        }
+    }
+
+    fn unify_at(&mut self, want: &Type, got: &Type, span: Span) -> bool {
+        if self.resolve(got) == Type::Never || self.unify(want, got) {
+            return true;
+        }
+        let (w, g) = (self.show(want), self.show(got));
+        let hint = match (w.as_str(), g.as_str()) {
+            ("float", "int") => ". `float(x)` yoki `1.0` ko'rinishini ishlating",
+            ("int", "float") => ". `int(x)` ishlating",
+            ("str", _) => ". `str(x)` ishlating",
+            _ => "",
+        };
+        self.error("E0301", span, format!("`{w}` kutilgan edi, `{g}` berilgan{hint}"));
+        false
+    }
+
+    /// Gap oxirida: tiplar aniqlangan va cheklovlar bajarilgan bo'lishi kerak.
+    fn flush(&mut self) {
+        for (v, span) in std::mem::take(&mut self.f.new_vars) {
+            if matches!(self.resolve(&Type::Var(v)), Type::Var(_)) {
+                // Shu gapdagi xato tufayli aniqlanmagan bo'lsa, takror aytilmaydi.
+                if !self.diags.iter().any(|d| d.span.line == span.line) {
+                    self.error("E0303", span, "tip aniqlanmadi: uni yozib ko'rsating, masalan `var xs: List[int] = []`");
+                }
+                self.f.vars[v] = Some(Type::Err);
+            }
+        }
+        for (t, b, span) in std::mem::take(&mut self.f.bounds) {
+            self.require(&t, b, span);
+        }
+    }
+
+    // ---- Funksiyalar ----
+
+    fn function(&mut self, id: usize, f: &FnDecl) -> TFn {
+        let s = &self.sigs[id];
+        self.f = FnState { tparams: s.tparams.clone(), ret: Some(s.ret.clone()), ..Default::default() };
+        let mut scope = HashMap::new();
+        for (i, (n, ty, inout)) in s.params.iter().enumerate() {
+            self.f.locals.push(Local { name: n.clone(), ty: ty.clone(), mutable: *inout, inout: *inout });
+            scope.insert(n.clone(), i);
+        }
+        self.f.scopes.push(scope);
+        let body = self.block(&f.body);
+        let (name, ret) = (self.sigs[id].name.clone(), self.sigs[id].ret.clone());
+        if ret != Type::Void && ret != Type::Err && !diverges(&body) {
+            self.error("E0501", f.name.span, format!("`{name}` ning har bir yo'li `return` bilan tugashi kerak"));
+        }
+        let st = std::mem::take(&mut self.f);
+        TFn { name, params: f.params.len(), ret, locals: st.locals, body, vars: st.vars }
+    }
+
+    fn bind(&mut self, n: &Name, ty: Type, mutable: bool) -> usize {
+        let id = self.f.locals.len();
+        self.f.locals.push(Local { name: n.s.clone(), ty, mutable, inout: false });
+        if n.s != "_" && self.f.scopes.last_mut().unwrap().insert(n.s.clone(), id).is_some() {
+            self.error("E0203", n.span, format!("`{}` shu blokda allaqachon e'lon qilingan", n.s));
+        }
+        id
+    }
+
+    fn scoped<T>(&mut self, f: impl FnOnce(&mut Self) -> T) -> T {
+        self.f.scopes.push(HashMap::new());
+        let r = f(self);
+        self.f.scopes.pop();
+        r
+    }
+
+    fn block(&mut self, b: &[Stmt]) -> Vec<TStmt> {
+        self.scoped(|c| b.iter().map(|s| c.stmt(s)).collect())
+    }
+
+    fn cond(&mut self, e: &Expr) -> TExpr {
+        let c = self.want(e, &Type::Bool);
+        self.flush();
+        c
+    }
+
+    fn stmt(&mut self, s: &Stmt) -> TStmt {
+        let kind = match &s.kind {
+            StmtKind::Let { name, mutable, ty, init } => {
+                let e = match ty {
+                    Some(t) => {
+                        let ty = self.value_type(t);
+                        self.well_formed(&ty, t.span);
+                        let mut e = self.want(init, &ty);
+                        e.ty = ty;
+                        e
+                    }
+                    None => self.expr(init),
+                };
+                self.flush();
+                let ty = self.zonk(&e.ty);
+                if matches!(ty, Type::Void | Type::Never) {
+                    self.error("E0304", init.span, "bu ifoda qiymat bermaydi");
+                }
+                if name.s == "_" {
+                    TStmtKind::Let(None, e)
+                } else {
+                    TStmtKind::Let(Some(self.bind(name, ty, *mutable)), e)
+                }
+            }
+            StmtKind::Assign(place, op, rhs) => {
+                let p = self.expr(place);
+                self.need_mutable(&p, place.span);
+                let mut r = self.expr(rhs);
+                if let Some(op) = op {
+                    self.arith(*op, &p.ty, &r.ty, rhs.span);
+                } else {
+                    self.fit(&p.ty, &mut r, rhs.span);
+                }
+                self.flush();
+                TStmtKind::Assign(p, *op, r)
+            }
+            StmtKind::Expr(e) => {
+                let t = self.expr(e);
+                self.flush();
+                match (&e.kind, self.zonk(&t.ty)) {
+                    (_, Type::Enum(RESULT, _)) => {
+                        self.error("E0305", e.span, "`Result` tekshirilmadi: `?`, `match` yoki `let _ =` ishlating")
+                    }
+                    (ExprKind::Call(..) | ExprKind::Try(_) | ExprKind::Match(..) | ExprKind::If(..), _) => {}
+                    (_, Type::Err) => {}
+                    _ => self.error("E0306", e.span, "bu ifoda natijasi ishlatilmayapti"),
+                }
+                TStmtKind::Expr(t)
+            }
+            StmtKind::If(c, a, b) => {
+                let c = self.cond(c);
+                TStmtKind::If(c, self.block(a), self.block(b))
+            }
+            StmtKind::While(c, b) => {
+                let c = self.cond(c);
+                TStmtKind::While(c, self.loop_body(|s| s.block(b)))
+            }
+            StmtKind::ForRange { var, from, to, inclusive, body } => {
+                let a = self.want(from, &Type::Int);
+                let b = self.want(to, &Type::Int);
+                self.flush();
+                let (v, body) = self.loop_body(|c| {
+                    c.scoped(|c| {
+                        let v = c.bind(var, Type::Int, false);
+                        (v, c.block(body))
+                    })
+                });
+                TStmtKind::ForRange(v, a, b, *inclusive, body)
+            }
+            StmtKind::ForIn { first, second, iter, body } => {
+                let it = self.expr(iter);
+                self.flush();
+                let (one, two) = match self.zonk(&it.ty) {
+                    Type::List(t) if second.is_some() => (Type::Int, *t),
+                    Type::List(t) => (*t, Type::Err),
+                    Type::Map(k, v) => (*k, *v),
+                    Type::Err => (Type::Err, Type::Err),
+                    t => {
+                        let hint = match t {
+                            Type::Str => ": `s.chars()` ishlating",
+                            Type::Int => ": `0..n` ishlating",
+                            _ => "",
+                        };
+                        self.error("E0307", iter.span, format!("`{}` bo'yicha aylanib bo'lmaydi{hint}", self.show(&t)));
+                        (Type::Err, Type::Err)
+                    }
+                };
+                let (a, b, body) = self.loop_body(|c| {
+                    c.scoped(|c| {
+                        let a = c.bind(first, one, false);
+                        let b = second.as_ref().map(|n| c.bind(n, two, false));
+                        (a, b, c.block(body))
+                    })
+                });
+                TStmtKind::ForIn(a, b, it, body)
+            }
+            StmtKind::Match(e, arms) => {
+                let t = self.expr(e);
+                self.flush();
+                let arms = self.arms(&t.ty.clone(), arms, e.span, |c, b| c.block(b));
+                TStmtKind::Match(t, arms)
+            }
+            StmtKind::Return(e) => {
+                let ret = self.f.ret.clone().unwrap();
+                let e = match e {
+                    None => {
+                        if ret != Type::Void {
+                            self.error("E0301", s.span, format!("`{}` qaytarish kerak", self.show(&ret)));
+                        }
+                        None
+                    }
+                    Some(e) if ret == Type::Void => {
+                        self.error("E0301", e.span, "bu funksiya qiymat qaytarmaydi");
+                        None
+                    }
+                    Some(e) => Some(self.want(e, &ret)),
+                };
+                self.flush();
+                TStmtKind::Return(e)
+            }
+            StmtKind::Break | StmtKind::Continue => {
+                if self.f.loops == 0 {
+                    self.error("E0502", s.span, "`break` va `continue` faqat sikl ichida yoziladi");
+                }
+                if matches!(s.kind, StmtKind::Break) { TStmtKind::Break } else { TStmtKind::Continue }
+            }
+            StmtKind::Block(b) => TStmtKind::Block(self.block(b)),
+        };
+        TStmt { kind, line: s.span.line }
+    }
+
+    fn loop_body<T>(&mut self, f: impl FnOnce(&mut Self) -> T) -> T {
+        self.f.loops += 1;
+        let r = f(self);
+        self.f.loops -= 1;
+        r
+    }
+
+    fn need_mutable(&mut self, p: &TExpr, span: Span) {
+        if matches!(p.kind, TKind::Bad) {
+            return;
+        }
+        match p.root() {
+            None => self.error("E0402", span, "bu ifodani o'zgartirib bo'lmaydi: u o'zgaruvchi emas"),
+            Some(r) => {
+                let l = &self.f.locals[r];
+                if !l.mutable {
+                    let is_param = self.f.scopes[0].get(&l.name) == Some(&r);
+                    let hint = if is_param { "parametr `inout` emas" } else { "u `var` bilan e'lon qilinmagan" };
+                    let msg = format!("`{}` ni o'zgartirib bo'lmaydi: {hint}", l.name);
+                    self.error("E0401", span, msg);
+                }
+            }
+        }
+    }
+
+    // ---- match ----
+
+    fn arms<B, T>(
+        &mut self,
+        ty: &Type,
+        arms: &[(Pat, B)],
+        span: Span,
+        mut body: impl FnMut(&mut Self, &B) -> T,
+    ) -> Vec<(TPat, T)> {
+        let ty = self.zonk(ty);
+        if matches!(ty, Type::Float | Type::Void | Type::Never | Type::Fn(..)) {
+            self.error("E0503", span, format!("`{}` bo'yicha `match` qilib bo'lmaydi", self.show(&ty)));
+        }
+        let before = self.diags.len();
+        let mut out = Vec::new();
+        let mut rows: Vec<Vec<TPat>> = Vec::new();
+        let mut pats_ok = true;
+        for (p, b) in arms {
+            let n = self.diags.len();
+            let r = self.scoped(|c| {
+                let tp = c.pattern(p, &ty, true);
+                let good = c.diags.len() == n;
+                (tp, good, body(c, b))
+            });
+            pats_ok &= r.1;
+            if pats_ok && before == self.diags.len() || r.1 {
+                let row = vec![r.0.clone()];
+                if pats_ok && ty != Type::Err && !exhaust::useful(&self.defs, &rows, &row, std::slice::from_ref(&ty)) {
+                    self.error("E0505", p.span, "bu shox hech qachon ishlamaydi: oldingilari hammasini qamragan");
+                }
+                rows.push(row);
+            }
+            out.push((r.0, r.2));
+        }
+        if pats_ok
+            && ty != Type::Err
+            && let Some(w) = exhaust::missing(&self.defs, &rows, std::slice::from_ref(&ty))
+        {
+            self.error("E0504", span, format!("`match` to'liq emas: `{}` holati yo'q", w[0]));
+        }
+        out
+    }
+
+    fn pattern(&mut self, p: &Pat, ty: &Type, top: bool) -> TPat {
+        let ty = self.zonk(ty);
+        let lit = |c: &mut Self, want: Type, out: TPat| {
+            c.unify_at(&ty, &want, p.span);
+            out
+        };
+        match &p.kind {
+            PatKind::Wild => TPat::Wild,
+            PatKind::Int(v) => lit(self, Type::Int, TPat::Int(*v)),
+            PatKind::Bool(v) => lit(self, Type::Bool, TPat::Bool(*v)),
+            PatKind::Str(v) => lit(self, Type::Str, TPat::Str(v.clone())),
+            PatKind::Name(n) => {
+                if let Type::Enum(id, _) = &ty {
+                    if self.defs.enums[*id].variants.iter().any(|v| v.0 == *n) {
+                        return self.variant_pat(p, n, &[], &ty);
+                    }
+                    if top {
+                        let msg = format!("`{}` da `{n}` varianti yo'q", self.show(&ty));
+                        self.error("E0506", p.span, msg);
+                        return TPat::Wild;
+                    }
+                }
+                TPat::Bind(self.bind(&Name { s: n.clone(), span: p.span }, ty, false))
+            }
+            PatKind::Variant(n, ps) => self.variant_pat(p, n, ps, &ty),
+        }
+    }
+
+    fn variant_pat(&mut self, p: &Pat, n: &str, ps: &[Pat], ty: &Type) -> TPat {
+        let found = match ty {
+            Type::Enum(id, a) => self.defs.enums[*id].variants.iter().position(|v| v.0 == n).map(|i| (*id, a, i)),
+            _ => None,
+        };
+        let Some((id, args, i)) = found else {
+            if *ty != Type::Err {
+                self.error("E0506", p.span, format!("`{}` da `{n}` varianti yo'q", self.show(ty)));
+            }
+            for q in ps {
+                self.pattern(q, &Type::Err, false);
+            }
+            return TPat::Wild;
+        };
+        let tys = self.defs.payload(id, args, i);
+        if tys.len() != ps.len() {
+            self.error("E0507", p.span, format!("`{n}` varianti {} ta qiymat oladi, {} ta yozilgan", tys.len(), ps.len()));
+            for q in ps {
+                self.pattern(q, &Type::Err, false);
+            }
+            return TPat::Wild;
+        }
+        TPat::Variant(i, ps.iter().zip(&tys).map(|(q, t)| self.pattern(q, t, false)).collect())
+    }
+
+    // ---- Ifodalar ----
+
+    fn want(&mut self, e: &Expr, ty: &Type) -> TExpr {
+        let mut t = self.expr(e);
+        self.fit(ty, &mut t, e.span);
+        t
+    }
+
+    /// `e` ning tipini `ty` ga moslaydi. `panic(..)` har qanday tip o'rniga turadi.
+    fn fit(&mut self, ty: &Type, e: &mut TExpr, span: Span) -> bool {
+        if self.resolve(&e.ty) == Type::Never {
+            e.ty = ty.clone();
+            return true;
+        }
+        self.unify_at(ty, &e.ty, span)
+    }
+
+    fn bad(&self, span: Span) -> TExpr {
+        TExpr { kind: TKind::Bad, ty: Type::Err, line: span.line }
+    }
+
+    fn fail(&mut self, code: &'static str, span: Span, msg: impl Into<String>) -> TExpr {
+        self.error(code, span, msg);
+        self.bad(span)
+    }
+
+    fn expr(&mut self, e: &Expr) -> TExpr {
+        let sp = e.span;
+        let mk = |kind, ty| TExpr { kind, ty, line: sp.line };
+        match &e.kind {
+            ExprKind::Int(v) => mk(TKind::Int(*v), Type::Int),
+            ExprKind::Float(v) => mk(TKind::Float(*v), Type::Float),
+            ExprKind::Bool(v) => mk(TKind::Bool(*v), Type::Bool),
+            ExprKind::Str(parts) => {
+                if let [StrPart::Lit(s)] = &parts[..] {
+                    return mk(TKind::Str(s.clone()), Type::Str);
+                }
+                let mut out = Vec::new();
+                for p in parts {
+                    out.push(match p {
+                        StrPart::Lit(s) => mk(TKind::Str(s.clone()), Type::Str),
+                        StrPart::Expr(e) => {
+                            let mut v = self.value(e);
+                            if self.resolve(&v.ty) == Type::Never {
+                                v.ty = Type::Str;
+                            }
+                            v
+                        }
+                    });
+                }
+                mk(TKind::Interp(out), Type::Str)
+            }
+            ExprKind::Name(n) => self.name(n, sp),
+            ExprKind::List(items) => {
+                let t = self.fresh(sp);
+                let items = items
+                    .iter()
+                    .map(|e| {
+                        let mut v = self.value(e);
+                        self.fit(&t, &mut v, e.span);
+                        v
+                    })
+                    .collect();
+                mk(TKind::List(items), list(t))
+            }
+            ExprKind::Map(items) => {
+                let (k, v) = (self.fresh(sp), self.fresh(sp));
+                self.f.bounds.push((k.clone(), Bound::Hash, sp));
+                let mut out = Vec::new();
+                for (a, b) in items {
+                    let mut x = self.value(a);
+                    self.fit(&k, &mut x, a.span);
+                    let mut y = self.value(b);
+                    self.fit(&v, &mut y, b.span);
+                    out.push((x, y));
+                }
+                mk(TKind::Map(out), Type::Map(Box::new(k), Box::new(v)))
+            }
+            ExprKind::Field(base, n) => self.field(base, n),
+            ExprKind::Index(base, i) => {
+                let b = self.expr(base);
+                match self.resolve(&b.ty) {
+                    Type::List(t) => {
+                        let i = self.want(i, &Type::Int);
+                        mk(TKind::Index(Box::new(b), Box::new(i)), *t)
+                    }
+                    Type::Map(k, v) => {
+                        let i = self.want(i, &k);
+                        mk(TKind::Index(Box::new(b), Box::new(i)), *v)
+                    }
+                    t => {
+                        self.expr(i);
+                        if t == Type::Err {
+                            return self.bad(sp);
+                        }
+                        let hint = if t == Type::Str { ": `s.byte(i)` yoki `s.slice(a, b)` ishlating" } else { "" };
+                        self.fail("E0308", sp, format!("`{}` ni indekslab bo'lmaydi{hint}", self.show(&t)))
+                    }
+                }
+            }
+            ExprKind::Call(f, args) => self.call(f, args, sp),
+            ExprKind::Try(e) => {
+                let t = self.expr(e);
+                let ret = self.f.ret.clone().unwrap();
+                match (self.resolve(&t.ty), &ret) {
+                    (Type::Enum(id @ (OPTION | RESULT), a), Type::Enum(r, _)) if id == *r => {
+                        mk(TKind::Try(Box::new(t)), a[0].clone())
+                    }
+                    (Type::Enum(id @ (OPTION | RESULT), _), r) if *r != Type::Err => {
+                        let n = &self.defs.enums[id].name;
+                        let msg = format!("`?` uchun funksiya `{n}` qaytarishi kerak, u `{}` qaytaradi", self.show(r));
+                        self.fail("E0309", sp, msg)
+                    }
+                    (Type::Err, _) | (_, Type::Err) => self.bad(sp),
+                    (t, _) => {
+                        self.fail("E0309", sp, format!("`?` `Option` yoki `Result` kutadi, `{}` berilgan", self.show(&t)))
+                    }
+                }
+            }
+            ExprKind::Unary(op, e) => {
+                let t = match op {
+                    UnOp::Not => self.want(e, &Type::Bool),
+                    UnOp::BitNot => self.want(e, &Type::Int),
+                    UnOp::Neg => {
+                        let t = self.expr(e);
+                        if !matches!(self.resolve(&t.ty), Type::Int | Type::Float | Type::Err) {
+                            return self.fail("E0310", sp, format!("`-` ni `{}` ga qo'llab bo'lmaydi", self.show(&t.ty)));
+                        }
+                        t
+                    }
+                };
+                let ty = t.ty.clone();
+                mk(TKind::Unary(*op, Box::new(t)), ty)
+            }
+            ExprKind::Binary(op, a, b) => {
+                let mut x = self.expr(a);
+                let mut y = self.expr(b);
+                let ty = match op {
+                    BinOp::And | BinOp::Or => {
+                        self.fit(&Type::Bool, &mut x, a.span);
+                        self.fit(&Type::Bool, &mut y, b.span);
+                        Type::Bool
+                    }
+                    BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
+                        if self.fit(&x.ty.clone(), &mut y, b.span) {
+                            let bound = if matches!(op, BinOp::Eq | BinOp::Ne) { Bound::Eq } else { Bound::Ord };
+                            self.f.bounds.push((x.ty.clone(), bound, sp));
+                        }
+                        Type::Bool
+                    }
+                    _ => self.arith(*op, &x.ty, &y.ty, sp),
+                };
+                mk(TKind::Binary(*op, Box::new(x), Box::new(y)), ty)
+            }
+            ExprKind::If(c, a, b) => {
+                let c = self.want(c, &Type::Bool);
+                let x = self.expr(a);
+                let y = self.expr(b);
+                let ty = if self.resolve(&x.ty) == Type::Never {
+                    y.ty.clone()
+                } else {
+                    self.unify_at(&x.ty, &y.ty, b.span);
+                    x.ty.clone()
+                };
+                mk(TKind::If(Box::new(c), Box::new(x), Box::new(y)), ty)
+            }
+            ExprKind::Match(e, arms) => {
+                let t = self.expr(e);
+                let mut ty = Type::Never;
+                let arms = self.arms(&t.ty.clone(), arms, e.span, |c, b| {
+                    let v = c.expr(b);
+                    if ty == Type::Never {
+                        ty = c.resolve(&v.ty);
+                    } else {
+                        c.unify_at(&ty, &v.ty, b.span);
+                    }
+                    v
+                });
+                mk(TKind::Match(Box::new(t), arms), ty)
+            }
+        }
+    }
+
+    /// `void` bo'lmagan ifoda.
+    fn value(&mut self, e: &Expr) -> TExpr {
+        let t = self.expr(e);
+        if matches!(self.resolve(&t.ty), Type::Void) {
+            return self.fail("E0304", e.span, "bu ifoda qiymat bermaydi");
+        }
+        t
+    }
+
+    fn arith(&mut self, op: BinOp, a: &Type, b: &Type, span: Span) -> Type {
+        if self.resolve(a) == Type::Err || self.resolve(b) == Type::Err {
+            return Type::Err;
+        }
+        let same = self.unify(a, b);
+        let t = self.resolve(a);
+        let ok = same
+            && match op {
+                BinOp::Add => matches!(t, Type::Int | Type::Float | Type::Str | Type::List(_)),
+                BinOp::Sub | BinOp::Mul | BinOp::Div => matches!(t, Type::Int | Type::Float),
+                _ => t == Type::Int,
+            };
+        if ok {
+            return t;
+        }
+        let (x, y) = (self.show(a), self.show(b));
+        let hint = match (x.as_str(), y.as_str()) {
+            ("int", "float") | ("float", "int") => ": `float(x)` bilan bir xil tipga keltiring",
+            ("str", _) | (_, "str") if op == BinOp::Add => ": `\"{x}\"` yoki `str(x)` ishlating",
+            _ => "",
+        };
+        self.error("E0310", span, format!("`{x}` va `{y}` ustida `{}` amali yo'q{hint}", op_text(op)));
+        Type::Err
+    }
+
+    fn lookup(&self, n: &str) -> Option<usize> {
+        self.f.scopes.iter().rev().find_map(|s| s.get(n).copied())
+    }
+
+    fn name(&mut self, n: &str, sp: Span) -> TExpr {
+        if let Some(id) = self.lookup(n) {
+            return TExpr { kind: TKind::Local(id), ty: self.f.locals[id].ty.clone(), line: sp.line };
+        }
+        if let Some((k, t)) = self.consts.get(n) {
+            return TExpr { kind: k.clone(), ty: t.clone(), line: sp.line };
+        }
+        if n == "none" {
+            let t = self.fresh(sp);
+            return TExpr { kind: TKind::Variant(1, vec![]), ty: option(t), line: sp.line };
+        }
+        if let Some(&id) = self.fns.get(n) {
+            let s = &self.sigs[id];
+            if s.params.iter().any(|p| p.2) {
+                return self.fail("E0311", sp, "`inout` parametrli funksiyani qiymat sifatida berib bo'lmaydi");
+            }
+            let ty = Type::Fn(s.params.iter().map(|p| p.1.clone()).collect(), Box::new(s.ret.clone()));
+            let targs = self.instantiate(id, sp);
+            return TExpr { kind: TKind::FnRef(id, targs.clone()), ty: ty.subst(&targs), line: sp.line };
+        }
+        if BUILTIN_FNS.contains(&n) {
+            return self.fail("E0311", sp, format!("`{n}` ni faqat chaqirish mumkin"));
+        }
+        if self.types.contains_key(n) || BUILTIN_TYPES.contains(&n) {
+            return self.fail("E0212", sp, format!("`{n}` tip, qiymat emas"));
+        }
+        self.fail("E0212", sp, format!("`{n}` topilmadi"))
+    }
+
+    fn instantiate(&mut self, id: usize, sp: Span) -> Vec<Type> {
+        let bounds: Vec<Bound> = self.sigs[id].tparams.iter().map(|p| p.bound).collect();
+        bounds
+            .into_iter()
+            .map(|b| {
+                let v = self.fresh(sp);
+                self.f.bounds.push((v.clone(), b, sp));
+                v
+            })
+            .collect()
+    }
+
+    /// `Shape.circle` dagi `Shape`, agar u o'zgaruvchi emas, enum bo'lsa.
+    fn enum_name(&self, e: &Expr) -> Option<usize> {
+        match &e.kind {
+            ExprKind::Name(n) if self.lookup(n).is_none() => match self.types.get(n) {
+                Some(Head::Enum(i)) => Some(*i),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    fn field(&mut self, base: &Expr, n: &Name) -> TExpr {
+        if let Some(id) = self.enum_name(base) {
+            return self.variant(id, n, &[], false);
+        }
+        let b = self.expr(base);
+        let line = n.span.line;
+        match self.resolve(&b.ty) {
+            Type::Struct(i, args) => {
+                if let Some(k) = self.defs.structs[i].fields.iter().position(|f| f.0 == n.s) {
+                    let ty = self.defs.structs[i].fields[k].1.subst(&args);
+                    return TExpr { kind: TKind::Field(Box::new(b), k), ty, line };
+                }
+            }
+            Type::Str | Type::List(_) | Type::Map(..) if n.s == "len" => {
+                return TExpr { kind: TKind::Len(Box::new(b)), ty: Type::Int, line };
+            }
+            Type::Err => return self.bad(n.span),
+            Type::Var(_) => return self.fail("E0303", n.span, "bu yerda tip hali ma'lum emas: uni yozib ko'rsating"),
+            _ => {}
+        }
+        let t = self.show(&b.ty);
+        self.fail("E0213", n.span, format!("`{t}` da `{}` maydoni yo'q", n.s))
+    }
+
+    fn variant(&mut self, id: usize, n: &Name, args: &[Arg], called: bool) -> TExpr {
+        let Some(i) = self.defs.enums[id].variants.iter().position(|v| v.0 == n.s) else {
+            let msg = format!("`{}` da `{}` varianti yo'q", self.defs.enums[id].name, n.s);
+            return self.fail("E0506", n.span, msg);
+        };
+        let bounds: Vec<Bound> = self.defs.enums[id].tparams.iter().map(|p| p.bound).collect();
+        let targs: Vec<Type> = bounds
+            .iter()
+            .map(|b| {
+                let v = self.fresh(n.span);
+                self.f.bounds.push((v.clone(), *b, n.span));
+                v
+            })
+            .collect();
+        let tys: Vec<Type> = self.defs.enums[id].variants[i].1.iter().map(|t| t.subst(&targs)).collect();
+        if called && tys.is_empty() {
+            return self.fail("E0507", n.span, format!("`{}` variantiga qavs kerak emas", n.s));
+        }
+        let a = self.args(&n.s, args, &tys, n.span);
+        TExpr { kind: TKind::Variant(i, a), ty: Type::Enum(id, targs), line: n.span.line }
+    }
+
+    /// Oddiy (inout'siz, nomsiz) argumentlar.
+    fn args(&mut self, what: &str, args: &[Arg], tys: &[Type], span: Span) -> Vec<TExpr> {
+        let flags: Vec<(Type, bool)> = tys.iter().map(|t| (t.clone(), false)).collect();
+        self.args_inout(what, args, &flags, span)
+    }
+
+    fn args_inout(&mut self, what: &str, args: &[Arg], tys: &[(Type, bool)], span: Span) -> Vec<TExpr> {
+        if args.len() != tys.len() {
+            let msg = format!("`{what}` {} ta argument oladi, {} ta berilgan", tys.len(), args.len());
+            self.error("E0312", span, msg);
+            for a in args {
+                self.expr(&a.expr);
+            }
+            return vec![];
+        }
+        let mut out = Vec::new();
+        for (a, (ty, inout)) in args.iter().zip(tys) {
+            if let Some(n) = &a.name {
+                self.error("E0313", n.span, "nomli argument faqat struct qurishda yoziladi");
+            }
+            let mut v = self.value(&a.expr);
+            self.fit(ty, &mut v, a.expr.span);
+            if *inout != a.amp {
+                let msg = if *inout { "`inout` parametr uchun `&` yozing" } else { "bu parametr `inout` emas, `&` ortiqcha" };
+                self.error("E0403", a.expr.span, msg);
+            } else if *inout {
+                self.need_mutable(&v, a.expr.span);
+                let (ty, line) = (v.ty.clone(), v.line);
+                v = TExpr { kind: TKind::Ref(Box::new(v)), ty, line };
+            }
+            out.push(v);
+        }
+        out
+    }
+
+    /// Bitta o'zgaruvchi ikki marta `inout` bo'lib berilmasin.
+    fn exclusive(&mut self, args: &[TExpr], span: Span) {
+        let mut seen = Vec::new();
+        for a in args {
+            if let TKind::Ref(p) = &a.kind
+                && let Some(r) = p.root()
+            {
+                if seen.contains(&r) {
+                    let n = self.f.locals[r].name.clone();
+                    self.error("E0404", span, format!("`{n}` bitta chaqiruvda ikki marta `inout` bo'lib berilgan"));
+                }
+                seen.push(r);
+            }
+        }
+    }
+
+    fn call(&mut self, f: &Expr, args: &[Arg], sp: Span) -> TExpr {
+        let line = sp.line;
+        match &f.kind {
+            ExprKind::Name(n) if self.lookup(n).is_none() => {
+                if let Some(&id) = self.fns.get(n) {
+                    return self.call_fn(id, None, args, sp);
+                }
+                if let Some(Head::Struct(id)) = self.types.get(n).copied() {
+                    return self.struct_lit(id, args, sp);
+                }
+                if BUILTIN_FNS.contains(&n.as_str()) {
+                    return self.builtin_fn(n, args, sp);
+                }
+            }
+            ExprKind::Field(base, n) => {
+                if let Some(id) = self.enum_name(base) {
+                    return self.variant(id, n, args, true);
+                }
+                if matches!(&base.kind, ExprKind::Name(l) if l == "List" && self.lookup(l).is_none()) {
+                    if n.s != "filled" {
+                        return self.fail("E0214", n.span, format!("`List.{}` yo'q", n.s));
+                    }
+                    let t = self.fresh(sp);
+                    let a = self.args("filled", args, &[Type::Int, t.clone()], n.span);
+                    return TExpr { kind: TKind::Builtin("filled", a), ty: list(t), line };
+                }
+                return self.method(base, n, args);
+            }
+            _ => {}
+        }
+        let callee = self.expr(f);
+        match self.resolve(&callee.ty) {
+            Type::Fn(ps, r) => {
+                let a = self.args("funksiya", args, &ps, sp);
+                TExpr { kind: TKind::CallPtr(Box::new(callee), a), ty: *r, line }
+            }
+            Type::Err => self.bad(sp),
+            t => self.fail("E0314", sp, format!("`{}` ni chaqirib bo'lmaydi", self.show(&t))),
+        }
+    }
+
+    fn call_fn(&mut self, id: usize, recv: Option<TExpr>, args: &[Arg], sp: Span) -> TExpr {
+        let targs = self.instantiate(id, sp);
+        let s = &self.sigs[id];
+        let (name, ret) = (s.name.clone(), s.ret.subst(&targs));
+        let mut tys: Vec<(Type, bool)> = s.params.iter().map(|p| (p.1.subst(&targs), p.2)).collect();
+        let mut all = Vec::new();
+        if let Some(r) = recv {
+            let (ty, inout) = tys.remove(0);
+            self.unify_at(&ty, &r.ty, sp);
+            if inout {
+                self.need_mutable(&r, sp);
+                let (ty, line) = (r.ty.clone(), r.line);
+                all.push(TExpr { kind: TKind::Ref(Box::new(r)), ty, line });
+            } else {
+                all.push(r);
+            }
+        }
+        all.extend(self.args_inout(&name, args, &tys, sp));
+        self.exclusive(&all, sp);
+        TExpr { kind: TKind::Call(id, targs, all), ty: ret, line: sp.line }
+    }
+
+    fn struct_lit(&mut self, id: usize, args: &[Arg], sp: Span) -> TExpr {
+        let s = self.defs.structs[id].clone();
+        let mut targs = Vec::new();
+        for p in &s.tparams {
+            let v = self.fresh(sp);
+            self.f.bounds.push((v.clone(), p.bound, sp));
+            targs.push(v);
+        }
+        let mut out: Vec<(usize, TExpr)> = Vec::new();
+        for a in args {
+            let mut v = self.value(&a.expr);
+            let Some(n) = &a.name else {
+                self.error("E0313", a.expr.span, format!("maydon nomini yozing: `{}(maydon: qiymat)`", s.name));
+                continue;
+            };
+            let Some(k) = s.fields.iter().position(|f| f.0 == n.s) else {
+                self.error("E0213", n.span, format!("`{}` da `{}` maydoni yo'q", s.name, n.s));
+                continue;
+            };
+            if out.iter().any(|o| o.0 == k) {
+                self.error("E0203", n.span, format!("`{}` maydoni ikki marta berilgan", n.s));
+            }
+            self.fit(&s.fields[k].1.subst(&targs), &mut v, a.expr.span);
+            out.push((k, v));
+        }
+        let missing: Vec<_> =
+            (0..s.fields.len()).filter(|k| !out.iter().any(|o| o.0 == *k)).map(|k| format!("`{}`", s.fields[k].0)).collect();
+        if !missing.is_empty() && args.iter().all(|a| a.name.is_some()) {
+            self.error("E0315", sp, format!("`{}` uchun maydon yetishmaydi: {}", s.name, missing.join(", ")));
+        }
+        TExpr { kind: TKind::Struct(out), ty: Type::Struct(id, targs), line: sp.line }
+    }
+
+    fn method(&mut self, base: &Expr, n: &Name, args: &[Arg]) -> TExpr {
+        let b = self.expr(base);
+        let ty = self.resolve(&b.ty);
+        let head = match &ty {
+            Type::Struct(i, _) => Some(Head::Struct(*i)),
+            Type::Enum(i, _) => Some(Head::Enum(*i)),
+            Type::Err => {
+                for a in args {
+                    self.expr(&a.expr);
+                }
+                return self.bad(n.span);
+            }
+            Type::Var(_) => return self.fail("E0303", n.span, "bu yerda tip hali ma'lum emas: uni yozib ko'rsating"),
+            _ => None,
+        };
+        if let Some(h) = head {
+            if let Some(&id) = self.methods.get(&(h, n.s.clone())) {
+                return self.call_fn(id, Some(b), args, n.span);
+            }
+            if let Type::Struct(i, a) = &ty
+                && let Some(k) = self.defs.structs[*i].fields.iter().position(|f| f.0 == n.s)
+            {
+                let fty = self.defs.structs[*i].fields[k].1.subst(a);
+                if let Type::Fn(ps, r) = self.resolve(&fty) {
+                    let callee = TExpr { kind: TKind::Field(Box::new(b), k), ty: fty, line: n.span.line };
+                    let a = self.args(&n.s, args, &ps, n.span);
+                    return TExpr { kind: TKind::CallPtr(Box::new(callee), a), ty: *r, line: n.span.line };
+                }
+            }
+        }
+        let Some((name, sig)) = builtin_method(&ty, &n.s) else {
+            let hint = if n.s == "len" { ": `len` maydon, qavssiz yoziladi" } else { "" };
+            let t = self.show(&ty);
+            return self.fail("E0214", n.span, format!("`{t}` da `{}` metodi yo'q{hint}", n.s));
+        };
+        for (t, b) in &sig.bounds {
+            self.f.bounds.push((t.clone(), *b, n.span));
+        }
+        if name == "join" && !self.unify(&ty, &list(Type::Str)) {
+            return self.fail("E0214", n.span, "`join` faqat `List[str]` da bor");
+        }
+        if sig.mutates {
+            self.need_mutable(&b, n.span);
+        }
+        let (bty, line) = (b.ty.clone(), b.line);
+        let recv = if sig.mutates { TExpr { kind: TKind::Ref(Box::new(b)), ty: bty, line } } else { b };
+        let mut all = vec![recv];
+        all.extend(self.args(&n.s, args, &sig.params, n.span));
+        TExpr { kind: TKind::Builtin(name, all), ty: sig.ret, line: n.span.line }
+    }
+
+    fn builtin_fn(&mut self, n: &str, args: &[Arg], sp: Span) -> TExpr {
+        let line = sp.line;
+        let name = BUILTIN_FNS.iter().find(|b| **b == n).unwrap();
+        let simple = |c: &mut Self, tys: &[Type], ret: Type| {
+            let a = c.args(n, args, tys, sp);
+            TExpr { kind: TKind::Builtin(name, a), ty: ret, line }
+        };
+        use Type::*;
+        match n {
+            "input" => simple(self, &[], option(Str)),
+            "args" => simple(self, &[], list(Str)),
+            "panic" => simple(self, &[Str], Never),
+            "assert" => simple(self, &[Bool, Str], Void),
+            "sqrt" | "floor" | "ceil" | "sin" | "cos" => simple(self, &[Float], Float),
+            "pow" => simple(self, &[Float, Float], Float),
+            "wrap_add" | "wrap_mul" => simple(self, &[Int, Int], Int),
+            "float" => simple(self, &[Int], Float),
+            "int" => simple(self, &[Float], Int),
+            "abs" | "min" | "max" => {
+                let t = self.fresh(sp);
+                let k = if n == "abs" { 1 } else { 2 };
+                let e = simple(self, &vec![t.clone(); k], t.clone());
+                match self.resolve(&t) {
+                    Int | Float | Err | Var(_) => e,
+                    other => {
+                        let msg = format!("`{n}` `int` yoki `float` oladi, `{}` berilgan", self.show(&other));
+                        self.fail("E0301", sp, msg)
+                    }
+                }
+            }
+            "print" | "str" => {
+                if n == "str" && args.len() != 1 {
+                    return self.fail("E0312", sp, format!("`str` 1 ta argument oladi, {} ta berilgan", args.len()));
+                }
+                let mut a = Vec::new();
+                for x in args {
+                    if x.amp || x.name.is_some() {
+                        self.error("E0313", x.expr.span, "bu yerda oddiy argument kerak");
+                    }
+                    let mut v = self.value(&x.expr);
+                    if self.resolve(&v.ty) == Type::Never {
+                        v.ty = Str;
+                    }
+                    a.push(v);
+                }
+                if n == "str" {
+                    return TExpr { kind: TKind::Interp(a), ty: Str, line };
+                }
+                TExpr { kind: TKind::Builtin(name, a), ty: Void, line }
+            }
+            "some" => {
+                let t = self.fresh(sp);
+                let a = self.args(n, args, std::slice::from_ref(&t), sp);
+                TExpr { kind: TKind::Variant(0, a), ty: option(t), line }
+            }
+            "ok" if args.is_empty() => TExpr { kind: TKind::Variant(0, vec![]), ty: result(Void), line },
+            "ok" => {
+                let t = self.fresh(sp);
+                let a = self.args(n, args, std::slice::from_ref(&t), sp);
+                TExpr { kind: TKind::Variant(0, a), ty: result(t), line }
+            }
+            "err" => {
+                let t = self.fresh(sp);
+                // `err(e)`: tayyor `Error` ni ham qabul qiladi.
+                let error = Struct(ERROR, vec![]);
+                if let [a] = args
+                    && a.name.is_none()
+                    && !a.amp
+                {
+                    let mut v = self.value(&a.expr);
+                    let v = if self.resolve(&v.ty) == error {
+                        v
+                    } else {
+                        self.fit(&Str, &mut v, a.expr.span);
+                        TExpr { kind: TKind::Struct(vec![(0, v)]), ty: error, line }
+                    };
+                    return TExpr { kind: TKind::Variant(1, vec![v]), ty: result(t), line };
+                }
+                self.fail("E0312", sp, "`err` bitta xabar oladi")
+            }
+            "none" => self.fail("E0507", sp, "`none` ga qavs kerak emas"),
+            _ => unreachable!(),
+        }
+    }
+}
+
+fn op_text(op: BinOp) -> &'static str {
+    match op {
+        BinOp::Add => "+",
+        BinOp::Sub => "-",
+        BinOp::Mul => "*",
+        BinOp::Div => "/",
+        BinOp::Rem => "%",
+        BinOp::BitAnd => "&",
+        BinOp::BitOr => "|",
+        BinOp::BitXor => "^",
+        BinOp::Shl => "<<",
+        BinOp::Shr => ">>",
+        _ => "?",
+    }
+}
+
+fn builtin_method(ty: &Type, name: &str) -> Option<(&'static str, BSig)> {
+    use Type::*;
+    let sig = |name, mutates, params: Vec<Type>, ret| Some((name, BSig { params, ret, mutates, bounds: vec![] }));
+    let bounded = |name, mutates, params: Vec<Type>, ret, t: &Type, b| {
+        Some((name, BSig { params, ret, mutates, bounds: vec![(t.clone(), b)] }))
+    };
+    match ty {
+        Str => match name {
+            "upper" => sig("upper", false, vec![], Str),
+            "lower" => sig("lower", false, vec![], Str),
+            "trim" => sig("trim", false, vec![], Str),
+            "split" => sig("split", false, vec![Str], list(Str)),
+            "contains" => sig("contains", false, vec![Str], Bool),
+            "starts_with" => sig("starts_with", false, vec![Str], Bool),
+            "ends_with" => sig("ends_with", false, vec![Str], Bool),
+            "replace" => sig("replace", false, vec![Str, Str], Str),
+            "repeat" => sig("repeat", false, vec![Int], Str),
+            "find" => sig("find", false, vec![Str], option(Int)),
+            "slice" => sig("slice", false, vec![Int, Int], Str),
+            "chars" => sig("chars", false, vec![], list(Str)),
+            "byte" => sig("byte", false, vec![Int], Int),
+            "to_int" => sig("to_int", false, vec![], option(Int)),
+            "to_float" => sig("to_float", false, vec![], option(Float)),
+            _ => None,
+        },
+        List(t) => {
+            let e = (**t).clone();
+            match name {
+                "get" => sig("get", false, vec![Int], option(e)),
+                "push" => sig("push", true, vec![e], Void),
+                "pop" => sig("pop", true, vec![], option(e)),
+                "insert" => sig("insert", true, vec![Int, e], Void),
+                "remove" => sig("remove", true, vec![Int], e),
+                "swap" => sig("swap", true, vec![Int, Int], Void),
+                "clear" => sig("clear", true, vec![], Void),
+                "reverse" => sig("reverse", true, vec![], Void),
+                "slice" => sig("slice", false, vec![Int, Int], ty.clone()),
+                "contains" => bounded("contains", false, vec![e], Bool, t, Bound::Eq),
+                "index_of" => bounded("index_of", false, vec![e], option(Int), t, Bound::Eq),
+                "sort" => bounded("sort", true, vec![], Void, t, Bound::Ord),
+                "sorted" => bounded("sorted", false, vec![], ty.clone(), t, Bound::Ord),
+                "sort_by" => sig("sort_by", true, vec![Fn(vec![e.clone(), e], Box::new(Bool))], Void),
+                "join" => sig("join", false, vec![Str], Str),
+                _ => None,
+            }
+        }
+        Map(k, v) => {
+            let (k, v) = ((**k).clone(), (**v).clone());
+            match name {
+                "get" => sig("get", false, vec![k], option(v)),
+                "get_or" => sig("get_or", false, vec![k, v.clone()], v),
+                "has" => sig("has", false, vec![k], Bool),
+                "remove" => sig("remove", true, vec![k], option(v)),
+                "keys" => sig("keys", false, vec![], list(k)),
+                "values" => sig("values", false, vec![], list(v)),
+                "clear" => sig("clear", true, vec![], Void),
+                _ => None,
+            }
+        }
+        Enum(id @ (OPTION | RESULT), a) => {
+            let e = a[0].clone();
+            match (name, *id == OPTION) {
+                ("is_some", true) => sig("is_first", false, vec![], Bool),
+                ("is_none", true) => sig("is_second", false, vec![], Bool),
+                ("is_ok", false) => sig("is_first", false, vec![], Bool),
+                ("is_err", false) => sig("is_second", false, vec![], Bool),
+                ("or_else", _) if e != Void => sig("or_else", false, vec![e.clone()], e),
+                ("unwrap", true) => sig("unwrap", false, vec![], e),
+                ("unwrap", false) => sig("unwrap_ok", false, vec![], e),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+/// Bu gaplardan keyingi joyga hech qachon yetib borilmaydimi?
+fn diverges(b: &[TStmt]) -> bool {
+    b.iter().any(|s| match &s.kind {
+        TStmtKind::Return(_) => true,
+        TStmtKind::Expr(e) => e.ty == Type::Never,
+        TStmtKind::If(_, a, b) => diverges(a) && diverges(b),
+        TStmtKind::Match(_, arms) => !arms.is_empty() && arms.iter().all(|(_, b)| diverges(b)),
+        TStmtKind::Block(b) => diverges(b),
+        TStmtKind::While(c, b) => matches!(c.kind, TKind::Bool(true)) && !has_break(b),
+        _ => false,
+    })
+}
+
+fn has_break(b: &[TStmt]) -> bool {
+    b.iter().any(|s| match &s.kind {
+        TStmtKind::Break => true,
+        TStmtKind::If(_, a, b) => has_break(a) || has_break(b),
+        TStmtKind::Match(_, arms) => arms.iter().any(|(_, b)| has_break(b)),
+        TStmtKind::Block(b) => has_break(b),
+        _ => false,
+    })
+}

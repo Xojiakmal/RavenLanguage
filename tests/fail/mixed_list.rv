@@ -1,0 +1,4 @@
+fn main() {
+    let xs = [1, "a"] // xato: E0301
+    print(xs)
+}

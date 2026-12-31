@@ -1,7 +1,10 @@
 # Testlar
 
-- `run/NOM.rv`: to'g'ri dastur. `NOM.out`: kutilgan stdout, bayt darajasida teng bo'lishi kerak.
-- Ixtiyoriy: `NOM.in` (stdin), `NOM.err` (aniq stderr), `NOM.code` (chiqish kodi, bo'lmasa 0).
-- `fail/`: xato dasturlar, 1-bosqichda to'ldiriladi.
+`cd compiler && cargo test --release` hammasini ishga tushiradi (clang va gcc kerak, 16 yadroda bir necha soniya).
 
-`run/*.out` fayllari har dasturning Python'dagi alohida nusxasi bilan hisoblangan. Raven kompilyatorida hali tekshirilmagan.
+- `run/NOM.rv`: to'g'ri dastur. `NOM.out`: kutilgan stdout, bayt darajasida teng bo'lishi kerak. Ixtiyoriy: `NOM.in` (stdin), `NOM.err` (stderr'ning birinchi qatori), `NOM.code` (chiqish kodi, bo'lmasa 0). Har biri clang va gcc da `-O0`, `-O2` bilan, clang'da ASan/UBSan bilan ishlaydi.
+- `fail/NOM.rv`: xato dastur. `// xato: E0301` shu qatorda, `// xato@3: E0102` 3-qatorda xato kutadi. Topilgan xatolar ro'yxati aynan teng bo'lishi kerak.
+- Buzilgan matn: shu fayllarning 6000 ta tasodifiy buzilgan nusxasi kompilyatorni qulatmasligi, tekshiruvdan o'tgani esa C da ham kompilyatsiya bo'lishi kerak.
+- `fuzz/diff.py [nechta] [urug']`: tasodifiy dasturlarni Python nusxasi bilan solishtiradi, sanitizer ostida. Kod generatori yoki runtime o'zgarganda ishga tushiring.
+
+`run/*.out` fayllari har dasturning Python'dagi alohida nusxasi bilan hisoblangan; `semantics.out` qo'lda tekshirilgan.

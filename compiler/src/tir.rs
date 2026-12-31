@@ -1,0 +1,131 @@
+//! Tipli daraxt (IR): nomlar hal qilingan, har ifodaning tipi ma'lum.
+//! Generik funksiya bir marta saqlanadi, nusxalar C chiqarishda yaratiladi.
+
+pub use crate::ast::{BinOp, UnOp};
+use crate::types::{Defs, Type};
+
+#[derive(Clone, Debug)]
+pub struct TExpr {
+    pub kind: TKind,
+    pub ty: Type,
+    pub line: u32,
+}
+
+#[derive(Clone, Debug)]
+pub enum TKind {
+    Int(i64),
+    Float(f64),
+    Bool(bool),
+    Str(String),
+    Interp(Vec<TExpr>),
+    Local(usize),
+    FnRef(usize, Vec<Type>),
+    List(Vec<TExpr>),
+    Map(Vec<(TExpr, TExpr)>),
+    /// Yozilish tartibida: maydon raqami va qiymat.
+    Struct(Vec<(usize, TExpr)>),
+    Variant(usize, Vec<TExpr>),
+    Field(Box<TExpr>, usize),
+    Len(Box<TExpr>),
+    Index(Box<TExpr>, Box<TExpr>),
+    Unary(UnOp, Box<TExpr>),
+    Binary(BinOp, Box<TExpr>, Box<TExpr>),
+    Call(usize, Vec<Type>, Vec<TExpr>),
+    CallPtr(Box<TExpr>, Vec<TExpr>),
+    /// O'rnatilgan funksiya yoki metod. Metodda birinchi argument qabul qiluvchi.
+    Builtin(&'static str, Vec<TExpr>),
+    /// `&joy`: faqat argument sifatida.
+    Ref(Box<TExpr>),
+    Try(Box<TExpr>),
+    If(Box<TExpr>, Box<TExpr>, Box<TExpr>),
+    Match(Box<TExpr>, Vec<(TPat, TExpr)>),
+    /// Xatodan keyingi o'rinbosar, C chiqarishga yetib bormaydi.
+    Bad,
+}
+
+#[derive(Clone, Debug)]
+pub enum TPat {
+    Wild,
+    Bind(usize),
+    Int(i64),
+    Bool(bool),
+    Str(String),
+    Variant(usize, Vec<TPat>),
+}
+
+#[derive(Clone, Debug)]
+pub struct TStmt {
+    pub kind: TStmtKind,
+    pub line: u32,
+}
+
+#[derive(Clone, Debug)]
+pub enum TStmtKind {
+    Let(Option<usize>, TExpr),
+    Assign(TExpr, Option<BinOp>, TExpr),
+    Expr(TExpr),
+    If(TExpr, Vec<TStmt>, Vec<TStmt>),
+    While(TExpr, Vec<TStmt>),
+    ForRange(usize, TExpr, TExpr, bool, Vec<TStmt>),
+    ForIn(usize, Option<usize>, TExpr, Vec<TStmt>),
+    Match(TExpr, Vec<(TPat, Vec<TStmt>)>),
+    Return(Option<TExpr>),
+    Break,
+    Continue,
+    Block(Vec<TStmt>),
+}
+
+#[derive(Clone, Debug)]
+pub struct Local {
+    pub name: String,
+    pub ty: Type,
+    pub mutable: bool,
+    pub inout: bool,
+}
+
+pub struct TFn {
+    pub name: String,
+    pub params: usize,
+    pub ret: Type,
+    /// Avval parametrlar.
+    pub locals: Vec<Local>,
+    pub body: Vec<TStmt>,
+    /// Tip o'zgaruvchilarining yechimlari.
+    pub vars: Vec<Option<Type>>,
+}
+
+pub struct Program {
+    pub defs: Defs,
+    pub fns: Vec<TFn>,
+    pub main: usize,
+}
+
+impl TExpr {
+    pub fn kids(&self) -> Vec<&TExpr> {
+        use TKind::*;
+        match &self.kind {
+            Int(_) | Float(_) | Bool(_) | Str(_) | Local(_) | FnRef(..) | Bad => vec![],
+            Interp(v) | List(v) | Variant(_, v) | Call(_, _, v) | Builtin(_, v) => v.iter().collect(),
+            Map(v) => v.iter().flat_map(|(k, v)| [k, v]).collect(),
+            Struct(v) => v.iter().map(|(_, e)| e).collect(),
+            Field(e, _) | Len(e) | Unary(_, e) | Ref(e) | Try(e) => vec![e],
+            Index(a, b) | Binary(_, a, b) => vec![a, b],
+            CallPtr(f, a) => std::iter::once(&**f).chain(a).collect(),
+            If(a, b, c) => vec![a, b, c],
+            Match(e, arms) => std::iter::once(&**e).chain(arms.iter().map(|(_, e)| e)).collect(),
+        }
+    }
+
+    pub fn any(&self, f: &impl Fn(&TExpr) -> bool) -> bool {
+        f(self) || self.kids().into_iter().any(|e| e.any(f))
+    }
+
+    /// `a.b[i].c` ko'rinishidagi joyning asosiy o'zgaruvchisi.
+    pub fn root(&self) -> Option<usize> {
+        match &self.kind {
+            TKind::Local(i) => Some(*i),
+            TKind::Field(e, _) | TKind::Index(e, _) => e.root(),
+            _ => None,
+        }
+    }
+}

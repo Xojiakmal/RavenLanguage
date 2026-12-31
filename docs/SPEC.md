@@ -59,7 +59,7 @@ fn Stack[T].push(inout self, v: T) { self.items.push(v) }
 | `Ord` | `< <= > >=`, saralash | `int float str` |
 | `Hash` | `Map` kaliti | `int bool str` va tarkibi `Hash` bo'lgan struct/enum |
 
-Cheklovsiz `T` ni faqat uzatish, saqlash va satrga aylantirish mumkin.
+Struct va enum parametrlari ham cheklov oladi: `struct Set[T: Hash] { m: Map[T, bool] }`. Cheklovsiz `T` ni faqat uzatish, saqlash va satrga aylantirish mumkin.
 
 ## 4. O'zgaruvchilar va xotira
 
@@ -69,7 +69,7 @@ Cheklovsiz `T` ni faqat uzatish, saqlash va satrga aylantirish mumkin.
 - **Hammasi qiymat.** `var b = a` dan keyin `b` ning o'zgarishi `a` ga ta'sir qilmaydi. `str`, `List`, `Map` ichida reference counting va copy-on-write bor, shuning uchun nusxalash arzon.
 - Umumiy o'zgaruvchan havola yo'q, demak sikl hosil bo'lmaydi va xotira blok oxirida aniq bo'shatiladi.
 - Parametr nusxasiz, faqat o'qish uchun beriladi. `inout` parametr chaqiruvchi o'zgaruvchisini o'zgartiradi: `fn bump(inout n: int)`, chaqiruv `bump(&count)`. Metodda `inout self` uchun `&` yozilmaydi.
-- `&` ostida faqat `var` ga tegishli joy turadi. Bitta chaqiruvda `&` bilan berilgan o'zgaruvchi boshqa argumentda to'g'ridan-to'g'ri joy sifatida qatnasha olmaydi.
+- `&` ostida faqat `var` ga tegishli joy turadi. Bitta chaqiruvda bir o'zgaruvchi ikki marta `&` bilan berilmaydi (metodda `inout self` ham hisobga kiradi). Uni oddiy argument sifatida ham berish mumkin: funksiya chaqiruvdan oldingi qiymatni ko'radi.
 
 ## 5. Ifodalar
 
@@ -89,8 +89,8 @@ Ustuvorlik, balanddan pastga:
 12. `..  ..=` (faqat `for` da)
 
 - Bir xil darajadagi binar operatorlar chapdan o'ngga. `not a == b` xato, qavs talab qilinadi.
-- Hisoblash tartibi doim chapdan o'ngga. `and`, `or` qisqa hisoblanadi.
-- `int` da `/` nolga qarab kesadi, `%` ishorasi bo'linuvchiniki. To'lib ketish, nolga bo'lish va siljish 0..63 dan tashqarida bo'lishi panic beradi. Ataylab o'rash: `wrap_add(a, b)`, `wrap_mul(a, b)`.
+- Hisoblash tartibi doim chapdan o'ngga. `and`, `or` qisqa hisoblanadi. `joy = ifoda` da avval joydagi indekslar, keyin o'ng tomon hisoblanadi, oxirida yoziladi.
+- `int` da `/` nolga qarab kesadi, `%` ishorasi bo'linuvchiniki. To'lib ketish, nolga bo'lish va siljish 0..63 dan tashqarida bo'lishi panic beradi. `<<` yuqoridan chiqqan bitlarni tashlab yuboradi. Ataylab o'rash: `wrap_add(a, b)`, `wrap_mul(a, b)`.
 - `+` `str` va `List` ni ham ulaydi. `==` tarkib bo'yicha solishtiradi.
 - `{` ifoda o'rnida `Map` literali: `{"a": 1}`. Bo'sh `[]` va `{}` uchun tip kontekstdan ma'lum bo'lishi shart.
 - `if` va `match` ifoda bo'la oladi, bunda har shox bitta ifoda: `let m = if a > b { a } else { b }`.
@@ -114,7 +114,7 @@ match shape {
 - Shart faqat `bool`. `= += -= *= /= %=` gap, ifoda emas.
 - `for` boshlanishdagi qiymatni aylanadi: ichida ro'yxat o'zgarsa ham aylanish o'zgarmaydi.
 - `match` shoxi: `namuna => ` dan keyin ifoda, bitta gap (`x += 1`, `return`, `break`, `continue`) yoki blok. Shoxlar yangi qator bilan ajraladi. Ifoda sifatidagi `match` da faqat ifoda.
-- `match` to'liq bo'lishi shart. Namuna: literal, `_`, nom (qiymatni bog'laydi), variant va ichma-ich namuna. Enum qiymatida yakka nom faqat variantni bildiradi, noma'lum nom xato.
+- `match` to'liq bo'lishi shart. Namuna: literal, `_`, nom (qiymatni bog'laydi), variant va ichma-ich namuna. Enum bo'yicha `match` ning yuqori darajasida yakka nom faqat variantni bildiradi, noma'lum nom xato. Ichma-ich namunada variant bo'lmagan nom qiymatni bog'laydi.
 - `Result` qaytargan chaqiruv natijasini tashlab ketish xato. Ataylab tashlash: `let _ = f()`.
 - `void` bo'lmagan funksiyaning har yo'li `return`, `panic` yoki cheksiz `while true` (`break` siz) bilan tugaydi.
 
@@ -122,9 +122,9 @@ match shape {
 
 **Funksiyalar:** `print(x, ...)` (probel bilan ajratadi, yangi qator qo'shadi), `input() -> Option[str]`, `args() -> List[str]`, `panic(msg)`, `assert(shart, msg)`, `abs min max` (`int` yoki `float`), `sqrt pow floor ceil sin cos` (`float`).
 
-**str:** `len` (bayt soni, maydon), `upper() lower()` (ASCII), `trim() split(sep) contains(s) starts_with(s) ends_with(s) replace(a, b) repeat(n)`, `find(s) -> Option[int]`, `slice(a, b)` (bayt chegaralari, belgi o'rtasidan kesilsa panic), `chars() -> List[str]`, `byte(i) -> int`, `to_int() -> Option[int]`, `to_float() -> Option[float]`. `s[i]` yo'q.
+**str:** `len` (bayt soni, maydon), `upper() lower()` (ASCII), `trim() split(sep) contains(s) starts_with(s) ends_with(s) replace(a, b) repeat(n)`, `find(s) -> Option[int]`, `slice(a, b)` (bayt chegaralari, belgi o'rtasidan kesilsa panic), `chars() -> List[str]`, `byte(i) -> int`, `to_int() -> Option[int]`, `to_float() -> Option[float]`. `s[i]` yo'q. `split` va `replace` da qidirilayotgan bo'sh satr panic beradi. `input` va `args` dagi noto'g'ri UTF-8 baytlar U+FFFD bo'ladi.
 
-**List:** `len` (maydon), `xs[i]` (chegaradan chiqsa panic), `get(i) -> Option[T]`, `push(x)`, `pop() -> Option[T]`, `insert(i, x)`, `remove(i) -> T`, `clear()`, `reverse()`, `slice(a, b)`, `contains(x)`, `index_of(x) -> Option[int]` (`Eq`), `sort()`, `sorted()` (`Ord`, barqaror), `sort_by(f)` (`f: fn(T, T) -> bool`, "oldin turadi"; barqaror). `List[str]` da `join(sep)`. `List.filled(n, x)` n ta nusxa yaratadi.
+**List:** `len` (maydon), `xs[i]` (chegaradan chiqsa panic), `get(i) -> Option[T]`, `push(x)`, `pop() -> Option[T]`, `insert(i, x)`, `remove(i) -> T`, `swap(i, j)`, `clear()`, `reverse()`, `slice(a, b)`, `contains(x)`, `index_of(x) -> Option[int]` (`Eq`), `sort()`, `sorted()` (`Ord`, barqaror), `sort_by(f)` (`f: fn(T, T) -> bool`, "oldin turadi"; barqaror). `List[str]` da `join(sep)`. `List.filled(n, x)` n ta nusxa yaratadi.
 
 **Map:** `len` (maydon), `m[k]` (kalit bo'lmasa panic), `m[k] = v`, `get(k) -> Option[V]`, `get_or(k, v)`, `has(k)`, `remove(k) -> Option[V]`, `keys()`, `values()`, `clear()`.
 
@@ -132,13 +132,14 @@ match shape {
 
 ### Satrga aylantirish
 
-`print`, `str(x)` va `{x}` bir xil natija beradi: `float` eng qisqa aniq shaklda va doim nuqta yoki `e` bilan (`2.0`, `0.1`, `1e+16`, `inf`, `nan`; Python `repr` kabi); `[1, 2]`; `{"a": 1}`; `Point(x: 1, y: 2)`; `circle(2.0)`; `some(3)`. Tuzilma ichidagi `str` qo'shtirnoqda, yakka holda qo'shtirnoqsiz.
+`print`, `str(x)` va `{x}` bir xil natija beradi: `float` eng qisqa aniq shaklda va doim nuqta yoki `e` bilan (`2.0`, `0.1`, `1e+16`, `inf`, `nan`; Python `repr` kabi); `[1, 2]`; `{"a": 1}`; `Point(x: 1, y: 2)`; `circle(2.0)`; `some(3)`. Tuzilma ichidagi `str` qo'shtirnoqda va `" \ \n \t \r` qochirilgan holda, yakka holda qo'shtirnoqsiz.
 
 ## 8. Dastur va xatolar
 
 - Kirish nuqtasi: `fn main()` yoki `fn main() -> Result[void]`. `main` xato qaytarsa, stderr'ga `xato: <message>` chiqadi, kod 1.
 - **Panic** tuzatib bo'lmaydigan xato: stderr'ga `panic: <xabar>` va `fayl:qator`, kod 101. Ushlab bo'lmaydi.
 - Kompilyator xatosi: `E` kodi, o'zbekcha matn, `fayl:qator:ustun` va kod parchasi. Kodlar barqaror, matn o'zgarishi mumkin.
+- Generik funksiya o'zini tobora kattaroq tip bilan chaqirsa (`f([x])`), kompilyator E0601 beradi.
 
 ## 9. Keyingi bosqich (4)
 

@@ -1,0 +1,4 @@
+fn f(xs: List[int]) {
+    xs.push(1) // xato: E0401
+}
+fn main() { f([]) }

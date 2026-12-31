@@ -1,0 +1,23 @@
+7 ["a", "b", "c"]
+[1, 2, 3, 5, 8, 9] false node(node(node(leaf, 1, leaf), 2, node(leaf, 3, leaf)), 5, node(leaf, 8, node(leaf, 9, leaf)))
+bir ["o'zgardi", "ikki", "yangibir"]
+["o'zgardi", "ikki", "yangibir"] ["o'zgardi", "o'zgardiikki", "yangibir", "o'zgardi", "o'zgardi", "o'zgardiikki", "yangibir", "o'zgardi"]
+["ikki", "ikkiikki", "yangibir"]
+[P(name: "a", tags: ["z"]), P(name: "zz", tags: ["qw"])] [P(name: "z", tags: ["q"]), P(name: "a", tags: [])]
+[2, 3, 4, 10, 20, 30]
+{"aa": ["1", "a"], "bb": ["b"]} 2
+{"aa": ["1a", "a", "b"], "bb": ["b"]} some("1a!") none
+10 true 5/10
+xxx
+obj({"a": arr([num(1.0), nul, s("x\"y")]), "b": obj({})}) true
+["a", "b"] arr([num(1.0), nul, s("x\"y")])
+nul
+a(b(a(end), "s")) true true
+Box(v: Box(v: ["k", "j"])) Box(v: Box(v: ["k"])) false
+[[5, 0], [0, 0], [0, -3]]
+aaaaaab aaaaaa
+xxx 1
+{K(n: "k", o: some(1)): 1} 1 false
+5 -3 -1 4611686018427387904 -1
+9223372036854775806
+9223372036854775807

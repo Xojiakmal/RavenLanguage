@@ -1,0 +1,6 @@
+fn bump(inout n: int) { n += 1 }
+fn main() {
+    var n = 1
+    bump(n) // xato: E0403
+    print(n)
+}

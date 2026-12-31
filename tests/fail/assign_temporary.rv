@@ -1,0 +1,4 @@
+fn f() -> List[int] { return [1] }
+fn main() {
+    f().push(1) // xato: E0402
+}

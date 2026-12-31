@@ -1,0 +1,5 @@
+fn main() {
+    let a = 1
+    let a = 2 // xato: E0203
+    print(a)
+}

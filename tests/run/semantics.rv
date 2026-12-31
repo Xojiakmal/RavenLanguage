@@ -1,0 +1,139 @@
+struct K { n: str, o: Option[int] }
+struct P { name: str, tags: List[str] }
+struct Box[T] { v: T }
+enum Tree { leaf, node(Tree, int, Tree) }
+enum E2 { a(F2), stop }
+enum F2 { b(E2, str), end }
+enum J { nul, num(float), s(str), arr(List[J]), obj(Map[str, J]) }
+
+fn log(inout l: List[str], s: str, r: int) -> int { l.push(s)
+ return r }
+fn add(t: Tree, x: int) -> Tree {
+    return match t {
+        leaf => Tree.node(Tree.leaf, x, Tree.leaf)
+        node(l, v, r) => if x < v { Tree.node(add(l, x), v, r) } else { Tree.node(l, v, add(r, x)) }
+    }
+}
+fn walk(t: Tree, inout out: List[int]) {
+    match t {
+        leaf => {}
+        node(l, v, r) => { walk(l, &out)
+ out.push(v)
+ walk(r, &out) }
+    }
+}
+fn grow(inout xs: List[str], s: str) -> str { xs.push("yangi" + s)
+ xs[0] = "o'zgardi"
+ return s }
+fn early(xs: List[str]) -> Result[int] {
+    var total = 0
+    for x in xs {
+        let parts = x.split(",")
+        for p in parts {
+            let n = p.trim().to_int()
+            if n.is_none() { return err("yomon: " + p) }
+ let m = n.unwrap()
+if m == 7 { continue }
+            if m == 9 { break }
+            total += m
+        }
+    }
+    return ok(total)
+}
+fn chain(xs: List[str]) -> Result[str] {
+    let a = early(xs)?
+    let b = early(xs + ["{a}"])?
+    return ok("{a}/{b}")
+}
+fn opt(m: Map[str, List[str]], k: str) -> Option[str] {
+    let l = m.get(k)?
+    let x = l.get(0)?
+    return some(x + "!")
+}
+fn pick(b: bool) -> str { let s = "x".repeat(3)
+ if b { return s }
+ return if b { s } else { panic("yo'q {s}") } }
+fn cmp(a: P, b: P) -> bool { return a.name < b.name }
+fn same[T: Eq](a: T, b: T) -> bool { return a == b }
+
+fn main() -> Result[void] {
+    var l: List[str] = []
+    print(log(&l, "a", 1) + log(&l, "b", 2) * log(&l, "c", 3), l)
+    var t = Tree.leaf
+    for x in [5, 2, 8, 1, 9, 3] { t = add(t, x) }
+    var o: List[int] = []
+    walk(t, &o)
+    print(o, t == add(t, 1), t)
+    // taxalluslik
+    var xs = ["bir", "ikki"]
+    let r = grow(&xs, xs[0])
+    print(r, xs)
+    var ys = xs
+    ys[1] = ys[0] + ys[1]
+    ys.push(ys[0])
+    ys += ys
+    print(xs, ys)
+    xs[0] = xs[1]
+    xs[1] += xs[1]
+    print(xs)
+    var ps = [P(name: "z", tags: ["q"]), P(name: "a", tags: [])]
+    let q = ps
+    ps[1].tags.push(ps[0].name)
+    ps[0].tags[0] += "w"
+    ps[0].name += ps[0].name
+    ps.sort_by(cmp)
+    print(ps, q)
+    // sikl ichida o'zgartirish
+    var n = [1, 2, 3]
+    for i, x in n { if i < 3 { n.push(x * 10) }
+ n[i] += 1 }
+    print(n)
+    var m = {"a": ["1"], "b": []}
+    for k, v in m { m[k + k] = v + [k]
+ m.remove(k) }
+    print(m, m.len)
+    m["aa"].push(m["bb"][0])
+    m["aa"][0] += m["aa"][1]
+    print(m, opt(m, "aa"), opt(m, "yo"))
+    print(early(["1,2, 7 ,3", "9,100", "4"]).unwrap(), chain(["1", "x"]).is_err(), chain(["5"]).unwrap())
+    print(pick(true))
+    var js = J.obj({"a": J.arr([J.num(1.0), J.nul, J.s("x\"y")]), "b": J.obj({})})
+    print(js, js == js)
+    match js {
+        obj(mm) => {
+            js = J.nul
+            print(mm.keys(), mm["a"])
+        }
+        _ => {}
+    }
+    print(js)
+    let e = E2.a(F2.b(E2.a(F2.end), "s"))
+    print(e, same(e, e), same([1.5], [1.5]))
+    var bx = Box(v: Box(v: ["k"]))
+    let by = bx
+    bx.v.v.push("j")
+    print(bx, by, bx == by)
+    var g = List.filled(3, List.filled(2, 0))
+    g[1][0] = 5
+    g[2][1] -= 3
+    g.swap(0, 1)
+    print(g)
+    var s = "a"
+    s += s
+    s += s + s
+    let s2 = s
+    s += "b"
+    print(s, s2)
+    let f = pick
+    print(f(true), [f].len)
+    let st = {K(n: "k", o: some(1)): 1}
+ print(st, st[K(n: "k", o: some(1))], st.has(K(n: "k", o: none)))
+var c = 0
+    while true { c += 1
+ if c > 3 { let u = "z{c}"
+ if u == "z5" { break }
+ continue } }
+    print(c, -7 / 2, -7 % 2, 1 << 62, -1 >> 3)
+    for i in 9223372036854775806..=9223372036854775807 { print(i) }
+    return ok()
+}

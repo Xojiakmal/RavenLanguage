@@ -1,0 +1,7 @@
+fn main() {
+    let o = some(some(1))
+    match o { // xato: E0504
+        none => print(0)
+        some(some(n)) => print(n)
+    }
+}

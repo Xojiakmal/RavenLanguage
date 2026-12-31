@@ -1,0 +1,330 @@
+//! Matnni tokenlarga ajratadi. Satr ichidagi `{ifoda}` shu yerda ichma-ich tokenlarga aylanadi.
+
+use crate::diag::{Diag, Span, err};
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Tok {
+    Ident(String),
+    Int(i64),
+    Float(f64),
+    Str(Vec<Part>),
+    /// Kalit so'z yoki belgi.
+    P(&'static str),
+    Newline,
+    Eof,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Part {
+    Lit(String),
+    Expr(Vec<Token>),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Token {
+    pub tok: Tok,
+    pub span: Span,
+}
+
+const KEYWORDS: &[&str] = &[
+    "fn", "struct", "enum", "let", "var", "if", "else", "while", "for", "in", "match", "return", "break", "continue",
+    "and", "or", "not", "true", "false", "inout", "import", "extern",
+];
+
+/// Uzunlari oldin turadi.
+const PUNCT: &[&str] = &[
+    "..=", "->", "=>", "==", "!=", "<=", ">=", "<<", ">>", "+=", "-=", "*=", "/=", "%=", "..", "(", ")", "[", "]", "{",
+    "}", ",", ":", ".", "=", "<", ">", "+", "-", "*", "/", "%", "&", "|", "^", "~", "?",
+];
+
+/// Qator shu belgi bilan tugasa, gap keyingi qatorda davom etadi.
+const CONTINUES: &[&str] = &[
+    "->", "=>", "==", "!=", "<=", ">=", "<<", ">>", "+=", "-=", "*=", "/=", "%=", ",", "=", "<", ">", "+", "-", "*",
+    "/", "%", "&", "|", "^", "and", "or", "not",
+];
+
+const MAX_NEST: usize = 64;
+
+pub struct Lexer {
+    s: Vec<char>,
+    i: usize,
+    line: u32,
+    col: u32,
+    nest: usize,
+}
+
+pub fn lex(src: &str) -> Result<Vec<Token>, Diag> {
+    let mut lx = Lexer { s: src.chars().collect(), i: 0, line: 1, col: 1, nest: 0 };
+    lx.run(false)
+}
+
+impl Lexer {
+    fn peek(&self, n: usize) -> char {
+        self.s.get(self.i + n).copied().unwrap_or('\0')
+    }
+
+    fn end(&self) -> bool {
+        self.i >= self.s.len()
+    }
+
+    fn bump(&mut self) -> char {
+        let c = self.peek(0);
+        self.i += 1;
+        if c == '\n' {
+            self.line += 1;
+            self.col = 1;
+        } else {
+            self.col += 1;
+        }
+        c
+    }
+
+    fn here(&self) -> Span {
+        Span { line: self.line, col: self.col, len: 1 }
+    }
+
+    fn since(&self, start: Span) -> Span {
+        let len = if self.line == start.line { self.col - start.col } else { 1 };
+        Span { len: len.max(1), ..start }
+    }
+
+    /// Keyingi mazmunli belgi `.` (lekin `..` emas) bo'lsa, gap davom etadi.
+    fn next_line_is_method(&self) -> bool {
+        let mut j = self.i;
+        loop {
+            while j < self.s.len() && self.s[j].is_whitespace() {
+                j += 1;
+            }
+            if self.s.get(j) == Some(&'/') && self.s.get(j + 1) == Some(&'/') {
+                while j < self.s.len() && self.s[j] != '\n' {
+                    j += 1;
+                }
+                continue;
+            }
+            return self.s.get(j) == Some(&'.') && self.s.get(j + 1) != Some(&'.');
+        }
+    }
+
+    /// `inner` bo'lsa, satr ichidagi ifoda: yopuvchi `}` gacha o'qiydi.
+    fn run(&mut self, inner: bool) -> Result<Vec<Token>, Diag> {
+        let mut out: Vec<Token> = Vec::new();
+        let mut open: Vec<(&'static str, Span)> = Vec::new();
+        loop {
+            let start = self.here();
+            if self.end() {
+                if inner {
+                    return Err(err("E0102", start, "satr ichidagi `{` yopilmagan"));
+                }
+                if let Some((p, sp)) = open.last() {
+                    return Err(err("E0105", *sp, format!("`{p}` yopilmagan")));
+                }
+                out.push(Token { tok: Tok::Newline, span: start });
+                out.push(Token { tok: Tok::Eof, span: start });
+                return Ok(out);
+            }
+            let c = self.peek(0);
+            if c == '\n' {
+                if inner {
+                    return Err(err("E0102", start, "satr ichidagi ifoda bir qatorda bo'lishi kerak"));
+                }
+                self.bump();
+                let grouped = matches!(open.last(), Some(("(" | "[", _)));
+                let cont = match out.last().map(|t| &t.tok) {
+                    None | Some(Tok::Newline) => true,
+                    Some(Tok::P(p)) => CONTINUES.contains(p),
+                    _ => false,
+                };
+                if !grouped && !cont && !self.next_line_is_method() {
+                    out.push(Token { tok: Tok::Newline, span: start });
+                }
+                continue;
+            }
+            if c.is_whitespace() {
+                self.bump();
+                continue;
+            }
+            if c == '/' && self.peek(1) == '/' {
+                while !self.end() && self.peek(0) != '\n' {
+                    self.bump();
+                }
+                continue;
+            }
+            if c.is_ascii_alphabetic() || c == '_' {
+                let mut w = String::new();
+                while self.peek(0).is_ascii_alphanumeric() || self.peek(0) == '_' {
+                    w.push(self.bump());
+                }
+                let tok = match KEYWORDS.iter().find(|k| **k == w) {
+                    Some(k) => Tok::P(k),
+                    None => Tok::Ident(w),
+                };
+                out.push(Token { tok, span: self.since(start) });
+                continue;
+            }
+            if c.is_ascii_digit() {
+                let tok = self.number(start)?;
+                out.push(Token { tok, span: self.since(start) });
+                continue;
+            }
+            if c == '"' {
+                let tok = self.string(start)?;
+                out.push(Token { tok, span: self.since(start) });
+                continue;
+            }
+            let Some(p) = PUNCT.iter().find(|p| p.chars().enumerate().all(|(k, ch)| self.peek(k) == ch)) else {
+                let hint = match c {
+                    ';' => " (Raven'da nuqta-vergul kerak emas)",
+                    '!' => " (inkor uchun `not` yoziladi)",
+                    '\'' => " (satr uchun `\"` ishlatiladi)",
+                    _ => "",
+                };
+                return Err(err("E0101", start, format!("kutilmagan belgi `{}`{hint}", c.escape_debug())));
+            };
+            if inner && *p == "}" && open.is_empty() {
+                return Ok(out);
+            }
+            for _ in 0..p.len() {
+                self.bump();
+            }
+            let span = self.since(start);
+            match *p {
+                "(" | "[" | "{" => open.push((p, span)),
+                ")" | "]" | "}" => {
+                    let want = match *p {
+                        ")" => "(",
+                        "]" => "[",
+                        _ => "{",
+                    };
+                    match open.pop() {
+                        Some((o, _)) if o == want => {}
+                        Some((o, _)) => {
+                            return Err(err("E0105", span, format!("`{p}` ochilgan `{o}` ga mos emas")));
+                        }
+                        None => return Err(err("E0105", span, format!("ortiqcha `{p}`"))),
+                    }
+                }
+                _ => {}
+            }
+            out.push(Token { tok: Tok::P(p), span });
+        }
+    }
+
+    fn number(&mut self, start: Span) -> Result<Tok, Diag> {
+        let radix = match (self.peek(0), self.peek(1)) {
+            ('0', 'x') => 16,
+            ('0', 'b') => 2,
+            _ => 10,
+        };
+        let mut text = String::new();
+        let mut float = false;
+        if radix != 10 {
+            self.bump();
+            self.bump();
+            while self.peek(0).is_ascii_alphanumeric() || self.peek(0) == '_' {
+                text.push(self.bump());
+            }
+        } else {
+            let digits = |lx: &mut Self, text: &mut String| {
+                while lx.peek(0).is_ascii_digit() || lx.peek(0) == '_' {
+                    text.push(lx.bump());
+                }
+            };
+            digits(self, &mut text);
+            if self.peek(0) == '.' && self.peek(1).is_ascii_digit() {
+                float = true;
+                text.push(self.bump());
+                digits(self, &mut text);
+            }
+            if matches!(self.peek(0), 'e' | 'E') {
+                let sign = matches!(self.peek(1), '+' | '-') as usize;
+                if self.peek(1 + sign).is_ascii_digit() {
+                    float = true;
+                    for _ in 0..=sign {
+                        text.push(self.bump());
+                    }
+                    digits(self, &mut text);
+                }
+            }
+            if self.peek(0).is_ascii_alphabetic() {
+                return Err(err("E0103", self.since(start), "son noto'g'ri yozilgan"));
+            }
+        }
+        text.retain(|c| c != '_');
+        let span = self.since(start);
+        if float {
+            let v: f64 = text.parse().map_err(|_| err("E0103", span, "son noto'g'ri yozilgan"))?;
+            if v.is_infinite() {
+                return Err(err("E0103", span, "son `float` ga sig'maydi"));
+            }
+            return Ok(Tok::Float(v));
+        }
+        match i64::from_str_radix(&text, radix) {
+            Ok(v) => Ok(Tok::Int(v)),
+            Err(e) if *e.kind() == std::num::IntErrorKind::PosOverflow => {
+                Err(err("E0103", span, "son 64-bitli `int` ga sig'maydi"))
+            }
+            Err(_) => Err(err("E0103", span, "son noto'g'ri yozilgan")),
+        }
+    }
+
+    fn string(&mut self, start: Span) -> Result<Tok, Diag> {
+        self.bump();
+        let mut parts = Vec::new();
+        let mut lit = String::new();
+        loop {
+            if self.end() || self.peek(0) == '\n' {
+                return Err(err("E0102", start, "satr yopilmagan"));
+            }
+            let at = self.here();
+            match self.bump() {
+                '"' => break,
+                '\\' => match self.bump() {
+                    'n' => lit.push('\n'),
+                    't' => lit.push('\t'),
+                    'r' => lit.push('\r'),
+                    c @ ('\\' | '"' | '{' | '}') => lit.push(c),
+                    'u' if self.peek(0) == '{' => {
+                        self.bump();
+                        let mut hex = String::new();
+                        while self.peek(0).is_ascii_hexdigit() {
+                            hex.push(self.bump());
+                        }
+                        let ch = u32::from_str_radix(&hex, 16).ok().and_then(char::from_u32);
+                        match ch {
+                            Some(ch) if self.peek(0) == '}' => {
+                                self.bump();
+                                lit.push(ch);
+                            }
+                            _ => return Err(err("E0104", self.since(at), "`\\u{...}` noto'g'ri yozilgan")),
+                        }
+                    }
+                    _ => return Err(err("E0104", self.since(at), "noma'lum qochirish belgisi")),
+                },
+                '{' => {
+                    if self.nest >= MAX_NEST {
+                        return Err(err("E0106", at, "ichma-ichlik juda chuqur"));
+                    }
+                    self.nest += 1;
+                    let mut toks = self.run(true)?;
+                    self.nest -= 1;
+                    let close = self.here();
+                    self.bump();
+                    if toks.is_empty() {
+                        return Err(err("E0102", at, "bo'sh `{}`: belgining o'zi uchun `\\{` va `\\}` yozing"));
+                    }
+                    toks.push(Token { tok: Tok::Eof, span: close });
+                    if !lit.is_empty() {
+                        parts.push(Part::Lit(std::mem::take(&mut lit)));
+                    }
+                    parts.push(Part::Expr(toks));
+                }
+                '}' => return Err(err("E0102", at, "yakka `}`: belgining o'zi uchun `\\}` yozing")),
+                c => lit.push(c),
+            }
+        }
+        if !lit.is_empty() || parts.is_empty() {
+            parts.push(Part::Lit(lit));
+        }
+        Ok(Tok::Str(parts))
+    }
+}

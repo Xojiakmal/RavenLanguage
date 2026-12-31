@@ -1,0 +1,3 @@
+fn main() {
+    print("a" + 1) // xato: E0310
+}

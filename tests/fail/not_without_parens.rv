@@ -1,0 +1,3 @@
+fn main() {
+    print(not 1 == 2) // xato: E0108
+}

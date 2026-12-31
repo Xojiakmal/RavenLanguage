@@ -1,0 +1,2 @@
+let n = 1 + 2 // xato: E0207
+fn main() { }

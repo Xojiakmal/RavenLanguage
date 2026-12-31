@@ -1,0 +1,2 @@
+struct P { x: int, x: int } // xato: E0203
+fn main() { }

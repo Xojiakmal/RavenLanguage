@@ -1,0 +1,4 @@
+fn same[T](a: T, b: T) -> bool {
+    return a == b // xato: E0302
+}
+fn main() { print(same(1, 1)) }

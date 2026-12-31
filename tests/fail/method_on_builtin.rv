@@ -1,0 +1,2 @@
+fn Option.f(self) { } // xato: E0209
+fn main() { }

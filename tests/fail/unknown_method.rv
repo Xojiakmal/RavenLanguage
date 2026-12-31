@@ -1,0 +1,4 @@
+fn main() {
+    let xs = [1]
+    xs.add(2) // xato: E0214
+}

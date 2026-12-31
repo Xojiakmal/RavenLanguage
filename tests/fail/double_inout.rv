@@ -1,0 +1,5 @@
+fn both(inout a: int, inout b: int) { a += b }
+fn main() {
+    var n = 1
+    both(&n, &n) // xato: E0404
+}

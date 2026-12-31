@@ -1,0 +1,2 @@
+fn f(m: Map[str]) { } // xato: E0208
+fn main() { }

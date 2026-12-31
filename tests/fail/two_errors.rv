@@ -1,0 +1,4 @@
+fn main() {
+    print(x) // xato: E0212
+    let a: int = "s" // xato: E0301
+}

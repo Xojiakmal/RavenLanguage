@@ -1,0 +1,2 @@
+var n = 1 // xato: E0109
+fn main() { }

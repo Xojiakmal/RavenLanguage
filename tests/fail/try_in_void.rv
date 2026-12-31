@@ -1,0 +1,5 @@
+fn f() -> Result[int] { return ok(1) }
+fn main() {
+    let n = f()? // xato: E0309
+    print(n)
+}

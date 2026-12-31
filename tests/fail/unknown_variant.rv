@@ -1,0 +1,6 @@
+fn main() {
+    match some(1) {
+        som(n) => print(n) // xato: E0506
+        _ => print(0)
+    }
+}

@@ -1,0 +1,679 @@
+//! Recursive descent parser, ifodalar uchun Pratt usuli.
+
+use crate::ast::*;
+use crate::diag::{Diag, Span, err};
+use crate::lexer::{Part, Tok, Token};
+
+type R<T> = Result<T, Diag>;
+
+const MAX_DEPTH: usize = 256;
+
+pub struct Parser {
+    toks: Vec<Token>,
+    i: usize,
+    depth: usize,
+}
+
+/// Butun faylni o'qiydi. Xatodan keyin navbatdagi yuqori darajali e'londan davom etadi.
+pub fn parse(toks: Vec<Token>) -> (Vec<Decl>, Vec<Diag>) {
+    let mut p = Parser { toks, i: 0, depth: 0 };
+    let (mut decls, mut diags) = (Vec::new(), Vec::new());
+    loop {
+        p.skip_nl();
+        if *p.peek() == Tok::Eof {
+            return (decls, diags);
+        }
+        let start = p.i;
+        p.depth = 0;
+        match p.decl() {
+            Ok(d) => decls.push(d),
+            Err(d) => {
+                diags.push(d);
+                p.i = p.i.max(start + 1).min(p.toks.len() - 1);
+                while *p.peek() != Tok::Eof && !(p.span().col == 1 && p.at_decl()) {
+                    p.i += 1;
+                }
+            }
+        }
+    }
+}
+
+fn binop(t: &Tok) -> Option<(BinOp, u8)> {
+    let Tok::P(p) = t else { return None };
+    Some(match *p {
+        "or" => (BinOp::Or, 1),
+        "and" => (BinOp::And, 2),
+        "==" => (BinOp::Eq, 3),
+        "!=" => (BinOp::Ne, 3),
+        "<" => (BinOp::Lt, 3),
+        "<=" => (BinOp::Le, 3),
+        ">" => (BinOp::Gt, 3),
+        ">=" => (BinOp::Ge, 3),
+        "|" => (BinOp::BitOr, 4),
+        "^" => (BinOp::BitXor, 5),
+        "&" => (BinOp::BitAnd, 6),
+        "<<" => (BinOp::Shl, 7),
+        ">>" => (BinOp::Shr, 7),
+        "+" => (BinOp::Add, 8),
+        "-" => (BinOp::Sub, 8),
+        "*" => (BinOp::Mul, 9),
+        "/" => (BinOp::Div, 9),
+        "%" => (BinOp::Rem, 9),
+        _ => return None,
+    })
+}
+
+fn show(t: &Tok) -> String {
+    match t {
+        Tok::Ident(s) => format!("`{s}`"),
+        Tok::Int(v) => format!("`{v}`"),
+        Tok::Float(v) => format!("`{v:?}`"),
+        Tok::Str(_) => "satr".into(),
+        Tok::P(p) => format!("`{p}`"),
+        Tok::Newline => "qator oxiri".into(),
+        Tok::Eof => "fayl yoki ifoda oxiri".into(),
+    }
+}
+
+impl Parser {
+    fn peek(&self) -> &Tok {
+        &self.toks[self.i].tok
+    }
+
+    fn peek_at(&self, n: usize) -> &Tok {
+        &self.toks[(self.i + n).min(self.toks.len() - 1)].tok
+    }
+
+    fn span(&self) -> Span {
+        self.toks[self.i].span
+    }
+
+    fn next(&mut self) -> Token {
+        let t = self.toks[self.i].clone();
+        if self.i + 1 < self.toks.len() {
+            self.i += 1;
+        }
+        t
+    }
+
+    fn is(&self, p: &str) -> bool {
+        matches!(self.peek(), Tok::P(q) if *q == p)
+    }
+
+    fn eat(&mut self, p: &str) -> bool {
+        let ok = self.is(p);
+        if ok {
+            self.next();
+        }
+        ok
+    }
+
+    fn unexpected<T>(&self, want: &str) -> R<T> {
+        Err(err("E0107", self.span(), format!("{want} kutilgan edi, {} topildi", show(self.peek()))))
+    }
+
+    fn expect(&mut self, p: &str) -> R<Span> {
+        let sp = self.span();
+        if self.eat(p) { Ok(sp) } else { self.unexpected(&format!("`{p}`")) }
+    }
+
+    fn skip_nl(&mut self) {
+        while *self.peek() == Tok::Newline {
+            self.next();
+        }
+    }
+
+    fn at_decl(&self) -> bool {
+        ["fn", "struct", "enum", "let"].iter().any(|k| self.is(k))
+    }
+
+    fn ident(&mut self, what: &str) -> R<Name> {
+        let span = self.span();
+        if let Tok::Ident(s) = self.peek() {
+            let s = s.clone();
+            self.next();
+            return Ok(Name { s, span });
+        }
+        self.unexpected(what)
+    }
+
+    fn deeper<T>(&mut self, f: impl FnOnce(&mut Self) -> R<T>) -> R<T> {
+        if self.depth >= MAX_DEPTH {
+            return Err(err("E0106", self.span(), "ichma-ichlik juda chuqur"));
+        }
+        self.depth += 1;
+        let r = f(self);
+        self.depth -= 1;
+        r
+    }
+
+    // ---- E'lonlar ----
+
+    fn decl(&mut self) -> R<Decl> {
+        if self.eat("struct") {
+            let name = self.type_name()?;
+            let tparams = self.tparams()?;
+            let fields = self.members(|p| {
+                let n = p.ident("maydon nomi")?;
+                p.expect(":")?;
+                Ok((n, p.type_expr()?))
+            })?;
+            return Ok(Decl::Struct(StructDecl { name, tparams, fields }));
+        }
+        if self.eat("enum") {
+            let name = self.type_name()?;
+            let tparams = self.tparams()?;
+            let variants = self.members(|p| {
+                let n = p.ident("variant nomi")?;
+                let mut tys = Vec::new();
+                if p.eat("(") {
+                    tys = p.comma_list(")", |p| p.type_expr())?;
+                }
+                Ok((n, tys))
+            })?;
+            return Ok(Decl::Enum(EnumDecl { name, tparams, variants }));
+        }
+        if self.eat("let") {
+            let name = self.ident("konstanta nomi")?;
+            let ty = if self.eat(":") { Some(self.type_expr()?) } else { None };
+            self.expect("=")?;
+            let e = self.expr()?;
+            self.end_stmt()?;
+            return Ok(Decl::Const(name, ty, e));
+        }
+        if self.is("import") || self.is("extern") {
+            return Err(err("E0109", self.span(), "`import` va `extern` hali qo'llab-quvvatlanmaydi"));
+        }
+        if self.is("var") {
+            return Err(err("E0109", self.span(), "global `var` yo'q: `let` konstanta yoki funksiya ichida `var` yozing"));
+        }
+        if self.eat("fn") {
+            return Ok(Decl::Fn(self.fn_decl()?));
+        }
+        self.unexpected("`fn`, `struct`, `enum` yoki `let`")
+    }
+
+    fn type_name(&mut self) -> R<Name> {
+        let n = self.ident("tip nomi")?;
+        if !n.s.starts_with(|c: char| c.is_ascii_uppercase()) {
+            return Err(err("E0110", n.span, format!("tip nomi katta harf bilan boshlanadi: `{}`", n.s)));
+        }
+        Ok(n)
+    }
+
+    fn members<T>(&mut self, mut f: impl FnMut(&mut Self) -> R<T>) -> R<Vec<T>> {
+        self.expect("{")?;
+        let mut out = Vec::new();
+        loop {
+            self.skip_nl();
+            if self.eat("}") {
+                return Ok(out);
+            }
+            out.push(f(self)?);
+            if !self.eat(",") && !self.is("}") && *self.peek() != Tok::Newline {
+                return self.unexpected("`,` yoki yangi qator");
+            }
+        }
+    }
+
+    fn comma_list<T>(&mut self, close: &str, mut f: impl FnMut(&mut Self) -> R<T>) -> R<Vec<T>> {
+        let mut out = Vec::new();
+        loop {
+            if self.eat(close) {
+                return Ok(out);
+            }
+            out.push(f(self)?);
+            if !self.eat(",") {
+                self.expect(close)?;
+                return Ok(out);
+            }
+        }
+    }
+
+    fn tparams(&mut self) -> R<Vec<TParam>> {
+        if !self.eat("[") {
+            return Ok(Vec::new());
+        }
+        self.comma_list("]", |p| {
+            let name = p.type_name()?;
+            let bound = if p.eat(":") { Some(p.ident("cheklov nomi")?) } else { None };
+            Ok(TParam { name, bound })
+        })
+    }
+
+    fn fn_decl(&mut self) -> R<FnDecl> {
+        let mut name = self.ident("funksiya nomi")?;
+        let mut tparams = self.tparams()?;
+        let mut owner = None;
+        let mut owner_tparams = 0;
+        if self.eat(".") {
+            owner_tparams = tparams.len();
+            let method = self.ident("metod nomi")?;
+            owner = Some(std::mem::replace(&mut name, method));
+            tparams.extend(self.tparams()?);
+        }
+        self.expect("(")?;
+        let mut first = true;
+        let has_owner = owner.is_some();
+        let params = self.comma_list(")", |p| {
+            let inout = p.eat("inout");
+            let name = p.ident("parametr nomi")?;
+            let is_self = name.s == "self";
+            if is_self != (first && has_owner) {
+                let msg = if is_self {
+                    "`self` faqat metodning birinchi parametri bo'ladi"
+                } else {
+                    "metodning birinchi parametri `self` bo'lishi kerak"
+                };
+                return Err(err("E0111", name.span, msg));
+            }
+            first = false;
+            let ty = if is_self {
+                None
+            } else {
+                p.expect(":")?;
+                Some(p.type_expr()?)
+            };
+            Ok(Param { name, ty, inout })
+        })?;
+        if has_owner && params.is_empty() {
+            return Err(err("E0111", name.span, "metodning birinchi parametri `self` bo'lishi kerak"));
+        }
+        let ret = if self.eat("->") { Some(self.type_expr()?) } else { None };
+        let body = self.block()?;
+        Ok(FnDecl { name, owner, tparams, owner_tparams, params, ret, body })
+    }
+
+    fn type_expr(&mut self) -> R<TypeExpr> {
+        self.deeper(|p| {
+            let span = p.span();
+            if p.eat("fn") {
+                p.expect("(")?;
+                let ps = p.comma_list(")", |p| p.type_expr())?;
+                let ret = if p.eat("->") {
+                    p.type_expr()?
+                } else {
+                    TypeExpr { kind: TypeKind::Name("void".into(), vec![]), span }
+                };
+                return Ok(TypeExpr { kind: TypeKind::Fn(ps, Box::new(ret)), span });
+            }
+            let n = p.ident("tip")?;
+            let args = if p.eat("[") { p.comma_list("]", |p| p.type_expr())? } else { Vec::new() };
+            Ok(TypeExpr { kind: TypeKind::Name(n.s, args), span })
+        })
+    }
+
+    // ---- Gaplar ----
+
+    fn end_stmt(&mut self) -> R<()> {
+        if self.is("}") || *self.peek() == Tok::Eof {
+            return Ok(());
+        }
+        if *self.peek() == Tok::Newline {
+            self.next();
+            return Ok(());
+        }
+        self.unexpected("gap oxiri")
+    }
+
+    fn block(&mut self) -> R<Vec<Stmt>> {
+        self.expect("{")?;
+        self.deeper(|p| {
+            let mut out = Vec::new();
+            loop {
+                p.skip_nl();
+                if p.eat("}") {
+                    return Ok(out);
+                }
+                if *p.peek() == Tok::Eof {
+                    return p.unexpected("`}`");
+                }
+                out.push(p.stmt()?);
+                p.end_stmt()?;
+            }
+        })
+    }
+
+    fn stmt(&mut self) -> R<Stmt> {
+        let span = self.span();
+        let kind = self.stmt_kind()?;
+        Ok(Stmt { kind, span })
+    }
+
+    fn stmt_kind(&mut self) -> R<StmtKind> {
+        let mutable = self.is("var");
+        if mutable || self.is("let") {
+            self.next();
+            let name = self.ident("o'zgaruvchi nomi")?;
+            let ty = if self.eat(":") { Some(self.type_expr()?) } else { None };
+            if !self.is("=") {
+                return self.unexpected("boshlang'ich qiymat uchun `=`");
+            }
+            self.next();
+            let init = self.expr()?;
+            return Ok(StmtKind::Let { name, mutable, ty, init });
+        }
+        if self.is("if") {
+            return self.if_stmt();
+        }
+        if self.eat("while") {
+            let c = self.expr()?;
+            return Ok(StmtKind::While(c, self.block()?));
+        }
+        if self.eat("for") {
+            let first = self.ident("o'zgaruvchi nomi")?;
+            let second = if self.eat(",") { Some(self.ident("o'zgaruvchi nomi")?) } else { None };
+            self.expect("in")?;
+            let iter = self.expr()?;
+            let inclusive = self.is("..=");
+            if inclusive || self.is("..") {
+                let sp = self.span();
+                self.next();
+                let to = self.expr()?;
+                if second.is_some() {
+                    return Err(err("E0107", sp, "oraliq bo'yicha `for` bitta o'zgaruvchi oladi"));
+                }
+                return Ok(StmtKind::ForRange { var: first, from: iter, to, inclusive, body: self.block()? });
+            }
+            return Ok(StmtKind::ForIn { first, second, iter, body: self.block()? });
+        }
+        if self.eat("match") {
+            let e = self.expr()?;
+            let arms = self.arms(|p| {
+                if p.is("{") {
+                    return p.block();
+                }
+                Ok(vec![p.deeper(|p| p.stmt())?])
+            })?;
+            return Ok(StmtKind::Match(e, arms));
+        }
+        if self.eat("return") {
+            let none = self.is("}") || matches!(self.peek(), Tok::Newline | Tok::Eof);
+            return Ok(StmtKind::Return(if none { None } else { Some(self.expr()?) }));
+        }
+        if self.eat("break") {
+            return Ok(StmtKind::Break);
+        }
+        if self.eat("continue") {
+            return Ok(StmtKind::Continue);
+        }
+        if self.is("{") {
+            return Ok(StmtKind::Block(self.block()?));
+        }
+        if self.is("fn") || self.is("struct") || self.is("enum") {
+            return Err(err("E0109", self.span(), "bu e'lon faqat faylning yuqori darajasida yoziladi"));
+        }
+        let e = self.expr()?;
+        let op = match self.peek() {
+            Tok::P("=") => None,
+            Tok::P("+=") => Some(BinOp::Add),
+            Tok::P("-=") => Some(BinOp::Sub),
+            Tok::P("*=") => Some(BinOp::Mul),
+            Tok::P("/=") => Some(BinOp::Div),
+            Tok::P("%=") => Some(BinOp::Rem),
+            _ => return Ok(StmtKind::Expr(e)),
+        };
+        self.next();
+        Ok(StmtKind::Assign(e, op, self.expr()?))
+    }
+
+    fn if_stmt(&mut self) -> R<StmtKind> {
+        self.expect("if")?;
+        let c = self.expr()?;
+        let then = self.block()?;
+        let mut k = 0;
+        while *self.peek_at(k) == Tok::Newline {
+            k += 1;
+        }
+        let mut other = Vec::new();
+        if *self.peek_at(k) == Tok::P("else") {
+            self.i += k + 1;
+            if self.is("if") {
+                let span = self.span();
+                let kind = self.deeper(|p| p.if_stmt())?;
+                other.push(Stmt { kind, span });
+            } else {
+                other = self.block()?;
+            }
+        }
+        Ok(StmtKind::If(c, then, other))
+    }
+
+    fn arms<T>(&mut self, mut body: impl FnMut(&mut Self) -> R<T>) -> R<Vec<(Pat, T)>> {
+        self.expect("{")?;
+        let mut out = Vec::new();
+        loop {
+            self.skip_nl();
+            if self.eat("}") {
+                return Ok(out);
+            }
+            let pat = self.pattern()?;
+            self.expect("=>")?;
+            out.push((pat, body(self)?));
+            self.end_stmt()?;
+        }
+    }
+
+    fn pattern(&mut self) -> R<Pat> {
+        self.deeper(|p| {
+            let Token { tok, span } = p.next();
+            let kind = match tok {
+                Tok::Ident(s) if s == "_" => PatKind::Wild,
+                Tok::Ident(s) => {
+                    if p.eat("(") {
+                        PatKind::Variant(s, p.comma_list(")", |p| p.pattern())?)
+                    } else {
+                        PatKind::Name(s)
+                    }
+                }
+                Tok::Int(v) => PatKind::Int(v),
+                Tok::P("-") => match p.next().tok {
+                    Tok::Int(v) => PatKind::Int(-v),
+                    _ => return Err(err("E0112", span, "`-` dan keyin butun son kutilgan edi")),
+                },
+                Tok::P("true") => PatKind::Bool(true),
+                Tok::P("false") => PatKind::Bool(false),
+                Tok::Str(parts) => match <[Part; 1]>::try_from(parts) {
+                    Ok([Part::Lit(s)]) => PatKind::Str(s),
+                    _ => return Err(err("E0112", span, "namunadagi satrda `{ifoda}` bo'lmaydi")),
+                },
+                Tok::Float(_) => return Err(err("E0112", span, "`float` namuna bo'la olmaydi")),
+                t => return Err(err("E0112", span, format!("namuna kutilgan edi, {} topildi", show(&t)))),
+            };
+            Ok(Pat { kind, span })
+        })
+    }
+
+    // ---- Ifodalar ----
+
+    pub fn expr(&mut self) -> R<Expr> {
+        self.deeper(|p| p.binary(1))
+    }
+
+    fn binary(&mut self, min: u8) -> R<Expr> {
+        let mut bare_not = self.is("not");
+        let mut lhs = self.unary()?;
+        let mut last = 0;
+        let mut chain = 0;
+        while let Some((op, prec)) = binop(self.peek()) {
+            if prec < min {
+                break;
+            }
+            let span = self.span();
+            if prec == 3 && last == 3 {
+                return Err(err("E0108", span, "solishtirish zanjirlanmaydi: `a < b and b < c` deb yozing"));
+            }
+            if bare_not && prec >= 3 {
+                return Err(err("E0108", span, "`not` bilan qavs kerak: `not (a == b)`"));
+            }
+            chain += 1;
+            if chain > 4 * MAX_DEPTH {
+                return Err(err("E0106", span, "ifoda juda uzun"));
+            }
+            self.next();
+            let rhs = self.deeper(|p| p.binary(prec + 1))?;
+            lhs = Expr { kind: ExprKind::Binary(op, Box::new(lhs), Box::new(rhs)), span };
+            last = prec;
+            bare_not = false;
+        }
+        Ok(lhs)
+    }
+
+    fn unary(&mut self) -> R<Expr> {
+        let span = self.span();
+        let op = match self.peek() {
+            Tok::P("-") => UnOp::Neg,
+            Tok::P("not") => UnOp::Not,
+            Tok::P("~") => UnOp::BitNot,
+            _ => return self.postfix(),
+        };
+        self.next();
+        let e = self.deeper(|p| p.unary())?;
+        Ok(match (op, e.kind) {
+            (UnOp::Neg, ExprKind::Int(v)) => Expr { kind: ExprKind::Int(-v), span },
+            (UnOp::Neg, ExprKind::Float(v)) => Expr { kind: ExprKind::Float(-v), span },
+            (op, kind) => Expr { kind: ExprKind::Unary(op, Box::new(Expr { kind, span: e.span })), span },
+        })
+    }
+
+    fn postfix(&mut self) -> R<Expr> {
+        let mut e = self.primary()?;
+        let mut chain = 0;
+        loop {
+            chain += 1;
+            if chain > 4 * MAX_DEPTH {
+                return Err(err("E0106", self.span(), "ifoda juda uzun"));
+            }
+            let span = self.span();
+            if self.eat(".") {
+                let n = self.ident("maydon yoki metod nomi")?;
+                e = Expr { span: n.span, kind: ExprKind::Field(Box::new(e), n) };
+            } else if self.eat("[") {
+                let i = self.expr()?;
+                self.expect("]")?;
+                e = Expr { span, kind: ExprKind::Index(Box::new(e), Box::new(i)) };
+            } else if self.eat("(") {
+                let args = self.comma_list(")", |p| {
+                    let amp = p.eat("&");
+                    let mut name = None;
+                    if !amp && *p.peek_at(1) == Tok::P(":") {
+                        name = Some(p.ident("maydon nomi")?);
+                        p.expect(":")?;
+                    }
+                    Ok(Arg { name, amp, expr: p.expr()? })
+                })?;
+                e = Expr { span: e.span, kind: ExprKind::Call(Box::new(e), args) };
+            } else if self.eat("?") {
+                e = Expr { span, kind: ExprKind::Try(Box::new(e)) };
+            } else {
+                return Ok(e);
+            }
+        }
+    }
+
+    fn primary(&mut self) -> R<Expr> {
+        let span = self.span();
+        let kind = match self.peek().clone() {
+            Tok::Int(v) => {
+                self.next();
+                ExprKind::Int(v)
+            }
+            Tok::Float(v) => {
+                self.next();
+                ExprKind::Float(v)
+            }
+            Tok::Str(parts) => {
+                self.next();
+                ExprKind::Str(self.str_parts(parts)?)
+            }
+            Tok::Ident(s) => {
+                self.next();
+                ExprKind::Name(s)
+            }
+            Tok::P("true") => {
+                self.next();
+                ExprKind::Bool(true)
+            }
+            Tok::P("false") => {
+                self.next();
+                ExprKind::Bool(false)
+            }
+            Tok::P("(") => {
+                self.next();
+                let e = self.expr()?;
+                self.expect(")")?;
+                return Ok(e);
+            }
+            Tok::P("[") => {
+                self.next();
+                ExprKind::List(self.comma_list("]", |p| p.expr())?)
+            }
+            Tok::P("{") => {
+                self.next();
+                let mut items = Vec::new();
+                loop {
+                    self.skip_nl();
+                    if self.eat("}") {
+                        break;
+                    }
+                    let k = self.expr()?;
+                    self.expect(":")?;
+                    items.push((k, self.expr()?));
+                    self.skip_nl();
+                    if !self.eat(",") && !self.is("}") {
+                        return self.unexpected("`,` yoki `}`");
+                    }
+                }
+                ExprKind::Map(items)
+            }
+            Tok::P("if") => return self.if_expr(),
+            Tok::P("match") => {
+                self.next();
+                let e = self.expr()?;
+                ExprKind::Match(Box::new(e), self.arms(|p| p.expr())?)
+            }
+            _ => return self.unexpected("ifoda"),
+        };
+        Ok(Expr { kind, span })
+    }
+
+    fn if_expr(&mut self) -> R<Expr> {
+        let span = self.expect("if")?;
+        let c = self.expr()?;
+        let a = self.braced()?;
+        self.skip_nl();
+        if !self.is("else") {
+            return self.unexpected("`if` ifodasida `else`");
+        }
+        self.next();
+        let b = if self.is("if") { self.deeper(|p| p.if_expr())? } else { self.braced()? };
+        Ok(Expr { kind: ExprKind::If(Box::new(c), Box::new(a), Box::new(b)), span })
+    }
+
+    fn braced(&mut self) -> R<Expr> {
+        self.expect("{")?;
+        self.skip_nl();
+        let e = self.expr()?;
+        self.skip_nl();
+        self.expect("}")?;
+        Ok(e)
+    }
+
+    fn str_parts(&mut self, parts: Vec<Part>) -> R<Vec<StrPart>> {
+        let mut out = Vec::new();
+        for part in parts {
+            out.push(match part {
+                Part::Lit(s) => StrPart::Lit(s),
+                Part::Expr(toks) => {
+                    let mut sub = Parser { toks, i: 0, depth: self.depth };
+                    let e = sub.expr()?;
+                    if *sub.peek() != Tok::Eof {
+                        return sub.unexpected("`}`");
+                    }
+                    StrPart::Expr(e)
+                }
+            });
+        }
+        Ok(out)
+    }
+}

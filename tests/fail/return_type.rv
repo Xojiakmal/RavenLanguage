@@ -1,0 +1,4 @@
+fn f() -> str {
+    return 1 // xato: E0301
+}
+fn main() { print(f()) }

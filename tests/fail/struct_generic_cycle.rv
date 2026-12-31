@@ -1,0 +1,4 @@
+struct A[T] { x: T }
+struct B { a: A[B] } // xato: E0205
+struct C { a: A[List[C]] }
+fn main() {}

@@ -1,0 +1,2 @@
+fn f(self) -> int { return 1 } // xato: E0111
+fn main() { }
