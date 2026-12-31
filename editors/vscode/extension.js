@@ -2,13 +2,31 @@
 "use strict"
 const vscode = require("vscode")
 const { spawn } = require("child_process")
+const fs = require("fs")
 const os = require("os")
+const path = require("path")
 
 const FILES = { language: "raven", scheme: "file" }
 // LSP turlari 1 dan, VS Code turlari 0 dan boshlanadi.
 const SHIFT = 1
 
-const serverPath = () => vscode.workspace.getConfiguration("raven").get("serverPath") || "raven"
+// `~/...` ochiladi, boshidagi `/` tushib qolgan yo'l ham tushuniladi. Ish papkasidan qidirilmaydi:
+// begona loyiha o'z faylini server o'rniga ishga tushirib qo'ymasin.
+function serverPath() {
+    const p = (vscode.workspace.getConfiguration("raven").get("serverPath") || "").trim() || "raven"
+    if (p.startsWith("~/")) return path.join(os.homedir(), p.slice(2))
+    return p.includes("/") && !path.isAbsolute(p) && fs.existsSync(`/${p}`) ? `/${p}` : p
+}
+
+async function showStartError(command, e) {
+    const why = !command.includes("/") ? "PATH da topilmadi"
+        : !path.isAbsolute(command) ? "bu to'liq yo'l emas, u / yoki ~/ bilan boshlanishi kerak"
+        : e.code === "ENOENT" ? "bunday fayl yo'q"
+        : e.message
+    const open = "Sozlamani ochish"
+    if (await vscode.window.showErrorMessage(`Raven: "${command}" ishga tushmadi: ${why}.`, open) === open)
+        vscode.commands.executeCommand("workbench.action.openSettings", "raven.serverPath")
+}
 
 class Client {
     constructor(log, diagnostics) {
@@ -18,7 +36,8 @@ class Client {
     }
 
     start() {
-        const p = spawn(serverPath(), ["lsp"], { cwd: os.homedir() })
+        const command = serverPath()
+        const p = spawn(command, ["lsp"], { cwd: os.homedir() })
         this.process = p
         this.waiting = new Map()
         this.id = 0
@@ -28,9 +47,7 @@ class Client {
         // Yopilgan quvurga yozish xatosi: sababi `error` yoki `exit` da keladi.
         p.stdin.on("error", () => {})
         p.on("error", e => {
-            this.fail(p)
-            vscode.window.showErrorMessage(
-                `Raven: "${serverPath()}" ishga tushmadi (${e.message}). Sozlamalarda raven.serverPath ga to'liq yo'lni yozing.`)
+            if (this.fail(p)) showStartError(command, e)
         })
         p.on("exit", (code, signal) => {
             if (!this.fail(p)) return

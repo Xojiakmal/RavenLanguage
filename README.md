@@ -1,3 +1,5 @@
+<img src="assets/logo.png" alt="Raven logotipi" width="160">
+
 # Raven
 
 Python kabi qulay, C kabi tez bo'lishga intiladigan, statik tipli dasturlash tili. Kompilyator Raven kodini C ga aylantiradi, clang yoki gcc uni native dasturga yig'adi.

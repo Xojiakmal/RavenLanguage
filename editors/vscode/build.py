@@ -9,7 +9,7 @@ from pathlib import Path
 from xml.sax.saxutils import escape, quoteattr
 
 here = Path(__file__).resolve().parent
-files = ["package.json", "extension.js", "language-configuration.json", "syntaxes/raven.tmLanguage.json", "README.md"]
+files = ["package.json", "extension.js", "language-configuration.json", "syntaxes/raven.tmLanguage.json", "README.md", "icon.png", "file.png", "file-dark.png"]
 p = json.loads((here / "package.json").read_text())
 kind = "Microsoft.VisualStudio"
 
@@ -20,6 +20,7 @@ manifest = f"""<?xml version="1.0" encoding="utf-8"?>
     <DisplayName>{escape(p["displayName"])}</DisplayName>
     <Description xml:space="preserve">{escape(p["description"])}</Description>
     <Categories>{escape(",".join(p["categories"]))}</Categories>
+    <Icon>extension/icon.png</Icon>
     <Properties>
       <Property Id="{kind}.Code.Engine" Value={quoteattr(p["engines"]["vscode"])} />
     </Properties>
@@ -29,6 +30,7 @@ manifest = f"""<?xml version="1.0" encoding="utf-8"?>
   <Assets>
     <Asset Type="{kind}.Code.Manifest" Path="extension/package.json" Addressable="true" />
     <Asset Type="{kind}.Services.Content.Details" Path="extension/README.md" Addressable="true" />
+    <Asset Type="{kind}.Services.Icons.Default" Path="extension/icon.png" Addressable="true" />
   </Assets>
 </PackageManifest>
 """
@@ -37,6 +39,7 @@ types = """<?xml version="1.0" encoding="utf-8"?>
   <Default Extension=".json" ContentType="application/json" />
   <Default Extension=".js" ContentType="application/javascript" />
   <Default Extension=".md" ContentType="text/markdown" />
+  <Default Extension=".png" ContentType="image/png" />
   <Default Extension=".vsixmanifest" ContentType="text/xml" />
 </Types>
 """

@@ -2,7 +2,8 @@
     "name": "raven",
     "displayName": "Raven",
     "description": "Raven tili: ranglash, xatolar, tugallash, ta'rifga o'tish va formatlash",
-    "version": "0.1.0",
+    "version": "0.1.1",
+    "icon": "icon.png",
     "publisher": "raven-lang",
     "license": "MIT",
     "repository": { "type": "git", "url": "https://github.com/Xojiakmal/RavenLanguage.git" },
@@ -12,7 +13,8 @@
     "capabilities": { "untrustedWorkspaces": { "supported": true } },
     "contributes": {
         "languages": [
-            { "id": "raven", "aliases": ["Raven"], "extensions": [".rv"], "configuration": "./language-configuration.json" }
+            { "id": "raven", "aliases": ["Raven"], "extensions": [".rv"], "configuration": "./language-configuration.json",
+              "icon": { "light": "./file.png", "dark": "./file-dark.png" } }
         ],
         "grammars": [
             { "language": "raven", "scopeName": "source.raven", "path": "./syntaxes/raven.tmLanguage.json" }
@@ -33,7 +35,7 @@
                     "type": "string",
                     "default": "raven",
                     "scope": "machine",
-                    "description": "`raven` buyrug'i yo'li. PATH da bo'lmasa, to'liq yo'lni yozing."
+                    "description": "`raven` buyrug'i yo'li. PATH da bo'lmasa, to'liq yo'lni yozing: `/home/...` yoki `~/...`."
                 }
             }
         },

@@ -75,6 +75,17 @@ exports.run = async () => {
     await vscode.commands.executeCommand("raven.restart")
     await until("qayta ishga tushish", async () => (await run("HoverProvider", at("hi(\"a"))).length)
 
+    // Yo'lning har xil yozilishi.
+    const config = vscode.workspace.getConfiguration("raven")
+    const full = config.get("serverPath")
+    const works = async () => (await run("HoverProvider", at("hi(\"a"))).length > 0
+    for (const p of ["~/raven", full.slice(1), ` ${full} `]) {
+        await config.update("serverPath", "yoq/raven", vscode.ConfigurationTarget.Global)
+        await until("noto'g'ri yo'lda server yo'q", async () => !(await works()))
+        await config.update("serverPath", p, vscode.ConfigurationTarget.Global)
+        await until(`yo'l: ${p}`, works)
+    }
+
     const code = new Promise(done => vscode.tasks.onDidEndTaskProcess(e => done(e.exitCode)))
     await vscode.commands.executeCommand("raven.run")
     assert.strictEqual(await code, 0)

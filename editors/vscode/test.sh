@@ -11,6 +11,7 @@ mkdir -p "$tmp/user/User" "$tmp/work" "$tmp/home"
 # `--user-data-dir` yetmaydi: VS Code `~/.vscode/argv.json` ni ham yozadi.
 export HOME="$tmp/home"
 raven=$(realpath ../../compiler/target/release/raven)
+ln -s "$raven" "$HOME/raven"
 echo "{\"raven.serverPath\": \"$raven\", \"telemetry.telemetryLevel\": \"off\", \"update.mode\": \"none\"}" > "$tmp/user/User/settings.json"
 python3 build.py
 set -- --user-data-dir "$tmp/user" --extensions-dir "$tmp/ext"
