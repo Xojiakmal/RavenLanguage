@@ -281,7 +281,7 @@ return app.run(8080)
 - `use(f)`, `use_at(prefiks, f)`: middleware `fn(web.Req, S, web.Next[S]) -> Result[web.Reply]`, qo'shilgan tartibda. Davomi `next.run(r, s)`.
 - `static(prefiks, papka)`: `index.html`, `ETag`, `Range`. Nuqtali fayllar (`.well-known` dan tashqari) va symlink'lar berilmaydi.
 - `on_error(f)`: `fn(web.Req, S, int, str) -> Result[web.Reply]`, o'z xato sahifangiz.
-- `start(port)` orqa fonda, `run(port)` `SIGTERM` yoki Ctrl+C gacha. To'xtashda boshlangan so'rovlarga 10 soniya beriladi, ikkinchi signal darhol to'xtatadi. `port()`, `close()`.
+- `start(port)` orqa fonda, `run(port)` `SIGTERM` yoki Ctrl+C gacha. To'xtashda boshlangan so'rovlarga 10 soniya beriladi, ikkinchi signal darhol to'xtatadi. `port()`, `close()` (handler ichidan ham mumkin). Yo'l va sozlamalar `start` dan oldin beriladi, keyin qo'shilgan yo'l panic.
 
 **So'rov.** `Req`: `method path params query headers body ip https`. Faylli formada `body` bo'sh.
 
@@ -289,7 +289,7 @@ return app.run(8080)
 - `data() -> Result[T]` JSON yoki formadan (tana turi `Content-Type` dan), `args() -> Result[T]` `?` dan. Xatosi 400. Forma va `?` da: `on` `true`, yo'q `bool` `false`, bitta qiymat ro'yxatga, bo'sh matn `Option` da `none`.
 - `file(nom) -> Result[File]` (tanlanmasa 400), `files(nom) -> Result[List[File]]`. `File`: `name type size`, `text()`, `save(papka, [".png"]) -> Result[str]` tasodifiy nom qaytaradi, boshqa kengaytma 400. Fayl mazmuni tekshirilmaydi.
 
-**Javob.** `web.json text html(kod, qiymat)`, `page(kod, shablon, qiymat)`, `redirect(manzil)` (303), `file(yo'l)`. `Reply`: `status headers body`, `cookie(nom, qiymat, kun)` (0 brauzer yopilguncha, manfiy o'chiradi; `HttpOnly`, `SameSite=Lax`, HTTPS'da `Secure`).
+**Javob.** `web.json text html(kod, qiymat)`, `page(kod, shablon, qiymat)`, `redirect(manzil)` (303), `file(yo'l)` (papkadan chiqmaydi, lekin symlink va nuqtali fayllarni ham beradi: mijoz bergan nomga faqat yuklangan fayllar papkasida ishlating). `Reply`: `status headers body`, `cookie(nom, qiymat, kun)` (0 brauzer yopilguncha, manfiy o'chiradi; `HttpOnly`, `SameSite=Lax`, HTTPS'da `Secure`).
 
 - Xato kodi 400..599 bo'lsa (`web.fail(kod, matn)`), matni mijozga ko'rinadi. Boshqasi 500 va umumiy matn, aslisi stderr'ga. Brauzerga sahifa, qolganlarga `{"error": matn}`. `web.found(option)` `none` da 404.
 - Handler ochiq qoldirgan tranzaksiya bekor bo'ladi.
@@ -297,7 +297,7 @@ return app.run(8080)
 **Kirish.** `web.auth(db) -> Result[Auth]` (`web_sessions` jadvali, tokenning faqat xeshi saqlanadi).
 
 - `login(r, raqam, &rep)`, `logout(r, &rep)`, `logout_all(raqam)`: `Result[void]`. `user(r) -> Result[int]`, kirmagan bo'lsa 401. Sessiya 90 kun, 14 kun ishlatilmasa tugaydi.
-- `web.allow(kalit, marta, soniya) -> Result[void]`: oshsa 429. Hisob xotirada, qayta yoqilsa noldan.
+- `web.allow(kalit, marta, soniya) -> Result[void]`: oshsa 429. Hisob xotirada, qayta yoqilsa noldan. IPv6 da bitta odamda juda ko'p manzil bo'ladi, shuning uchun kalitga IP bilan birga login yoki emailni ham alohida cheklang.
 
 **Himoya.** Boshqa saytdan kelgan o'zgartiruvchi so'rov 403 (`Sec-Fetch-Site`, `Origin` bo'yicha), `cors` dagilar bundan mustasno. `cors = ["*"]` hamma saytga ruxsat beradi, lekin cookie'siz. `X-Forwarded-For` va `X-Forwarded-Proto` ga faqat `proxies` dan kelsa ishoniladi (IP yoki CIDR, odatda shu kompyuter).
 
