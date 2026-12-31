@@ -99,7 +99,7 @@ nosql=
 case $libs in *libcurl.so*) ;; *) nocurl=1 ;; esac
 case $libs in *libsqlite3.so*) ;; *) nosql=1 ;; esac
 if [ -n "$nocurl$nosql" ]; then
-    echo "Ixtiyoriy kutubxonalar yo'q:${nocurl:+ libcurl (http.get va botlar uchun)}${nosql:+ libsqlite3 (sqlite moduli uchun)}. Kerak bo'lsa:"
+    echo "Ixtiyoriy kutubxonalar yo'q:${nocurl:+ libcurl (http.get va botlar uchun)}${nosql:+ libsqlite3 (sqlite va web.auth uchun)}. Kerak bo'lsa:"
     if has apt-get; then echo "  sudo apt install -y${nocurl:+ libcurl4}${nosql:+ libsqlite3-0}"
     elif has dnf; then echo "  sudo dnf install -y${nocurl:+ libcurl}${nosql:+ sqlite-libs}"
     elif has pacman; then echo "  sudo pacman -S --needed${nocurl:+ curl}${nosql:+ sqlite}"

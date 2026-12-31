@@ -1,0 +1,199 @@
+// Shaxsiy eslatmalar sayti: kirish, rasm yuklash, jonli yangilanish va JSON API.
+// Ishga tushirish: cd examples/notes && raven run --watch app.rv
+// Keyin brauzerda http://localhost:8080 ni oching.
+import fs
+import crypto
+import os
+import sqlite
+import web
+
+let UPLOADS = "uploads"
+
+struct State {
+    db: sqlite.Db
+    auth: web.Auth
+}
+
+struct User {
+    id: int
+    name: str
+}
+
+struct Account {
+    id: int
+    hash: str
+}
+
+struct Login {
+    name: str
+    password: str
+}
+
+struct NewNote { text: str }
+
+struct Note {
+    id: int
+    text: str
+    image: Option[str]
+    created: str
+}
+
+struct Own {
+    id: int
+    image: Option[str]
+}
+
+// ---- Yordamchilar ----
+
+// Shu foydalanuvchining ochiq sahifalari kanali.
+fn topic(user: int) -> str { return "notes {user}" }
+
+// Kirgan foydalanuvchi. Kirmagan bo'lsa, 401: `failed` uni /login ga yuboradi.
+fn current(r: web.Req, s: State) -> Result[User] {
+    let rows: List[User] = s.db.select("select id, name from users where id = ?", [s.auth.user(r)?])?
+    match rows.get(0) {
+        some(u) => { return ok(u) }
+        none => { return web.fail(401, "Avval kiring") }
+    }
+}
+
+fn notes_of(s: State, user: int) -> Result[List[Note]] {
+    return s.db.select("select id, text, image, strftime('%d.%m.%Y %H:%M', created, 'unixepoch', 'localtime') as created from notes where user = ? order by id desc", [user])
+}
+
+// Yo'ldagi `:id` li eslatma. Birovniki ham topilmagan hisoblanadi: borligi bilinmaydi.
+fn own_note(r: web.Req, s: State) -> Result[Own] {
+    let user = s.auth.user(r)?
+    let rows: List[Own] = s.db.select("select id, image from notes where id = ? and user = ?", [r.int("id")?, user])?
+    return web.found(rows.get(0))
+}
+
+// ---- Kirish ----
+
+fn form(status: int, view: str, name: str, error: str) -> Result[web.Reply] {
+    return web.page(status, view, {"name": name, "error": error})
+}
+
+fn enter(r: web.Req, s: State, user: int) -> Result[web.Reply] {
+    var rep = web.redirect("/")?
+    s.auth.login(r, user, &rep)?
+    return ok(rep)
+}
+
+fn login_page(r: web.Req, s: State) -> Result[web.Reply] { return form(200, "login.html", "", "") }
+
+fn login(r: web.Req, s: State) -> Result[web.Reply] {
+    web.allow("login {r.ip}", 10, 300)?
+    let f: Login = r.data()?
+    let name = f.name.trim()
+    let rows: List[Account] = s.db.select("select id, hash from users where name = ?", [name])?
+    // Bunday nom bo'lmasa ham parol tekshiriladi: javob vaqtidan nom borligi bilinmaydi.
+    let found = rows.get(0).or_else(Account(id: 0, hash: ""))
+    if not crypto.check_password(f.password, found.hash) { return form(401, "login.html", name, "Ism yoki parol noto'g'ri") }
+    return enter(r, s, found.id)
+}
+
+fn register_page(r: web.Req, s: State) -> Result[web.Reply] { return form(200, "register.html", "", "") }
+
+fn register(r: web.Req, s: State) -> Result[web.Reply] {
+    web.allow("register {r.ip}", 10, 3600)?
+    let f: Login = r.data()?
+    let name = f.name.trim()
+    if name.chars().len < 3 or name.chars().len > 30 { return form(400, "register.html", name, "Ism 3 dan 30 belgigacha bo'lsin") }
+    if f.password.chars().len < 8 { return form(400, "register.html", name, "Parol kamida 8 belgi bo'lsin") }
+    match s.db.exec("insert into users(name, hash) values(?, ?)", [name, crypto.hash_password(f.password)]) {
+        ok(_) => { return enter(r, s, s.db.last_id()) }
+        err(e) => {
+            if e.code == sqlite.DUPLICATE { return form(400, "register.html", name, "Bu ism band") }
+            return err(e)
+        }
+    }
+}
+
+fn logout(r: web.Req, s: State) -> Result[web.Reply] {
+    var rep = web.redirect("/login")?
+    s.auth.logout(r, &rep)?
+    return ok(rep)
+}
+
+// ---- Eslatmalar ----
+
+fn home(r: web.Req, s: State) -> Result[web.Reply] {
+    let user = current(r, s)?
+    return web.page(200, "notes.html", {"user": user, "notes": notes_of(s, user.id)?})
+}
+
+fn create(r: web.Req, s: State) -> Result[web.Reply] {
+    let user = s.auth.user(r)?
+    let f: NewNote = r.data()?
+    let text = f.text.trim()
+    let files = r.files("image")?
+    if text == "" and files.len == 0 { return web.fail(400, "Matn yozing yoki rasm tanlang") }
+    if text.chars().len > 5000 { return web.fail(400, "Matn 5000 belgidan oshmasin") }
+    let image = if files.len > 0 { some(files[0].save(UPLOADS, [".png", ".jpg", ".jpeg", ".gif", ".webp"])?) } else { none }
+    s.db.exec("insert into notes(user, text, image, created) values(?, ?, ?, unixepoch())", [user, text, image])?
+    web.publish(topic(user), "changed")
+    return web.redirect("/")
+}
+
+fn remove(r: web.Req, s: State) -> Result[web.Reply] {
+    let user = s.auth.user(r)?
+    let note = own_note(r, s)?
+    s.db.exec("delete from notes where id = ? and user = ?", [note.id, user])?
+    match note.image {
+        some(name) => {
+            // Fayl allaqachon yo'q bo'lsa ham eslatma o'chdi.
+            let _ = fs.remove("{UPLOADS}/{name}")
+        }
+        none => {}
+    }
+    web.publish(topic(user), "changed")
+    return web.redirect("/")
+}
+
+fn image(r: web.Req, s: State) -> Result[web.Reply] {
+    let name = web.found(own_note(r, s)?.image)?
+    return web.file("{UPLOADS}/{name}")
+}
+
+// Dasturlar uchun: xuddi shu ro'yxat JSON ko'rinishida.
+fn api_notes(r: web.Req, s: State) -> Result[web.Reply] { return web.json(200, notes_of(s, s.auth.user(r)?)?) }
+
+// Ochiq sahifa shu yerda xabar kutadi. Mijozdan kelgan matn kerak emas.
+fn live(r: web.Req, s: State, ws: web.Socket) -> Result[void] {
+    ws.join(topic(s.auth.user(r)?))
+    while ws.recv().is_some() {}
+    return ok()
+}
+
+// ---- Ilova ----
+
+fn failed(r: web.Req, s: State, code: int, text: str) -> Result[web.Reply] {
+    if r.path.starts_with("/api/") { return web.json(code, {"error": text}) }
+    if code == 401 { return web.redirect("/login") }
+    return web.page(code, "error.html", {"code": code, "text": text})
+}
+
+fn main() -> Result[void] {
+    let db = sqlite.open(os.env("DB").or_else("notes.db"))?
+    db.exec("create table if not exists users(id integer primary key, name text not null unique collate nocase, hash text not null)", [])?
+    db.exec("create table if not exists notes(id integer primary key, user integer not null references users(id), text text not null, image text, created integer not null)", [])?
+    db.exec("create index if not exists notes_user on notes(user)", [])?
+    var app = web.app(State(db: db, auth: web.auth(db)?))
+    app.max_body = 5 * 1024 * 1024
+    app.templates("views")?
+    app.static("/static", "public")?
+    app.on_error(failed)
+    app.get("/", home)
+    app.get("/login", login_page)
+    app.post("/login", login)
+    app.get("/register", register_page)
+    app.post("/register", register)
+    app.post("/logout", logout)
+    app.post("/notes", create)
+    app.post("/notes/:id/delete", remove)
+    app.get("/notes/:id/image", image)
+    app.get("/api/notes", api_notes)
+    app.ws("/live", live)
+    return app.run(os.env("PORT").or_else("8080").to_int().or_else(8080))
+}

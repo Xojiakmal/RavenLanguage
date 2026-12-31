@@ -1,0 +1,12 @@
+{% extends "base.html" %}
+{% block title %}Ro'yxatdan o'tish{% end %}
+{% block main %}
+<form class="card narrow" method="post" action="/register">
+    <h1>Ro'yxatdan o'tish</h1>
+    {% if error %}<p class="error" role="alert">{{ error }}</p>{% end %}
+    <label>Ism <input name="name" value="{{ name }}" autocomplete="username" minlength="3" maxlength="30" required autofocus></label>
+    <label>Parol (kamida 8 belgi) <input name="password" type="password" autocomplete="new-password" minlength="8" required></label>
+    <button>Davom etish</button>
+    <p>Hisobingiz bormi? <a href="/login">Kiring</a></p>
+</form>
+{% end %}

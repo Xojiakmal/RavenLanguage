@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="uz">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>{% block title %}Eslatmalar{% end %}</title>
+    <link rel="stylesheet" href="/static/style.css">
+    <script src="/static/app.js" defer></script>
+</head>
+<body>
+    <header>
+        <a class="logo" href="/">Eslatmalar</a>
+        {% if user %}
+        <form method="post" action="/logout">
+            <span>{{ user.name }}</span>
+            <button class="plain">Chiqish</button>
+        </form>
+        {% end %}
+    </header>
+    <main>
+        {% block main %}{% end %}
+    </main>
+</body>
+</html>

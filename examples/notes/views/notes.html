@@ -1,0 +1,21 @@
+{% extends "base.html" %}
+{% block main %}
+<form class="card" method="post" action="/notes" enctype="multipart/form-data">
+    <label>Yangi eslatma <textarea name="text" rows="3" maxlength="5000"></textarea></label>
+    <label>Rasm (ixtiyoriy) <input name="image" type="file" accept=".png,.jpg,.jpeg,.gif,.webp"></label>
+    <button>Saqlash</button>
+</form>
+<section id="notes" data-live="/live">
+    {% for n in notes %}
+    <article class="card">
+        {% if n.text %}<p class="text">{{ n.text }}</p>{% end %}
+        {% if n.image %}<img src="/notes/{{ n.id }}/image" alt="Eslatma rasmi" loading="lazy">{% end %}
+        <form method="post" action="/notes/{{ n.id }}/delete" data-confirm="Eslatma o'chirilsinmi?">
+            <time>{{ n.created }}</time>
+            <button class="plain">O'chirish</button>
+        </form>
+    </article>
+    {% end %}
+    {% if not notes %}<p class="empty">Hali eslatma yo'q. Birinchisini yozing.</p>{% end %}
+</section>
+{% end %}

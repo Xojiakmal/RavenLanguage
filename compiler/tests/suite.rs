@@ -321,7 +321,8 @@ fn deep_nesting() {
 /// Namuna dasturlar kompilyatsiya bo'lishi kerak.
 #[test]
 fn examples() {
-    let fs = files("../examples");
+    let mut fs = files("../examples");
+    fs.extend(files("../examples/notes"));
     assert!(fs.len() >= 3);
     parallel(&fs, |f| {
         let o = Command::new(env!("CARGO_BIN_EXE_raven"))
@@ -888,7 +889,7 @@ fn web_wire() {
 
 #[test]
 fn format() {
-    let std: Vec<_> = ["run", "../examples", "../runtime/std", "../bench", "http"].iter().flat_map(|d| files(d)).collect();
+    let std: Vec<_> = ["run", "../examples", "../examples/notes", "../runtime/std", "../bench", "http"].iter().flat_map(|d| files(d)).collect();
     assert!(std.len() > 40);
     let fmt = |src: &str| raven(&["fmt"], Path::new("-"), src.as_bytes(), &[]);
     let text = |o: &Output| String::from_utf8(o.stdout.clone()).unwrap();

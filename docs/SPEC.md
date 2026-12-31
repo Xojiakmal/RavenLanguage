@@ -140,7 +140,8 @@ match shape {
 ## 8. Dastur va xatolar
 
 - Kirish nuqtasi: `fn main()` yoki `fn main() -> Result[void]`. `main` xato qaytarsa, stderr'ga `xato: <message>` chiqadi, kod 1.
-- **Panic** tuzatib bo'lmaydigan xato: stderr'ga `panic: <xabar>` va `fayl:qator`, kod 101. Ushlab bo'lmaydi.
+- `Error` maydonlari: `message: str`, `code: int`. `err("matn")` da kod 0, kodlisi `err(Error(message: "matn", code: 404))`. `?` kodni saqlaydi. Kod 0 bo'lsa, chop etishda va JSON'da ko'rinmaydi. Kodni `sqlite` va `web` ishlatadi.
+- **Panic** tuzatib bo'lmaydigan xato: stderr'ga `panic: <xabar>` va `fayl:qator`, kod 101. Ushlab bo'lmaydi. Yagona chegara `web` (9.9): handler yoki middleware ichidagi panic faqat shu so'rovni 500 bilan tugatadi (`on_error` dagisida oddiy xato javobi ketadi). Handler `spawn` qilgan oqimdagi panic, stek to'lishi va xotira tugashi baribir butun dasturni to'xtatadi.
 - Kompilyator xatosi: `E` kodi, o'zbekcha matn, `fayl:qator:ustun` va kod parchasi. Kodlar barqaror, matn o'zgarishi mumkin.
 - Generik funksiya o'zini tobora kattaroq tip bilan chaqirsa (`f([x])`), kompilyator E0601 beradi.
 
@@ -191,7 +192,7 @@ fn main() {
 - `channel(n)` n o'rinli navbat. `Channel` nusxalari bitta navbatni ko'rsatadi. Yuborilgan qiymat ham nusxalanadi.
 - `send(x)` joy bo'lguncha, `recv() -> Option[T]` qiymat kelguncha kutadi. `try_recv()` kutmaydi. `close()` dan keyin `recv` qolgan qiymatlarni, so'ng `none` beradi; `send` panic.
 - Boshqa oqim qolmagan paytda abadiy kutish panic beradi (bir soniyagacha kechikishi mumkin). Bir necha oqim bir-birini kutib qolsa, aniqlanmaydi.
-- Istalgan oqimdagi panic butun dasturni to'xtatadi. `main` tugasa, qolgan oqimlar ham to'xtaydi.
+- Istalgan oqimdagi panic butun dasturni to'xtatadi (`web` handler'laridan tashqari, 8-bo'lim). `main` tugasa, qolgan oqimlar ham to'xtaydi.
 
 ### 9.4. `json`
 
@@ -204,12 +205,13 @@ fn main() {
 
 ### 9.5. `fs`, `os`
 
-- `fs`: `read(yo'l) -> Result[str]`, `write append rename mkdir remove` (`Result[void]`), `list(yo'l) -> Result[List[str]]`, `exists`, `is_dir`. Faqat matn: noto'g'ri UTF-8 baytlar U+FFFD bo'ladi.
-- `os`: `env(nom) -> Option[str]`, `time()` (Unix vaqti, soniya), `clock()` (o'lchash uchun, orqaga yurmaydi), `sleep(soniya)`, `exit(kod)`.
+- `fs`: `read(yo'l) -> Result[str]`, `write append rename mkdir remove` (`Result[void]`), `list(yo'l) -> Result[List[str]]`, `exists`, `is_dir`. Faqat matn: `read` UTF-8 bo'lmagan faylda xato beradi.
+- `os`: `env(nom) -> Option[str]`, `time() -> float` (Unix vaqti, soniya), `clock()` (o'lchash uchun, orqaga yurmaydi), `sleep(soniya)`, `exit(kod)`.
+- Tashqaridan kelgan boshqa satrlarda (`input`, `args`, `env`, fayl nomlari, HTTP, SQLite, C dan qaytgan matn) noto'g'ri UTF-8 baytlar U+FFFD bo'ladi.
 
 ### 9.6. `http`
 
-Server:
+Server (past darajadagi, yo'llarsiz):
 
 ```
 let srv = http.listen(8080)?
@@ -224,10 +226,11 @@ while true {
 - `Request` maydonlari: `method path query headers body`. `path` va `query` `%XX` dan ochilgan, sarlavha nomlari kichik harfda. Metodlar: `header(nom)`, `param(nom)` (`Option[str]`), `data() -> Result[Json]`.
 - Javob: `text(kod, matn)`, `html(kod, matn)`, `json(kod, qiymat)`, `send(kod, sarlavhalar, tana)`. Har so'rovga bittasi, boshqa oqimdan ham mumkin; ikkinchisi e'tiborsiz qoladi. 10 daqiqada javob berilmasa, mijozga 504 ketadi.
 - Bir necha `Set-Cookie` bitta qiymatda `\n` bilan ajratiladi, javobda ham, mijozda ham.
-- Chegaralar: sarlavhalar 64 KB, tana 10 MB, 10 000 ulanish; sarlavha 30 soniyada kelishi kerak. TLS va HTTP/2 yo'q: internetga nginx yoki Caddy orqasida chiqaring.
+- Chegaralar: sarlavhalar 64 KB, tana 10 MB, 10 000 ulanish, kelayotgan so'rovlar uchun jami 256 MB xotira (oshsa 503); sarlavha 30 soniyada, tana 5 daqiqada kelishi kerak, bo'sh ulanish 75 soniyadan keyin yopiladi. Sayt va API uchun `web` (9.9) qulayroq. TLS va HTTP/2 yo'q: internetga nginx yoki Caddy orqasida chiqaring.
 
 Mijoz (tizimdagi `libcurl` ishlatiladi, HTTPS sertifikati tekshiriladi):
 
+- `http.parse_query(matn) -> Map[str, str]`: `a=1&b=x+y` ni ochadi.
 - `http.get(url)`, `http.post(url, json)`, `http.request(usul, url, sarlavhalar, tana, timeout)`; hammasi `Result[Response]`. `Response`: `status headers body`, `data() -> Result[Json]`.
 - 4xx va 5xx xato emas, `status` da ko'rinadi. Yo'naltirishlar kuzatiladi (10 tagacha; libcurl 8.13 dan eski bo'lsa, `GET`, `HEAD`, `POST` dan boshqasida faqat o'sha server ichida). `get` va `post` ning umumiy vaqti 60 soniya. Javob 100 MB gacha.
 - Server ham, mijoz ham matn bilan ishlaydi: tanadagi noto'g'ri UTF-8 U+FFFD bo'ladi, rasm kabi baytlar buziladi.
@@ -248,11 +251,84 @@ let users: List[User] = db.select("select id, name from users where id > ?", [0]
 - `Db` ni oqimlarga uzatish mumkin, so'rovlar navbat bilan bajariladi. Ochiq tranzaksiya uni boshlagan oqimniki: boshqalar tugashini 5 soniyagacha kutadi, keyin xato oladi. Oqim tranzaksiyani yopmay tugasa, u bekor bo'ladi. `last_id()` har oqimga alohida.
 - Fayl baza WAL rejimiga o'tadi va `synchronous=normal` bo'ladi: tok o'chsa, baza buzilmaydi, lekin oxirgi yozuvlar yo'qolishi mumkin. Dastur ishlayotganda bazaning yonida `-wal` va `-shm` fayllar turadi, shuning uchun zaxira nusxani fayldan ko'chirib emas, `db.exec("vacuum into 'nusxa.db'", [])` bilan oling.
 
+### 9.8. `crypto`
+
+- `hash_password(parol) -> str`: scrypt (`ln=14, r=8, p=5`), tuzi har safar boshqa. Natija `$scrypt$...` matni, bazaga shu yoziladi.
+- `check_password(parol, xesh) -> bool`. Foydalanuvchi topilmasa ham `""` xesh bilan chaqiring: vaqti bir xil, javob tezligi ism borligini oshkor qilmaydi.
+- `token() -> str`: 43 belgili tasodifiy matn (256 bit).
+- `sha256(matn)`, `hmac(kalit, matn)` (HMAC-SHA-256): 16 lik kichik harflarda. Parol uchun emas.
+- `equal(a, b) -> bool`: imzo va tokenlarni solishtiradi, vaqti farq joyini oshkor qilmaydi.
+
+### 9.9. `web`
+
+```
+struct State { db: sqlite.Db, auth: web.Auth }
+
+fn show(r: web.Req, s: State) -> Result[web.Reply] {
+    let rows: List[Note] = s.db.select("select id, text from notes where id = ?", [r.int("id")?])?
+    return web.json(200, web.found(rows.get(0))?)
+}
+
+var app = web.app(State(db: db, auth: web.auth(db)?))
+app.get("/notes/:id", show)
+return app.run(8080)
+```
+
+**Ilova.** `web.app(holat) -> App[S]`. Holat har ishchi oqimga nusxalanadi: umumiy narsa `Db` yoki `Channel` orqali.
+
+- Maydonlar (`start` dan oldin): `host` (`"127.0.0.1"`; `"0.0.0.0"` hammaga ochadi), `workers` (bir vaqtdagi so'rovlar, `max(16, 4 * yadro)`), `max_body` (10 MB, oshsa 413), `log` (`true`: har so'rov stderr'ga bir qator, `?` dan keyingisisiz), `cors`, `proxies`.
+- `get post put patch delete(yo'l, handler)`, handler `fn(web.Req, S) -> Result[web.Reply]`. Yo'l: `/notes/:id`, oxirida `/fayl/*rest`. Aniq so'z `:nom` dan, u `*nom` dan ustun, qo'shilgan tartib ahamiyatsiz. Takror yoki noto'g'ri yo'lni `start` xato qilib qaytaradi. `HEAD` va `OPTIONS` o'zi ishlaydi, boshqa usulga 405.
+- `use(f)`, `use_at(prefiks, f)`: middleware `fn(web.Req, S, web.Next[S]) -> Result[web.Reply]`, qo'shilgan tartibda. Davomi `next.run(r, s)`.
+- `static(prefiks, papka)`: `index.html`, `ETag`, `Range`. Nuqtali fayllar (`.well-known` dan tashqari) va symlink'lar berilmaydi.
+- `on_error(f)`: `fn(web.Req, S, int, str) -> Result[web.Reply]`, o'z xato sahifangiz.
+- `start(port)` orqa fonda, `run(port)` `SIGTERM` yoki Ctrl+C gacha. To'xtashda boshlangan so'rovlarga 10 soniya beriladi, ikkinchi signal darhol to'xtatadi. `port()`, `close()`.
+
+**So'rov.** `Req`: `method path params query headers body ip https`. Faylli formada `body` bo'sh.
+
+- `arg(nom) -> Result[str]`, `int(nom) -> Result[int]`: yo'ldan, bo'lmasa `?` dan. Yo'qligi 400, yo'ldagi son emas matn 404. `header(nom)`, `cookie(nom)`: `Option[str]`.
+- `data() -> Result[T]` JSON yoki formadan (tana turi `Content-Type` dan), `args() -> Result[T]` `?` dan. Xatosi 400. Forma va `?` da: `on` `true`, yo'q `bool` `false`, bitta qiymat ro'yxatga, bo'sh matn `Option` da `none`.
+- `file(nom) -> Result[File]` (tanlanmasa 400), `files(nom) -> Result[List[File]]`. `File`: `name type size`, `text()`, `save(papka, [".png"]) -> Result[str]` tasodifiy nom qaytaradi, boshqa kengaytma 400. Fayl mazmuni tekshirilmaydi.
+
+**Javob.** `web.json text html(kod, qiymat)`, `page(kod, shablon, qiymat)`, `redirect(manzil)` (303), `file(yo'l)`. `Reply`: `status headers body`, `cookie(nom, qiymat, kun)` (0 brauzer yopilguncha, manfiy o'chiradi; `HttpOnly`, `SameSite=Lax`, HTTPS'da `Secure`).
+
+- Xato kodi 400..599 bo'lsa (`web.fail(kod, matn)`), matni mijozga ko'rinadi. Boshqasi 500 va umumiy matn, aslisi stderr'ga. Brauzerga sahifa, qolganlarga `{"error": matn}`. `web.found(option)` `none` da 404.
+- Handler ochiq qoldirgan tranzaksiya bekor bo'ladi.
+
+**Kirish.** `web.auth(db) -> Result[Auth]` (`web_sessions` jadvali, tokenning faqat xeshi saqlanadi).
+
+- `login(r, raqam, &rep)`, `logout(r, &rep)`, `logout_all(raqam)`: `Result[void]`. `user(r) -> Result[int]`, kirmagan bo'lsa 401. Sessiya 90 kun, 14 kun ishlatilmasa tugaydi.
+- `web.allow(kalit, marta, soniya) -> Result[void]`: oshsa 429. Hisob xotirada, qayta yoqilsa noldan.
+
+**Himoya.** Boshqa saytdan kelgan o'zgartiruvchi so'rov 403 (`Sec-Fetch-Site`, `Origin` bo'yicha), `cors` dagilar bundan mustasno. `cors = ["*"]` hamma saytga ruxsat beradi, lekin cookie'siz. `X-Forwarded-For` va `X-Forwarded-Proto` ga faqat `proxies` dan kelsa ishoniladi (IP yoki CIDR, odatda shu kompyuter).
+
+**Shablonlar.** `app.templates(papka)` hamma `.html` ni (ichki papkalarda ham) o'qiydi va tekshiradi. `web.render(nom, qiymat) -> Result[str]`.
+
+```
+{% extends "base.html" %}
+{% block main %}
+{% for i, n in notes %}<li>{{ n.text }}</li>{% end %}
+{% if user and not user.admin %}...{% else if x == 1 %}...{% else %}...{% end %}
+{% include "parts/nav.html" %}   {# izoh #}
+{% end %}
+```
+
+- Qiymat joyiga qarab ekranlanadi: matn, atribut, manzil (`javascript:` va `data:` o'rniga `#`), CSS, `application/json`. `{{ x | raw }}` ekranlamaydi, faqat tayyor HTML uchun.
+- Boshqa `<script>` va `<style>` ichida, `on*` atributlarda va qo'shtirnoqsiz atributda `{{ }}` xato.
+- Ifoda: nom, `.maydon`, satr, son, `true false null`, `not and or`, solishtirish. Arifmetika yo'q. Yolg'on: `0`, `""`, bo'sh ro'yxat va lug'at, `null`, yo'q nom. `{{ }}` da yo'q nom xato.
+
+**WebSocket.** `app.ws(yo'l, f)`, `f: fn(web.Req, S, web.Socket) -> Result[void]`. Middleware ulanishdan oldin ishlaydi, `Origin` shu sayt yoki `cors` dan bo'lishi kerak.
+
+- `ws.recv() -> Option[str]` (`none`: yopildi), `ws.send(matn)`, `ws.json(qiymat)`, `ws.is_open()`, `ws.close()`. `f` tugasa, ulanish yopiladi: `ok` 1000, 400..499 kodli xato 1008 va matni bilan, boshqasi va panic 1011 (aslisi stderr'ga).
+- `ws.join(mavzu)`, `ws.leave(mavzu)`; `web.publish(mavzu, matn)` istalgan oqimdan, kutmaydi.
+- Har ulanish o'z oqimida ishlaydi. Mijoz 20 soniya jim tursa, unga ping yuboriladi.
+- `app.max_sockets` (1000, oshsa 503), `app.max_message` (65536 bayt). Navbati 1 MB dan oshgan sekin mijoz uziladi. Server to'xtaganda 1001 bilan yopiladi.
+
 `Server`, `Db` va `Channel` qiymat semantikasidan istisno: nusxalari bitta narsani ko'rsatadi. `close()` dan keyin ishlatish xavfsiz: xato yoki panic bo'ladi.
 
 ## 10. Asboblar
 
 - `raven FAYL.rv [argumentlar]` dasturni ishga tushiradi, `raven run FAYL.rv` ham shu. Tanlovlar (`--debug`, `--sanitize`) fayl nomidan oldin, undan keyingi hamma narsa dasturga beriladi.
+- `raven run --watch FAYL.rv [argumentlar]`: shu fayl yoki u import qilgan `.rv` o'zgarsa, dastur qayta quriladi va qayta yonadi. Yig'ish `--debug` dagidek. Kodda xato bo'lsa, eski dastur ishlayveradi. Dasturga `SIGTERM` beriladi, 5 soniyada tugamasa, majburan to'xtatiladi. Xotiradagi holat yo'qoladi. Boshqa fayllar (baza, `.h`) kuzatilmaydi, lekin `web` bu rejimda shablonlarni har safar yangi o'qiydi va 500 sahifasida asl xatoni ko'rsatadi.
 - Fayl `#!/usr/bin/env raven` qatori bilan boshlanishi mumkin. Unda fayl `chmod +x` dan keyin o'zi ishga tushadi, nomi `.rv` bilan tugashi shart emas.
 - `raven fmt FAYL|PAPKA..` fayllarni joyida formatlaydi, `raven fmt -` stdin'dan stdout'ga. `--check` hech narsa yozmaydi: farqli fayllar nomini chiqaradi, kod 1.
 - Formatter chekinish (4 bo'shliq), bo'shliqlar va bo'sh qatorlarni tartiblaydi. Qator bo'linishi va izohlar o'zgarmaydi. Natija qayta o'qilib, tokenlari solishtiriladi; farq chiqsa E0115 beriladi va fayl o'zgarmaydi.

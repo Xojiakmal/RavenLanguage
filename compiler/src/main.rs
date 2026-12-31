@@ -310,15 +310,16 @@ fn real_main() -> i32 {
     if cmd == "build" {
         return 0;
     }
-    let child = Command::new(&out).args(rest).spawn();
-    drop(tmp); // Dastur xotirada, fayllar endi kerak emas.
-    match child.and_then(|mut c| c.wait()) {
-        Ok(s) => {
-            use std::os::unix::process::ExitStatusExt;
-            s.code().unwrap_or_else(|| 128 + s.signal().unwrap_or(0))
-        }
-        Err(e) => fail(format!("dastur ishga tushmadi: {e}")),
-    }
+    // Dastur shu jarayonning o'rniga ishga tushadi: Ctrl+C va `kill` to'g'ri unga boradi. Fayl ochiq turgani uchun
+    // papkani oldindan o'chirsa bo'ladi.
+    use std::os::{fd::AsRawFd, unix::process::CommandExt};
+    let exe = match std::fs::File::open(&out) {
+        Ok(f) => f,
+        Err(e) => return fail(format!("dastur ishga tushmadi: {e}")),
+    };
+    drop(tmp);
+    let e = Command::new(format!("/proc/self/fd/{}", exe.as_raw_fd())).arg0(&out).args(rest).exec();
+    fail(format!("dastur ishga tushmadi: {e}"))
 }
 
 fn main() {

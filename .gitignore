@@ -5,4 +5,7 @@
 .env
 .env.*
 *.db
+*.db-shm
+*.db-wal
+/examples/notes/uploads/
 *.vsix

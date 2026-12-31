@@ -1,4 +1,4 @@
-# Raven darsi: noldan bot va API gacha
+# Raven darsi: noldan bot va saytgacha
 
 Bu dars dasturlashni endi boshlayotganlarga ham, Python yoki PHP bilganlarga ham mos. Boblarni tartib bilan o'qing. Har bir kodni o'zingiz yozib, ishga tushiring, keyin mashqni bajaring va javobni oching.
 
@@ -10,7 +10,9 @@ Darsdagi kodlar testlarda avtomatik ishga tushiriladi, ostidagi natijalar haqiqi
 | Ma'lumotlar | [7. Ro'yxat](#7-royxat-list) · [8. Lug'at](#8-lugat-map) · [9. Struct](#9-struct-va-metodlar) · [10. Enum](#10-enum-va-match) |
 | Xatolar | [11. Option va Result](#11-option-va-result) |
 | Katta dastur | [12. Generiklar](#12-generiklar) · [13. Modullar](#13-modullar) · [14. Fayllar](#14-fayllar-va-buyruq-qatori) |
-| Amaliyot | [15. JSON](#15-json) · [16. SQLite](#16-sqlite) · [17. HTTP](#17-http-server-va-mijoz) · [18. Oqimlar](#18-oqimlar) · [19. Telegram bot](#19-telegram-bot) |
+| Amaliyot | [15. JSON](#15-json) · [16. SQLite](#16-sqlite) · [17. HTTP](#17-http-server-va-mijoz) |
+| Sayt | [18. Birinchi sayt](#18-birinchi-sayt) · [19. Kirish va fayllar](#19-kirish-parol-va-fayl-yuklash) · [20. Jonli aloqa](#20-jonli-aloqa) · [21. Serverga chiqarish](#21-serverga-chiqarish) |
+| Oqim va bot | [22. Oqimlar](#22-oqimlar) · [23. Telegram bot](#23-telegram-bot) |
 | Ilova | [Ko'p uchraydigan xatolar](#kop-uchraydigan-xatolar) · [Python bilan solishtirish](#python-bilan-solishtirish) |
 
 ---
@@ -65,6 +67,7 @@ Kerakli buyruqlar:
 | Buyruq | Vazifasi |
 |---|---|
 | `raven dars.rv` | ishga tushirish |
+| `raven run --watch dars.rv` | fayl saqlanganda o'zi qayta ishga tushirish |
 | `raven check dars.rv` | ishga tushirmasdan xatolarni tekshirish |
 | `raven fmt dars.rv` | kodni chiroyli formatlash |
 | `raven build dars.rv -o dars` | alohida dastur yasash, keyin `./dars` |
@@ -1097,7 +1100,7 @@ Hisobot
 - Modul ichidagi narsa doim nomi bilan chaqiriladi: `matn.title`.
 - `_` bilan boshlangan nom faqat o'z faylida ko'rinadi.
 - Papkadagi fayl: `import lib/matn`. Boshqa nom berish: `import lib/matn as m`.
-- Tayyor modullar: `fs`, `os`, `json`, `http`, `sqlite`.
+- Tayyor modullar: `fs`, `os`, `json`, `http`, `sqlite`, `crypto`, `web`.
 
 ---
 
@@ -1415,26 +1418,18 @@ fn main() -> Result[void] {
 
 - Boshqa saytdan olish: `http.get("https://...")?`. 404 xato emas, `status` da ko'rinadi. Aloqa uzilsa, `err` keladi.
 - `http.listen` faqat shu kompyuterdan ochiq. Internetga chiqarish uchun oldiga nginx yoki Caddy qo'yiladi, HTTPS ham o'shalarda.
+- Har so'rovni o'zingiz tekshirib, javob berasiz. Sayt va API uchun keyingi bobdagi `web` ancha qisqa.
 
-**Keyingi qadam.** [examples/api.rv](../examples/api.rv) shu bob va SQLite'ni birlashtiradi: vazifalar ro'yxati uchun to'liq JSON API. Uni o'qib, ishga tushiring:
-
-```
-raven examples/api.rv
-curl localhost:8080/tasks -d '{"title": "Non olish"}'
-curl localhost:8080/tasks
-```
-
-**Mashq.** `api.rv` ga `GET /stats` qo'shing: jami vazifalar soni qaytsin.
+**Mashq.** Birinchi serverga `/api/kvadrat?n=5` qo'shing: `{"natija":25}` qaytsin, son noto'g'ri bo'lsa, 400.
 
 <details><summary>Javob</summary>
 
-`route` ichiga, `fail(req, 404, ...)` dan oldin:
-
 ```
-if req.path == "/stats" {
-    let rows = db.query("select count(*) as total from tasks", [])?
-    req.json(200, rows[0])
-    return ok()
+} else if req.path == "/api/kvadrat" {
+    match req.param("n").or_else("").to_int() {
+        some(n) => req.json(200, {"natija": n * n})
+        none => req.json(400, {"xato": "n butun son bo'lsin"})
+    }
 }
 ```
 
@@ -1442,7 +1437,564 @@ if req.path == "/stats" {
 
 ---
 
-## 18. Oqimlar
+## 18. Birinchi sayt
+
+`http` moduli so'rovni qo'lda taqsimlaydi. Sayt va API uchun `web` moduli qulayroq: yo'llar, sahifa shablonlari, formalar va himoya unda tayyor.
+
+### Yo'llar va JSON
+
+Har manzilga bitta funksiya (handler) yoziladi. U so'rovni oladi va `Result[web.Reply]` qaytaradi. Bu dastur serverni yoqib, o'ziga so'rov yuboradi:
+
+```raven
+import http
+import web
+
+struct Sum {
+    a: int
+    b: int
+}
+
+fn home(r: web.Req, s: int) -> Result[web.Reply] { return web.text(200, "Salom!") }
+
+fn square(r: web.Req, s: int) -> Result[web.Reply] {
+    let n = r.int("n")?
+    return web.json(200, {"son": n, "kvadrat": n * n})
+}
+
+fn add(r: web.Req, s: int) -> Result[web.Reply] {
+    let x: Sum = r.data()?
+    if x.a < 0 { return web.fail(400, "a manfiy bo'lmasin") }
+    return web.json(200, {"natija": x.a + x.b})
+}
+
+fn main() -> Result[void] {
+    var app = web.app(0)
+    app.log = false
+    app.get("/", home)
+    app.get("/kvadrat/:n", square)
+    app.post("/qosh", add)
+    app.start(0)?
+
+    let url = "http://127.0.0.1:{app.port()}"
+    print(http.get(url)?.body)
+    print(http.get("{url}/kvadrat/12")?.body)
+    print(http.post("{url}/qosh", Sum(a: 2, b: 3))?.body)
+    for r in [http.get("{url}/kvadrat/besh")?, http.post("{url}/qosh", {"a": 2})?, http.get("{url}/qosh")?] {
+        print(r.status, r.body)
+    }
+    app.close()
+    return ok()
+}
+```
+
+```text
+Salom!
+{"son":12,"kvadrat":144}
+{"natija":5}
+404 {"error":"Topilmadi"}
+400 {"error":"b: maydon yo'q"}
+405 {"error":"Bu manzilda GET ishlamaydi"}
+```
+
+- `web.app(holat)` ga bergan qiymatingiz har handler'ga ikkinchi argument (`s`) bo'lib keladi. Odatda bu baza va sozlamalar. Kerak bo'lmasa, `0` bering.
+- `/kvadrat/:n` dagi `:n` o'rniga istalgan so'z keladi. `r.int("n")` uni songa aylantiradi, `r.arg("n")` matn holida beradi. Ikkalasi `?n=5` dagi qiymatni ham o'qiydi.
+- `r.data()` yuborilgan JSON yoki formani struct'ga aylantiradi. Tipini siz aytasiz.
+- `web.fail(kod, matn)` xato javob. `?` bilan qaytgan boshqa xatolar, masalan baza xatosi, mijozga "Serverda xato yuz berdi" (500) bo'lib ko'rinadi, aslini terminalda o'qiysiz.
+- Handler ichida `panic` bo'lsa, faqat shu so'rov 500 oladi, server ishlayveradi.
+- `start(0)` bo'sh portni tanlaydi va dasturni davom ettiradi: sinov uchun qulay. Haqiqiy serverda `return app.run(8080)` yoziladi, u Ctrl+C gacha ishlaydi.
+
+### Shablon, forma va statik fayl
+
+Endi haqiqiy sahifa: mehmonlar daftari. Papka tuzilishi:
+
+```
+daftar/
+    app.rv
+    views/base.html
+    views/home.html
+    public/style.css
+```
+
+`views/base.html` hamma sahifaning umumiy qismi:
+
+```html
+<!doctype html>
+<html lang="uz">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>{% block title %}Daftar{% end %}</title>
+    <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+    {% block main %}{% end %}
+</body>
+</html>
+```
+
+`views/home.html` uning bo'sh joylarini to'ldiradi:
+
+```html
+{% extends "base.html" %}
+{% block main %}
+<h1>Mehmonlar daftari</h1>
+<form method="post" action="/yozuv">
+    <input name="name" placeholder="Ismingiz" required>
+    <input name="text" placeholder="Tilagingiz" required>
+    <button>Yozish</button>
+</form>
+{% for p in posts %}
+<p><b>{{ p.name }}</b>: {{ p.text }}</p>
+{% end %}
+{% if not posts %}<p>Hali hech kim yozmagan.</p>{% end %}
+{% end %}
+```
+
+`public/style.css`:
+
+```css
+body { max-width: 40rem; margin: 2rem auto; padding: 0 1rem; font: 16px/1.5 system-ui, sans-serif; }
+```
+
+`app.rv`:
+
+```raven yig
+import sqlite
+import web
+
+struct Post {
+    name: str
+    text: str
+}
+
+fn home(r: web.Req, db: sqlite.Db) -> Result[web.Reply] {
+    let posts: List[Post] = db.select("select name, text from posts order by id desc limit 50", [])?
+    return web.page(200, "home.html", {"posts": posts})
+}
+
+fn create(r: web.Req, db: sqlite.Db) -> Result[web.Reply] {
+    let p: Post = r.data()?
+    if p.name.trim() == "" or p.text.trim() == "" { return web.fail(400, "Ism va tilakni yozing") }
+    db.exec("insert into posts(name, text) values(?, ?)", [p.name, p.text])?
+    return web.redirect("/")
+}
+
+fn main() -> Result[void] {
+    let db = sqlite.open("daftar.db")?
+    db.exec("create table if not exists posts(id integer primary key, name text, text text)", [])?
+    var app = web.app(db)
+    app.templates("views")?
+    app.static("/static", "public")?
+    app.get("/", home)
+    app.post("/yozuv", create)
+    return app.run(8080)
+}
+```
+
+`daftar` papkasida ishga tushiring va `http://localhost:8080` ni oching:
+
+```
+raven run --watch app.rv
+```
+
+`--watch` bilan `.rv` faylni saqlashingiz bilan dastur qayta quriladi va qayta yonadi. Shablon va CSS o'zgarishi qayta yoqmasdan ham ko'rinadi: brauzerda sahifani yangilang. Kodda xato bo'lsa, tuzatguningizcha eski dastur ishlayveradi.
+
+- `{{ p.text }}` qiymatni xavfsiz qilib qo'yadi: mehmon `<script>` yozsa ham, u oddiy matn bo'lib ko'rinadi.
+- `{% if %}`, `{% for %}` va `{% block %}` doim `{% end %}` bilan yopiladi. Takrorlanadigan bo'lakni alohida faylga olib, `{% include "parts/nav.html" %}` bilan qo'shing.
+- Formadan keyin `web.redirect` qaytaring. Aks holda sahifa yangilansa, yozuv ikki marta saqlanadi.
+- `app.static("/static", "public")` papkadagi fayllarni beradi. U yerga maxfiy narsa qo'ymang.
+- JavaScript'ni ham `public` dagi faylga yozing. Unga qiymat uzatish uchun `data-` atributi bor: `<div id="reja" data-id="{{ reja.id }}">`. `<script>` ichida `{{ }}` ishlamaydi.
+
+**Mashq.** Daftarga `GET /api/yozuvlar` qo'shing: hamma yozuv JSON bo'lib qaytsin.
+
+<details><summary>Javob</summary>
+
+```
+fn api(r: web.Req, db: sqlite.Db) -> Result[web.Reply] {
+    let posts: List[Post] = db.select("select name, text from posts order by id", [])?
+    return web.json(200, posts)
+}
+```
+
+`main` ichiga: `app.get("/api/yozuvlar", api)`.
+
+</details>
+
+**Keyingi qadam.** [examples/api.rv](../examples/api.rv) SQLite bilan to'liq JSON API:
+
+```
+raven examples/api.rv
+curl localhost:8080/tasks --json '{"title": "Non olish"}'
+curl localhost:8080/tasks
+```
+
+---
+
+## 19. Kirish, parol va fayl yuklash
+
+### Parol
+
+Parolni hech qachon o'z holida saqlamang. Bazaga uning xeshi yoziladi, undan parolni qaytarib bo'lmaydi:
+
+```raven
+import crypto
+
+fn main() {
+    let hash = crypto.hash_password("maxfiy-parol")
+    print(crypto.check_password("maxfiy-parol", hash))
+    print(crypto.check_password("boshqa-parol", hash))
+    print(crypto.token().len)
+}
+```
+
+```text
+true
+false
+43
+```
+
+`hash_password` ataylab sekin: baza o'g'irlansa ham, parollarni birma-bir sinab topish qiyin bo'ladi. `token()` taxmin qilib bo'lmaydigan tasodifiy matn, masalan taklif havolasi uchun.
+
+### Kirish
+
+`web.auth(db)` sessiyalarni bazada saqlaydi, shuning uchun server qayta yonsa ham foydalanuvchi chiqib ketmaydi:
+
+```raven yig
+import crypto
+import sqlite
+import web
+
+struct State {
+    db: sqlite.Db
+    auth: web.Auth
+}
+
+struct Login {
+    name: str
+    password: str
+}
+
+struct Account {
+    id: int
+    hash: str
+}
+
+fn enter(r: web.Req, s: State, user: int) -> Result[web.Reply] {
+    var rep = web.redirect("/men")?
+    s.auth.login(r, user, &rep)?
+    return ok(rep)
+}
+
+fn register(r: web.Req, s: State) -> Result[web.Reply] {
+    web.allow("register {r.ip}", 10, 3600)?
+    let f: Login = r.data()?
+    if f.name.trim() == "" { return web.fail(400, "Ismni yozing") }
+    if f.password.len < 8 { return web.fail(400, "Parol kamida 8 belgi bo'lsin") }
+    match s.db.exec("insert into users(name, hash) values(?, ?)", [f.name, crypto.hash_password(f.password)]) {
+        ok(_) => { return enter(r, s, s.db.last_id()) }
+        err(e) => {
+            if e.code == sqlite.DUPLICATE { return web.fail(400, "Bu ism band") }
+            return err(e)
+        }
+    }
+}
+
+fn login(r: web.Req, s: State) -> Result[web.Reply] {
+    web.allow("login {r.ip}", 10, 300)?
+    let f: Login = r.data()?
+    let rows: List[Account] = s.db.select("select id, hash from users where name = ?", [f.name])?
+    let user = rows.get(0).or_else(Account(id: 0, hash: ""))
+    if not crypto.check_password(f.password, user.hash) { return web.fail(401, "Ism yoki parol noto'g'ri") }
+    return enter(r, s, user.id)
+}
+
+fn logout(r: web.Req, s: State) -> Result[web.Reply] {
+    var rep = web.redirect("/")?
+    s.auth.logout(r, &rep)?
+    return ok(rep)
+}
+
+fn me(r: web.Req, s: State) -> Result[web.Reply] {
+    let user = s.auth.user(r)?
+    return web.json(200, {"id": user})
+}
+
+fn main() -> Result[void] {
+    let db = sqlite.open("users.db")?
+    db.exec("create table if not exists users(id integer primary key, name text unique, hash text)", [])?
+    var app = web.app(State(db: db, auth: web.auth(db)?))
+    app.post("/register", register)
+    app.post("/login", login)
+    app.post("/logout", logout)
+    app.get("/men", me)
+    return app.run(8080)
+}
+```
+
+Sinash (`-c` cookie'ni faylga yozadi, `-b` uni qaytarib yuboradi):
+
+```
+curl -c kuki localhost:8080/register -d name=ali -d password=maxfiy-parol
+curl -b kuki localhost:8080/men          # {"id":1}
+curl localhost:8080/men                  # {"error":"Avval kiring"}
+```
+
+- `s.auth.login` javobga cookie qo'yadi. `rep` o'zgargani uchun `var` va `&rep` yoziladi.
+- `s.auth.user(r)?` kirgan foydalanuvchi raqamini beradi. Kirmagan bo'lsa, 401 qaytadi va funksiya shu yerda tugaydi.
+- `web.allow(kalit, 10, 300)` 300 soniyada 10 urinishga ruxsat beradi, oshsa 429. Parolni taxmin qilishning oldini oladi.
+- Ism topilmasa ham `check_password` chaqirildi: aks holda javob tezligidan qaysi ism borligini bilib olish mumkin edi.
+- Parol almashganda `s.auth.logout_all(user)?` hamma qurilmadan chiqaradi.
+- Boshqa sayt sizning foydalanuvchingiz nomidan forma yubora olmaydi: `web` buni 403 bilan qaytaradi.
+
+**Eng ko'p uchraydigan xavfsizlik xatosi** birovning yozuvini ko'rsatib qo'yish. Bazadan raqam bo'yicha olganda egasini ham tekshiring:
+
+```
+s.db.select("select id, text from notes where id = ? and user = ?", [r.int("id")?, user])?
+```
+
+### Middleware
+
+Bir guruh sahifa uchun umumiy tekshiruv bir marta yoziladi:
+
+```raven yig
+import web
+
+fn only_admin(r: web.Req, s: int, next: web.Next[int]) -> Result[web.Reply] {
+    if r.ip != "127.0.0.1" { return web.fail(403, "Ruxsat yo'q") }
+    return next.run(r, s)
+}
+
+fn panel(r: web.Req, s: int) -> Result[web.Reply] { return web.text(200, "Boshqaruv") }
+
+fn main() -> Result[void] {
+    var app = web.app(0)
+    app.use_at("/admin", only_admin)
+    app.get("/admin", panel)
+    return app.run(8080)
+}
+```
+
+`app.use(f)` hamma so'rov uchun ishlaydi. `next.run(r, s)` keyingi qadamni, oxirida handler'ni chaqiradi.
+
+### Fayl yuklash
+
+HTML formada `enctype="multipart/form-data"` bo'lishi shart:
+
+```html
+<form method="post" action="/rasm" enctype="multipart/form-data">
+    <input type="file" name="rasm" accept=".png,.jpg" required>
+    <button>Yuklash</button>
+</form>
+```
+
+```raven yig
+import web
+
+fn form(r: web.Req, s: int) -> Result[web.Reply] { return web.page(200, "form.html", {}) }
+
+fn upload(r: web.Req, s: int) -> Result[web.Reply] {
+    let f = r.file("rasm")?
+    let name = f.save("uploads", [".png", ".jpg"])?
+    return web.redirect("/rasm/{name}")
+}
+
+fn show(r: web.Req, s: int) -> Result[web.Reply] { return web.file("uploads/{r.arg("name")?}") }
+
+fn main() -> Result[void] {
+    var app = web.app(0)
+    app.max_body = 5 * 1024 * 1024
+    app.templates("views")?
+    app.get("/", form)
+    app.post("/rasm", upload)
+    app.get("/rasm/:name", show)
+    return app.run(8080)
+}
+```
+
+- `save` faylni tasodifiy nom bilan saqlaydi va shu nomni qaytaradi. Uni bazaga yozing. `f.name` foydalanuvchi bergan nom, uni faqat ko'rsatish uchun ishlating.
+- Ro'yxatda yo'q kengaytma 400 beradi. `.html` va `.svg` ga ruxsat bermang: ularning ichida skript bo'lishi mumkin. Fayl ichi tekshirilmaydi, faqat nomi.
+- `max_body` dan katta so'rov 413 oladi. Odatda chegara 10 MB.
+- Fayl ixtiyoriy bo'lsa, `r.files("rasm")?` ishlating: tanlanmasa, bo'sh ro'yxat keladi.
+
+**Keyingi qadam.** [examples/notes](../examples/notes) shu bobdagi hamma narsani birlashtiradi: kirish, shaxsiy eslatmalar, rasmlar va jonli yangilanish.
+
+```
+cd examples/notes
+raven run --watch app.rv
+```
+
+---
+
+## 20. Jonli aloqa
+
+Oddiy sahifa yangilikni faqat qayta yuklanganda ko'radi. WebSocket esa ochiq turadigan aloqa: server xabarni o'zi yuboradi. Chat va jonli ro'yxatlar shunday ishlaydi.
+
+```raven yig
+import web
+
+fn chat(r: web.Req, s: int, ws: web.Socket) -> Result[void] {
+    ws.join("chat")
+    while true {
+        match ws.recv() {
+            some(text) => web.publish("chat", text)
+            none => { return ok() }
+        }
+    }
+}
+
+fn main() -> Result[void] {
+    var app = web.app(0)
+    app.static("/", "public")?
+    app.ws("/live", chat)
+    return app.run(8080)
+}
+```
+
+`public/index.html`:
+
+```html
+<!doctype html>
+<html lang="uz">
+<meta charset="utf-8">
+<title>Chat</title>
+<ul id="xabarlar"></ul>
+<form id="yozish"><input id="matn" autocomplete="off"> <button>Yuborish</button></form>
+<script src="/chat.js"></script>
+</html>
+```
+
+`public/chat.js`:
+
+```js
+const ws = new WebSocket(location.origin.replace("http", "ws") + "/live");
+ws.onmessage = (e) => {
+    const li = document.createElement("li");
+    li.textContent = e.data;
+    document.getElementById("xabarlar").append(li);
+};
+document.getElementById("yozish").onsubmit = (e) => {
+    e.preventDefault();
+    const matn = document.getElementById("matn");
+    ws.send(matn.value);
+    matn.value = "";
+};
+```
+
+Ikki oynada oching: birida yozganingiz ikkalasida ham ko'rinadi.
+
+- `ws.recv()` keyingi xabarni kutadi, aloqa uzilsa `none` beradi.
+- `ws.send(matn)` va `ws.json(qiymat)` faqat shu mijozga yuboradi.
+- `ws.join("chat")` mijozni mavzuga qo'shadi. `web.publish("chat", matn)` shu mavzudagi hammaga yuboradi, uni oddiy handler'dan ham, boshqa oqimdan ham chaqirish mumkin.
+- Kelgan matnni sahifaga `textContent` bilan qo'ying, `innerHTML` bilan emas: aks holda birovning skripti ishlab ketadi.
+- Kirgan foydalanuvchini handler boshida tekshiring: `let user = s.auth.user(r)?`. Boshqa saytdan ulanish o'zi rad etiladi.
+- Aloqa uzilishi oddiy hol (server yangilandi, telefon uxladi). Sahifa qayta ulanishi kerak: [examples/notes/public/app.js](../examples/notes/public/app.js) dagi `connect` ga qarang.
+
+Eng sodda va ishonchli usul: WebSocket'dan faqat "o'zgardi" degan xabar yuboring, sahifa esa yangi holatni oddiy so'rov bilan olsin. `examples/notes` shunday qiladi:
+
+```
+web.publish("notes {user}", "changed")
+```
+
+---
+
+## 21. Serverga chiqarish
+
+### 1. Yig'ish
+
+```
+raven build app.rv -o app
+```
+
+Serverga `app` faylini, `views` va `public` papkalarini ko'chiring. U yerda Raven kerak emas, faqat `libsqlite3` (`sqlite` ishlatsangiz) va `libcurl` (`http.get` ishlatsangiz) bo'lsin. Dastur `views` ni joriy papkadan qidiradi. Server tizimi o'z kompyuteringiznikidan eski bo'lsa, dasturni serverning o'zida yig'ing.
+
+### 2. Doim ishlab tursin: systemd
+
+`/etc/systemd/system/eslatma.service`:
+
+```ini
+[Unit]
+Description=Eslatmalar sayti
+After=network.target
+
+[Service]
+User=eslatma
+WorkingDirectory=/srv/eslatma
+ExecStart=/srv/eslatma/app
+Environment=PORT=8080
+Restart=always
+RestartSec=2
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=/srv/eslatma
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target
+```
+
+```
+sudo useradd --system eslatma
+sudo chown -R eslatma: /srv/eslatma
+sudo systemctl enable --now eslatma
+journalctl -u eslatma -f                 # so'rovlar va xatolar
+```
+
+`Restart=always` dastur yiqilsa yoki server qayta yonsa, uni o'zi ko'taradi. `systemctl restart eslatma` da boshlangan so'rovlar tugashiga 10 soniyagacha vaqt beriladi. Token va parollarni kodga emas, muhit o'zgaruvchisiga yozing.
+
+### 3. HTTPS: Caddy yoki nginx
+
+Dastur faqat `127.0.0.1` dan ulanishni qabul qiladi, tashqariga uni proksi chiqaradi. Eng osoni Caddy, sertifikatni o'zi oladi. `/etc/caddy/Caddyfile`:
+
+```
+sayt.uz {
+    request_body {
+        max_size 5MB
+    }
+    reverse_proxy 127.0.0.1:8080
+}
+```
+
+Kerakli sarlavhalar va WebSocket Caddy'da o'zi ishlaydi. nginx'da ularni yozish kerak:
+
+```nginx
+server {
+    listen 443 ssl;
+    server_name sayt.uz;
+    ssl_certificate /etc/letsencrypt/live/sayt.uz/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/sayt.uz/privkey.pem;
+    client_max_body_size 5m;
+
+    location / {
+        proxy_pass http://127.0.0.1:8080;
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection "upgrade";
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+}
+```
+
+- `X-Forwarded-For` bo'lmasa, hamma foydalanuvchi bitta IP bo'lib ko'rinadi va `web.allow` hammani birga cheklaydi.
+- `X-Forwarded-Proto` bo'lmasa, dastur HTTPS'ni bilmaydi va cookie himoyasi kuchsizroq bo'ladi.
+- `client_max_body_size` nginx'da odatda 1 MB. Uni `app.max_body` ga tenglang.
+- `Upgrade` va `Connection` qatorlari WebSocket uchun. Jim turgan aloqaga server har 20 soniyada ping yuboradi, shuning uchun proksi uni uzib qo'ymaydi.
+- Proksi boshqa kompyuterda bo'lsa, dasturda `app.host = "0.0.0.0"` va `app.proxies = ["10.0.0.5"]` (proksi manzili) yozing.
+
+### 4. Zaxira nusxa
+
+Ishlab turgan bazani oddiy `cp` bilan ko'chirmang, nusxa chala bo'lishi mumkin. To'g'risi:
+
+```
+sqlite3 notes.db "vacuum into 'nusxa-$(date +%F).db'"
+```
+
+Bu dastur ishlab turganda ham xavfsiz. Nusxa fayli oldindan bor bo'lsa, xato beradi, shuning uchun nomida sana bor. Buyruqni har kecha `cron` bilan bajaring, `uploads` papkasini ham qo'shing va nusxalarni boshqa kompyuterda saqlang.
+
+---
+
+## 22. Oqimlar
 
 `spawn` funksiyani parallel ishga tushiradi. Oqimlar kanal orqali gaplashadi:
 
@@ -1480,7 +2032,7 @@ fn main() {
 
 ---
 
-## 19. Telegram bot
+## 23. Telegram bot
 
 1. Telegram'da [@BotFather](https://t.me/BotFather) ga `/newbot` yozing va tokenni oling.
 2. Token parol kabi. Uni kodga yozmang, muhit o'zgaruvchisi orqali bering:

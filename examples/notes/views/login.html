@@ -1,0 +1,12 @@
+{% extends "base.html" %}
+{% block title %}Kirish{% end %}
+{% block main %}
+<form class="card narrow" method="post" action="/login">
+    <h1>Kirish</h1>
+    {% if error %}<p class="error" role="alert">{{ error }}</p>{% end %}
+    <label>Ism <input name="name" value="{{ name }}" autocomplete="username" required autofocus></label>
+    <label>Parol <input name="password" type="password" autocomplete="current-password" required></label>
+    <button>Kirish</button>
+    <p>Hisobingiz yo'qmi? <a href="/register">Ro'yxatdan o'ting</a></p>
+</form>
+{% end %}

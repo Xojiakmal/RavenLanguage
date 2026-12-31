@@ -39,6 +39,7 @@ raven salom.rv
 Boshqa buyruqlar:
 
 ```
+raven run --watch salom.rv       # fayl saqlansa, o'zi qayta ishga tushadi
 raven salom.rv a b c             # argumentlar bilan: args()
 raven build salom.rv -o salom    # alohida native dastur, keyin ./salom
 raven check salom.rv             # faqat tekshirish
@@ -47,10 +48,33 @@ raven fmt .                      # formatlash
 
 Birinchi qatori `#!/usr/bin/env raven` bo'lgan fayl `chmod +x` dan keyin o'zi ham ishga tushadi: `./salom.rv`.
 
+Sayt va API uchun `web` moduli: yo'llar, HTML shablonlar, formalar, kirish, fayl yuklash va WebSocket tayyor, alohida paket kerak emas.
+
+```
+import web
+
+struct Sum { a: int, b: int }
+
+fn hello(r: web.Req, s: int) -> Result[web.Reply] { return web.text(200, "Salom, {r.arg("ism")?}!") }
+
+fn add(r: web.Req, s: int) -> Result[web.Reply] {
+    let x: Sum = r.data()?
+    return web.json(200, {"natija": x.a + x.b})
+}
+
+fn main() -> Result[void] {
+    var app = web.app(0)
+    app.get("/salom/:ism", hello)
+    app.post("/qosh", add)
+    return app.run(8080)
+}
+```
+
 Web va bot namunalari ([examples](examples)); ular uchun tizimda `libcurl` va `libsqlite3` bo'lishi kerak:
 
 ```
 raven examples/api.rv                              # JSON API, http://localhost:8080/tasks
+(cd examples/notes && raven run --watch app.rv)    # to'liq sayt: kirish, eslatmalar, rasmlar, jonli yangilanish
 TELEGRAM_TOKEN=... raven examples/echo_bot.rv  # token @BotFather dan olinadi
 TELEGRAM_TOKEN=... raven examples/reminder_bot.rv  # eslatma boti: "10m choy", /list, /del 1
 ```
@@ -91,7 +115,7 @@ VS Code kengaytmasi va boshqa muharrirlar: [editors/vscode](editors/vscode). Til
 
 ## Hujjatlar
 
-- [docs/DARS.md](docs/DARS.md): **noldan dars**, 19 bob, mashqlar va javoblari bilan
+- [docs/DARS.md](docs/DARS.md): **noldan dars**, 23 bob, mashqlar va javoblari bilan
 - [docs/SPEC.md](docs/SPEC.md): til qoidalari
 - [docs/RESEARCH.md](docs/RESEARCH.md): qarorlar asosidagi tadqiqot
 - [tests/README.md](tests/README.md): testlar qanday ishlaydi
