@@ -1,0 +1,16 @@
+struct Counter { name: str, count: int }
+
+fn Counter.label(self) -> str {
+    return "{self.name}={self.count}"
+}
+
+fn Counter.add(inout self, n: int) {
+    self.count += n
+}
+
+fn main() {
+    var c = Counter(name: "hisob", count: 0)
+    c.add(5)
+    c.add(-2)
+    print(c.label())
+}

@@ -1,0 +1,6 @@
+/target/
+/compiler/target/
+/build/
+*.o
+.env
+.env.*

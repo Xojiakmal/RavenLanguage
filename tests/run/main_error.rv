@@ -1,0 +1,10 @@
+fn load(name: str) -> Result[str] {
+    return err("{name} topilmadi")
+}
+
+fn main() -> Result[void] {
+    print("boshlandi")
+    let text = load("config")?
+    print(text)
+    return ok()
+}

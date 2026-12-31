@@ -1,0 +1,2 @@
+some("b") Stack(items: ["a"])
+some(9) some("z") some(0.5)

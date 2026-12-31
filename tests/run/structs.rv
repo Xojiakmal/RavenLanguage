@@ -1,0 +1,10 @@
+struct Point { x: int, y: int }
+struct Line { from: Point, to: Point }
+
+fn main() {
+    var a = Line(from: Point(x: 0, y: 0), to: Point(x: 3, y: 4))
+    let b = a
+    a.to.x = 10
+    print(a)
+    print(b.to.x, a == b, b.from == Point(x: 0, y: 0))
+}

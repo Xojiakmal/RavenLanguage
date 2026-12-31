@@ -1,0 +1,2 @@
+Line(from: Point(x: 0, y: 0), to: Point(x: 10, y: 4))
+3 false true

@@ -1,0 +1,14 @@
+struct User { name: str, age: int }
+
+fn younger(a: User, b: User) -> bool { return a.age < b.age }
+
+fn main() {
+    var xs = [5, 2, 9, -1]
+    let ys = xs.sorted()
+    print(xs, ys)
+    xs.sort()
+    print(xs == ys, ["olma", "anor", "nok"].sorted())
+    var users = [User(name: "Ali", age: 30), User(name: "Vali", age: 20), User(name: "Gani", age: 30)]
+    users.sort_by(younger)
+    for u in users { print(u.name, u.age) }
+}

@@ -1,0 +1,20 @@
+struct Stack[T] { items: List[T] }
+
+fn Stack[T].push(inout self, v: T) { self.items.push(v) }
+fn Stack[T].pop(inout self) -> Option[T] { return self.items.pop() }
+
+fn largest[T: Ord](xs: List[T]) -> Option[T] {
+    var best = xs.get(0)?
+    for x in xs {
+        if x > best { best = x }
+    }
+    return some(best)
+}
+
+fn main() {
+    var s: Stack[str] = Stack(items: [])
+    s.push("a")
+    s.push("b")
+    print(s.pop(), s)
+    print(largest([3, 9, 4]), largest(["x", "z", "y"]), largest([0.5, 0.25]))
+}

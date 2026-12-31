@@ -1,0 +1,19 @@
+fn main() {
+    var sum = 0
+    for i in 0..5 { sum += i }
+    for i in 1..=5 { sum += i }
+    print(sum)
+    var n = 27
+    var steps = 0
+    while n != 1 {
+        n = if n % 2 == 0 { n / 2 } else { 3 * n + 1 }
+        steps += 1
+    }
+    print(steps)
+    for i in 0..10 {
+        if i % 2 == 0 { continue }
+        if i > 7 { break }
+        print(i)
+    }
+    for i in 5..2 { print("chiqmaydi", i) }
+}

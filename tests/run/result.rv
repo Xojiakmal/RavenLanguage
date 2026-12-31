@@ -1,0 +1,21 @@
+fn parse(s: str) -> Result[int] {
+    return match s.to_int() {
+        some(n) => ok(n)
+        none => err("son emas: {s}")
+    }
+}
+
+fn sum(parts: List[str]) -> Result[int] {
+    var total = 0
+    for p in parts { total += parse(p)? }
+    return ok(total)
+}
+
+fn main() {
+    for text in ["1,2,3", "4,x,6"] {
+        match sum(text.split(",")) {
+            ok(n) => print("jami", n)
+            err(e) => print("xato", e.message)
+        }
+    }
+}

@@ -1,0 +1,6 @@
+fn main() {
+    print(1.0, 0.1 + 0.2, 1.0 / 3.0)
+    print(float(7) / 2.0, int(3.99), int(-3.99))
+    print(sqrt(2.0), floor(2.7), ceil(2.1))
+    print(1.0e16, 1.5e-7, 1.0 / 0.0)
+}

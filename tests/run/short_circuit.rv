@@ -1,0 +1,10 @@
+fn yes(name: str) -> bool {
+    print(name)
+    return true
+}
+
+fn main() {
+    if false and yes("a") { print("xato") }
+    if true or yes("b") { print("or") }
+    if yes("c") and not false { print("and") }
+}

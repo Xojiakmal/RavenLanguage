@@ -1,0 +1,13 @@
+let limit = 3
+
+fn main() {
+    let a = 10
+    var b: int = a
+    b += 5
+    b *= 2
+    if true {
+        let a = "ichki"
+        print(a)
+    }
+    print(a, b, limit)
+}

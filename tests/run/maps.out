@@ -1,0 +1,7 @@
+{"olma": 4, "nok": 5, "uzum": 7} 3
+some(5) none 0 true
+some(5) none
+olma 4
+uzum 7
+["olma", "uzum"] [4, 7]
+{}

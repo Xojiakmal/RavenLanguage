@@ -1,0 +1,6 @@
+[7, 9, 3, 8, 1] 5
+some(1) 7 [9, 3, 8]
+some(9) none
+true some(2) [3, 8]
+[8, 3, 9, 0] true
+[] none

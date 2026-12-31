@@ -1,0 +1,6 @@
+fn main() {
+    let s = "o\u{2018}zbek ш"
+    print(s.len, s.chars().len)
+    print(s.chars()[1])
+    print("A".byte(0))
+}

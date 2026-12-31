@@ -1,0 +1,11 @@
+fn main() {
+    var a = [[1, 2], [3]]
+    var b = a
+    b[0].push(99)
+    b.push([4])
+    print(a)
+    print(b)
+    var m = {"k": a}
+    a[1][0] = 0
+    print(m["k"], a)
+}

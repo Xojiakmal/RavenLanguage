@@ -1,0 +1,16 @@
+enum Expr { num(int), add(Expr, Expr), mul(Expr, Expr) }
+
+fn eval(e: Expr) -> int {
+    return match e {
+        num(n) => n
+        add(num(0), b) => eval(b)
+        add(a, b) => eval(a) + eval(b)
+        mul(a, b) => eval(a) * eval(b)
+    }
+}
+
+fn main() {
+    let e = Expr.add(Expr.num(2), Expr.mul(Expr.num(3), Expr.num(4)))
+    print(eval(e), eval(Expr.add(Expr.num(0), e)))
+    print(e)
+}

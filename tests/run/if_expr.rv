@@ -1,0 +1,17 @@
+fn sign(n: int) -> str {
+    if n > 0 {
+        return "musbat"
+    } else if n < 0 {
+        return "manfiy"
+    } else {
+        return "nol"
+    }
+}
+
+fn main() {
+    print(sign(5), sign(-5), sign(0))
+    let a = 3
+    let b = 8
+    let big = if a > b { a } else { b }
+    print(big)
+}

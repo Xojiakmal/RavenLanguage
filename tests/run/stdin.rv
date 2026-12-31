@@ -1,0 +1,10 @@
+fn main() {
+    var total = 0
+    while true {
+        match input() {
+            some(line) => total += line.trim().to_int().or_else(0)
+            none => break
+        }
+    }
+    print(total)
+}

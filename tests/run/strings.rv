@@ -1,0 +1,10 @@
+fn main() {
+    let s = "  Raven tili  "
+    let t = s.trim()
+    print(t.len, t.upper(), t.lower())
+    print(t.replace("tili", "kuchli"), t.contains("ven"), t.starts_with("Ra"), t.ends_with("x"))
+    print(t.find("tili"), t.find("yoq"))
+    print("a,b,,c".split(","))
+    print(["x", "y", "z"].join("-"), "ab".repeat(3), t.slice(0, 5))
+    print("qator\tikki \"qo'shtirnoq\" \{qavs\}")
+}

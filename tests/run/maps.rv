@@ -1,0 +1,12 @@
+fn main() {
+    var m = {"olma": 3, "nok": 5}
+    m["uzum"] = 7
+    m["olma"] += 1
+    print(m, m.len)
+    print(m.get("nok"), m.get("anor"), m.get_or("anor", 0), m.has("uzum"))
+    print(m.remove("nok"), m.remove("nok"))
+    for k, v in m { print(k, v) }
+    print(m.keys(), m.values())
+    var empty: Map[int, str] = {}
+    print(empty)
+}
