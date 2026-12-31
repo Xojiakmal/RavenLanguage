@@ -25,14 +25,19 @@ pub fn parse(toks: Vec<Token>) -> (Vec<Decl>, Vec<Diag>) {
         }
         let start = p.i;
         p.depth = 0;
+        if p.eat("extern") {
+            match p.extern_block(&mut decls) {
+                Ok(()) => continue,
+                Err(d) => diags.push(d),
+            }
+            p.recover(start);
+            continue;
+        }
         match p.decl() {
             Ok(d) => decls.push(d),
             Err(d) => {
                 diags.push(d);
-                p.i = p.i.max(start + 1).min(p.toks.len() - 1);
-                while *p.peek() != Tok::Eof && !(p.span().col == 1 && p.at_decl()) {
-                    p.i += 1;
-                }
+                p.recover(start);
             }
         }
     }
@@ -124,7 +129,7 @@ impl Parser {
     }
 
     fn at_decl(&self) -> bool {
-        ["fn", "struct", "enum", "let"].iter().any(|k| self.is(k))
+        ["fn", "struct", "enum", "let", "import", "extern"].iter().any(|k| self.is(k))
     }
 
     fn ident(&mut self, what: &str) -> R<Name> {
@@ -147,7 +152,60 @@ impl Parser {
         r
     }
 
+    fn recover(&mut self, start: usize) {
+        self.i = self.i.max(start + 1).min(self.toks.len() - 1);
+        while *self.peek() != Tok::Eof && !(self.span().col == 1 && self.at_decl()) {
+            self.i += 1;
+        }
+    }
+
     // ---- E'lonlar ----
+
+    fn plain_str(&mut self, what: &str) -> R<Name> {
+        let span = self.span();
+        if let Tok::Str(parts) = self.peek() {
+            let s = match &parts[..] {
+                [] => String::new(),
+                [Part::Lit(s)] => s.clone(),
+                _ => return Err(err("E0107", span, format!("{what}: satrda `{{ifoda}}` bo'lmaydi"))),
+            };
+            self.next();
+            return Ok(Name { s, span });
+        }
+        self.unexpected(what)
+    }
+
+    /// `extern "C" "zlib.h" link "z" { fn ... }`
+    fn extern_block(&mut self, out: &mut Vec<Decl>) -> R<()> {
+        let abi = self.plain_str("`\"C\"`")?;
+        let ext = match abi.s.as_str() {
+            "C" => Abi::C,
+            "Raven" => Abi::Raven,
+            _ => return Err(err("E0114", abi.span, format!("noma'lum ABI `{}`: faqat `\"C\"` bor", abi.s))),
+        };
+        let header = if matches!(self.peek(), Tok::Str(_)) { Some(self.plain_str("sarlavha fayli")?) } else { None };
+        let mut libs = Vec::new();
+        if *self.peek() == Tok::Ident("link".into()) {
+            self.next();
+            libs.push(self.plain_str("kutubxona nomi")?);
+            while self.eat(",") {
+                libs.push(self.plain_str("kutubxona nomi")?);
+            }
+        }
+        out.push(Decl::Link { header, libs });
+        let fns = self.members(|p| {
+            p.expect("fn")?;
+            let f = p.fn_decl(Some(ext))?;
+            match (&f.owner, f.tparams.first(), f.params.iter().find(|a| a.inout)) {
+                (Some(n), _, _) => Err(err("E0114", n.span, "`extern` funksiya metod bo'la olmaydi")),
+                (_, Some(t), _) => Err(err("E0114", t.name.span, "`extern` funksiyada tip parametri bo'lmaydi")),
+                (_, _, Some(a)) => Err(err("E0114", a.name.span, "`extern` funksiyada `inout` bo'lmaydi")),
+                _ => Ok(f),
+            }
+        })?;
+        out.extend(fns.into_iter().map(Decl::Fn));
+        Ok(())
+    }
 
     fn decl(&mut self) -> R<Decl> {
         if self.eat("struct") {
@@ -181,16 +239,26 @@ impl Parser {
             self.end_stmt()?;
             return Ok(Decl::Const(name, ty, e));
         }
-        if self.is("import") || self.is("extern") {
-            return Err(err("E0109", self.span(), "`import` va `extern` hali qo'llab-quvvatlanmaydi"));
+        if self.eat("import") {
+            let mut path = vec![self.ident("modul nomi")?];
+            while self.eat("/") {
+                path.push(self.ident("modul nomi")?);
+            }
+            let mut name = path[path.len() - 1].clone();
+            if *self.peek() == Tok::Ident("as".into()) {
+                self.next();
+                name = self.ident("modul uchun nom")?;
+            }
+            self.end_stmt()?;
+            return Ok(Decl::Import(path, name));
         }
         if self.is("var") {
             return Err(err("E0109", self.span(), "global `var` yo'q: `let` konstanta yoki funksiya ichida `var` yozing"));
         }
         if self.eat("fn") {
-            return Ok(Decl::Fn(self.fn_decl()?));
+            return Ok(Decl::Fn(self.fn_decl(None)?));
         }
-        self.unexpected("`fn`, `struct`, `enum` yoki `let`")
+        self.unexpected("`import`, `extern`, `fn`, `struct`, `enum` yoki `let`")
     }
 
     fn type_name(&mut self) -> R<Name> {
@@ -241,7 +309,7 @@ impl Parser {
         })
     }
 
-    fn fn_decl(&mut self) -> R<FnDecl> {
+    fn fn_decl(&mut self, ext: Option<Abi>) -> R<FnDecl> {
         let mut name = self.ident("funksiya nomi")?;
         let mut tparams = self.tparams()?;
         let mut owner = None;
@@ -280,8 +348,8 @@ impl Parser {
             return Err(err("E0111", name.span, "metodning birinchi parametri `self` bo'lishi kerak"));
         }
         let ret = if self.eat("->") { Some(self.type_expr()?) } else { None };
-        let body = self.block()?;
-        Ok(FnDecl { name, owner, tparams, owner_tparams, params, ret, body })
+        let body = if ext.is_some() { Vec::new() } else { self.block()? };
+        Ok(FnDecl { name, owner, tparams, owner_tparams, params, ret, body, ext })
     }
 
     fn type_expr(&mut self) -> R<TypeExpr> {
@@ -297,7 +365,11 @@ impl Parser {
                 };
                 return Ok(TypeExpr { kind: TypeKind::Fn(ps, Box::new(ret)), span });
             }
-            let n = p.ident("tip")?;
+            let mut n = p.ident("tip")?;
+            if p.eat(".") {
+                let t = p.ident("tip nomi")?;
+                n.s = format!("{}.{}", n.s, t.s);
+            }
             let args = if p.eat("[") { p.comma_list("]", |p| p.type_expr())? } else { Vec::new() };
             Ok(TypeExpr { kind: TypeKind::Name(n.s, args), span })
         })
@@ -390,6 +462,9 @@ impl Parser {
         if self.eat("return") {
             let none = self.is("}") || matches!(self.peek(), Tok::Newline | Tok::Eof);
             return Ok(StmtKind::Return(if none { None } else { Some(self.expr()?) }));
+        }
+        if self.eat("spawn") {
+            return Ok(StmtKind::Spawn(self.expr()?));
         }
         if self.eat("break") {
             return Ok(StmtKind::Break);

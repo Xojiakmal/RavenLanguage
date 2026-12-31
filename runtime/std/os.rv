@@ -1,0 +1,27 @@
+// Muhit, vaqt va dasturdan chiqish.
+
+extern "Raven" "raven/os.h" {
+    fn _has_env(name: str) -> bool
+    fn _env(name: str) -> str
+    fn _time() -> float
+    fn _clock() -> float
+    fn _sleep(seconds: float) -> void
+    fn _exit(code: int) -> void
+}
+
+// Muhit o'zgaruvchisi.
+fn env(name: str) -> Option[str] {
+    if _has_env(name) { return some(_env(name)) }
+    return none
+}
+
+// 1970-yildan beri o'tgan soniyalar.
+fn time() -> float { return _time() }
+
+// Oraliqni o'lchash uchun soat: tizim vaqti o'zgarsa ham orqaga qaytmaydi.
+fn clock() -> float { return _clock() }
+
+fn sleep(seconds: float) { _sleep(seconds) }
+
+// Dasturni darhol tugatadi.
+fn exit(code: int) { _exit(code) }

@@ -1,0 +1,102 @@
+// JSON qiymatlari, matndan o'qish va matnga yozish.
+
+extern "Raven" "raven/json.h" {
+    fn _error() -> str
+    fn _parse(text: str) -> Json
+    fn _encode(j: Json) -> str
+}
+
+enum Json {
+    null
+    bool(bool)
+    int(int)
+    float(float)
+    str(str)
+    list(List[Json])
+    map(Map[str, Json])
+}
+
+// Matnni o'qiydi.
+fn parse(text: str) -> Result[Json] {
+    let j = _parse(text)
+    let e = _error()
+    if e != "" { return err(e) }
+    return ok(j)
+}
+
+// Bo'sh joysiz JSON matni.
+fn encode(j: Json) -> str { return _encode(j) }
+
+// Matndan to'g'ridan-to'g'ri kerakli tipga: `let u: User = json.decode(text)?`.
+fn decode[T: Json](text: str) -> Result[T] {
+    return _unjson(parse(text)?)
+}
+
+// Qiymatni kerakli tipga aylantiradi: `let u: User = j.to()?`.
+fn Json.to[T: Json](self) -> Result[T] { return _unjson(self) }
+
+// Kalit bo'yicha qiymat. Kalit yo'q yoki bu obyekt emas: `null`.
+fn Json.get(self, key: str) -> Json {
+    match self {
+        map(m) => { return m.get_or(key, Json.null) }
+        _ => { return Json.null }
+    }
+}
+
+// Ro'yxatning `i`-elementi. Yo'q bo'lsa `null`.
+fn Json.at(self, i: int) -> Json {
+    match self {
+        list(xs) => { return xs.get(i).or_else(Json.null) }
+        _ => { return Json.null }
+    }
+}
+
+fn Json.is_null(self) -> bool {
+    match self {
+        null => { return true }
+        _ => { return false }
+    }
+}
+
+fn Json.as_bool(self) -> Option[bool] {
+    match self {
+        bool(b) => { return some(b) }
+        _ => { return none }
+    }
+}
+
+fn Json.as_int(self) -> Option[int] {
+    match self {
+        int(n) => { return some(n) }
+        _ => { return none }
+    }
+}
+
+fn Json.as_float(self) -> Option[float] {
+    match self {
+        float(x) => { return some(x) }
+        int(n) => { return some(float(n)) }
+        _ => { return none }
+    }
+}
+
+fn Json.as_str(self) -> Option[str] {
+    match self {
+        str(s) => { return some(s) }
+        _ => { return none }
+    }
+}
+
+fn Json.as_list(self) -> Option[List[Json]] {
+    match self {
+        list(xs) => { return some(xs) }
+        _ => { return none }
+    }
+}
+
+fn Json.as_map(self) -> Option[Map[str, Json]] {
+    match self {
+        map(m) => { return some(m) }
+        _ => { return none }
+    }
+}

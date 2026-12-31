@@ -1,0 +1,81 @@
+// Telegram echo-bot: kelgan matnni o'ziga qaytaradi.
+// Ishga tushirish: TELEGRAM_TOKEN=... raven run examples/echo_bot.rv
+import http
+import json
+import os
+
+struct Chat { id: int }
+
+struct Message {
+    chat: Chat
+    text: Option[str]
+}
+
+struct Update {
+    update_id: int
+    message: Option[Message]
+}
+
+struct Reply {
+    ok: bool
+    result: Option[json.Json]
+    description: Option[str]
+}
+
+fn call(api: str, method: str, params: json.Json, timeout: float) -> Result[json.Json] {
+    let headers = {"Content-Type": "application/json"}
+    let r = http.request("POST", "{api}/{method}", headers, json.encode(params), timeout)?
+    let reply: Reply = json.decode(r.body)?
+    if not reply.ok { return err("{method}: {reply.description.or_else("noma'lum xato")}") }
+    return ok(reply.result.or_else(json.Json.null))
+}
+
+fn poll(api: str, offset: int) -> Result[List[Update]] {
+    let params: json.Json = {"offset": offset, "timeout": 30, "allowed_updates": ["message"]}
+    return call(api, "getUpdates", params, 40.0)?.to()
+}
+
+fn answer(api: str, m: Message) -> Result[json.Json] {
+    let text = match m.text {
+        some(t) => if t == "/start" { "Salom! Menga biror narsa yozing." } else { t }
+        none => "Hozircha faqat matnni tushunaman."
+    }
+    return call(api, "sendMessage", {"chat_id": m.chat.id, "text": text}, 15.0)
+}
+
+fn handle(api: str, u: Update) {
+    match u.message {
+        some(m) => {
+            match answer(api, m) {
+                ok(_) => print("javob ketdi: {m.chat.id}")
+                err(e) => print("yuborilmadi: {e.message}")
+            }
+        }
+        none => {}
+    }
+}
+
+fn main() -> Result[void] {
+    let token = os.env("TELEGRAM_TOKEN").or_else("")
+    if token == "" { return err("TELEGRAM_TOKEN berilmagan, uni @BotFather dan oling") }
+    let base = os.env("TELEGRAM_API").or_else("https://api.telegram.org")
+    let api = "{base}/bot{token}"
+    print("Bot ishga tushdi")
+    var offset = 0
+    while true {
+        match poll(api, offset) {
+            ok(updates) => {
+                for u in updates {
+                    // Keyingi so'rov shu xabargacha bo'lganini o'qilgan deb belgilaydi.
+                    offset = u.update_id + 1
+                    handle(api, u)
+                }
+            }
+            err(e) => {
+                print("uzilish: {e.message}")
+                os.sleep(3.0)
+            }
+        }
+    }
+    return ok()
+}

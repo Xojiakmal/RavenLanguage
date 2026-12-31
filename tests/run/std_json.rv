@@ -1,0 +1,39 @@
+import json
+
+enum Color {
+    red
+    green
+}
+
+struct User {
+    name: str
+    age: int
+    tags: List[str]
+    boss: Option[str]
+    color: Color
+    marks: Map[str, float]
+}
+
+fn main() -> Result[void] {
+    let u = User(name: "Ali \"x\"\n", age: 3, tags: ["a", "b"], boss: none, color: Color.green, marks: {"k": 1.5})
+    let j: json.Json = u
+    print(j)
+    print(json.encode({"a": 1, "b": [1, 2.5, "x", none, true], "u": u}))
+    let back: User = json.decode(json.encode(u))?
+    print(back == u, back)
+    print(json.parse("\{\"a\": [1, 2, \"\\ud83d\\ude00\\n\"]\}")?.get("a").at(2).as_str())
+    print(json.parse("[-9223372036854775808, 9223372036854775808, 1e2, 0.1, \"\\u0000\"]")?)
+
+    let a: Result[User] = json.decode("\{\"name\": \"x\", \"age\": \"3\"\}")
+    print(a)
+    let b: Result[List[User]] = json.decode("[\{\"name\": \"x\", \"age\": 3, \"tags\": [\"q\", 5]\}]")
+    print(b)
+    for bad in ["", "[1, 2", "[1,\n x]", "[1,]", "01", "1.", "nul", "\"\\x\"", "\"\t\"", "\"\\ud800\"", "\{\"a\" 1\}", "1 2"] {
+        match json.parse(bad) {
+            ok(v) => print("qabul qilindi: {v}")
+            err(e) => print(e.message)
+        }
+    }
+    print(json.parse("[".repeat(100000)).is_err())
+    return ok()
+}

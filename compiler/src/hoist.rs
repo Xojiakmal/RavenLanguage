@@ -43,7 +43,7 @@ impl<'a> Scan<'a> {
                 self.expr(p, rc);
                 self.expr(e, rc);
             }
-            TStmtKind::Expr(e) => self.expr(e, rc),
+            TStmtKind::Expr(e) | TStmtKind::Spawn(e) => self.expr(e, rc),
             TStmtKind::If(c, a, b) => {
                 self.expr(c, rc);
                 self.stmts(a, rc);

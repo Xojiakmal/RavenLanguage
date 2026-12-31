@@ -1,0 +1,9 @@
+import http
+import modules_lib/shape
+
+fn main() {
+    print(shape.unit()._w) // xato: E0216
+    let s = http.listen(0).unwrap()
+    print(s._id) // xato: E0216
+    let r = shape.Rect(_w: 1) // xato: E0216
+}

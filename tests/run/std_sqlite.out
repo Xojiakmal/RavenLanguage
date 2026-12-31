@@ -1,0 +1,24 @@
+1
+2
+3
+{"id":1,"name":"Ali","score":4.5,"ok":true}
+{"id":2,"name":"o'q\"","score":null,"ok":false}
+{"id":3,"name":"Vali","score":null,"ok":false}
+2 o'q" none
+3 Vali none
+err(Error(message: "sqlite: no such column: nope"))
+err(Error(message: "sqlite: so'rovda 1 ta parametr, 0 ta qiymat berildi"))
+err(Error(message: "sqlite: NOT NULL constraint failed: u.name"))
+err(Error(message: "sqlite: parametrlar bilan faqat bitta gap mumkin"))
+err(Error(message: "sqlite: `query` bitta gap oladi"))
+err(Error(message: "sqlite: so'rovda nol bayt bor"))
+ok([{"n":3}])
+err(Error(message: "sqlite: `query` bitta gap oladi"))
+err(Error(message: "sqlite: so'rov bo'sh"))
+err(Error(message: "x'00': BLOB ustun qo'llanmaydi, `hex(...)` bilan o'qing"))
+0
+3
+err(Error(message: "sqlite: baza yopilgan"))
+[{"a":"[1,2]","b":"{\"k\":1}"}]
+true
+tamom

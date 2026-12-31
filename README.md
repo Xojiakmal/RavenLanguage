@@ -26,6 +26,13 @@ cd compiler && cargo build --release
 ./target/release/raven check ../tests/run/hello.rv   # faqat tekshirish
 ```
 
+Web va bot namunalari ([examples](examples)); ular uchun tizimda `libcurl` va `libsqlite3` bo'lishi kerak:
+
+```
+raven run examples/api.rv                          # JSON API, http://localhost:8080/tasks
+TELEGRAM_TOKEN=... raven run examples/echo_bot.rv  # token @BotFather dan olinadi
+```
+
 `--debug` debugger uchun, `--sanitize` xotira xatolarini qidirish uchun, `raven emit` C kodni ko'rsatadi.
 
 ## Holat
@@ -36,8 +43,8 @@ cd compiler && cargo build --release
 | 1 | Lexer, parser, tip tekshirish | 30 namuna o'tadi, 50 xato dastur to'g'ri xato va qatorni beradi | tayyor |
 | 2 | C chiqarish va runtime | Namunalar kutilgan natijani beradi, ASan/UBSan toza | tayyor |
 | 3 | Tezlik darvozasi | 6 testda mediana C `-O2` dan ko'pi bilan 1.5 marta sekin | tayyor (1.08) |
-| 4 | HTTP, JSON, SQLite, C kutubxonalari | Telegram echo-bot va JSON API ishlaydi | navbatda |
-| 5 | Formatter, VS Code, LSP | Bitta haqiqiy bot Raven'da ishlaydi | |
+| 4 | HTTP, JSON, SQLite, C kutubxonalari | Telegram echo-bot va JSON API ishlaydi | tayyor (bot soxta Telegram serverida sinalgan) |
+| 5 | Formatter, VS Code, LSP | Bitta haqiqiy bot Raven'da ishlaydi | navbatda |
 
 ## Tezlik
 

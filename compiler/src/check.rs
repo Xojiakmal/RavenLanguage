@@ -18,6 +18,7 @@ struct Sig {
     tparams: Vec<TParamInfo>,
     params: Vec<(String, Type, bool)>,
     ret: Type,
+    file: u32,
 }
 
 /// O'rnatilgan metod imzosi.
@@ -49,14 +50,17 @@ struct Checker {
     methods: HashMap<(Head, String), usize>,
     consts: HashMap<String, (TKind, Type)>,
     diags: Vec<Diag>,
+    /// `json.Json`, agar `json` moduli yuklangan bo'lsa.
+    json: Option<usize>,
     f: FnState,
 }
 
 const BUILTIN_FNS: &[&str] = &[
     "print", "input", "args", "panic", "assert", "abs", "min", "max", "sqrt", "pow", "floor", "ceil", "sin", "cos",
     "wrap_add", "wrap_mul", "int", "float", "str", "some", "none", "ok", "err",
+    "channel", "_unjson",
 ];
-const BUILTIN_TYPES: &[&str] = &["List", "Map", "Option", "Result", "Error"];
+const BUILTIN_TYPES: &[&str] = &["List", "Map", "Option", "Result", "Error", "Channel", "Ptr"];
 
 pub fn check(decls: &[Decl]) -> Result<Program, Vec<Diag>> {
     let mut c = Checker {
@@ -71,6 +75,7 @@ pub fn check(decls: &[Decl]) -> Result<Program, Vec<Diag>> {
         methods: HashMap::new(),
         consts: HashMap::new(),
         diags: vec![],
+        json: None,
         f: FnState::default(),
     };
     c.declare(decls);
@@ -84,11 +89,11 @@ pub fn check(decls: &[Decl]) -> Result<Program, Vec<Diag>> {
     let main = c.fns.get("main").copied();
     match main {
         None if c.diags.is_empty() => {
-            c.diags.push(err("E0201", Span { line: 1, col: 1, len: 1 }, "`fn main()` topilmadi"))
+            c.diags.push(err("E0201", Span { file: 0, line: 1, col: 1, len: 1 }, "`fn main()` topilmadi"))
         }
         Some(m) => {
             let s = &c.sigs[m];
-            if !s.params.is_empty() || !s.tparams.is_empty() || !(s.ret == Type::Void || s.ret == result(Type::Void)) {
+            if bodies[m].ext.is_some() || !s.params.is_empty() || !s.tparams.is_empty() || !(s.ret == Type::Void || s.ret == result(Type::Void)) {
                 let msg = "`main` parametrsiz bo'ladi va hech narsa yoki `Result[void]` qaytaradi";
                 c.diags.push(err("E0202", bodies[m].name.span, msg));
             }
@@ -96,9 +101,25 @@ pub fn check(decls: &[Decl]) -> Result<Program, Vec<Diag>> {
         _ => {}
     }
     if c.diags.is_empty() {
-        Ok(Program { defs: c.defs, fns, main: main.unwrap() })
+        let mut links = Vec::new();
+        let mut k = 0;
+        for d in decls {
+            if let Decl::Fn(_) = d {
+                fns[k].link = links.len().max(1) - 1;
+                k += 1;
+            }
+            if let Decl::Link { header, libs } = d {
+                let abi = if header.as_ref().is_some_and(|h| h.s.starts_with("raven/")) { Abi::Raven } else { Abi::C };
+                links.push(Link {
+                    abi,
+                    header: header.as_ref().map(|h| h.s.clone()),
+                    libs: libs.iter().map(|l| l.s.clone()).collect(),
+                });
+            }
+        }
+        Ok(Program { defs: c.defs, fns, main: main.unwrap(), links, json: c.json, files: vec![] })
     } else {
-        c.diags.sort_by_key(|d| (d.span.line, d.span.col));
+        c.diags.sort_by_key(|d| (d.span.file, d.span.line, d.span.col));
         Err(c.diags)
     }
 }
@@ -119,7 +140,12 @@ impl Checker {
             let (name, head) = match d {
                 Decl::Struct(s) => {
                     let id = self.defs.structs.len();
-                    self.defs.structs.push(StructInfo { name: s.name.s.clone(), tparams: vec![], fields: vec![] });
+                    self.defs.structs.push(StructInfo {
+                        name: s.name.s.clone(),
+                        tparams: vec![],
+                        fields: vec![],
+                        file: s.name.span.file,
+                    });
                     (&s.name, Head::Struct(id))
                 }
                 Decl::Enum(e) => {
@@ -133,6 +159,9 @@ impl Checker {
                 self.error("E0203", name.span, format!("`{}` tipi allaqachon bor", name.s));
                 return;
             }
+        }
+        if let Some(Head::Enum(i)) = self.types.get("json.Json") {
+            self.json = Some(*i);
         }
         let (mut si, mut ei) = (1, 2);
         // Avval cheklovlar: maydon tiplari boshqa struct cheklovlariga tayanadi.
@@ -238,6 +267,7 @@ impl Checker {
                 Some(("Eq", _)) => Bound::Eq,
                 Some(("Ord", _)) => Bound::Ord,
                 Some(("Hash", _)) => Bound::Hash,
+                Some(("Json", _)) if self.json.is_some() => Bound::Json,
                 Some((other, span)) => {
                     self.error("E0206", span, format!("noma'lum cheklov `{other}`: `Eq`, `Ord` yoki `Hash` bo'ladi"));
                     Bound::None
@@ -345,7 +375,19 @@ impl Checker {
                 ty
             }
         };
-        self.sigs.push(Sig { name: f.name.s.clone(), tparams, params, ret });
+        if f.ext == Some(Abi::C) {
+            let plain = |t: &Type| matches!(t, Type::Int | Type::Float | Type::Bool | Type::Str | Type::Ptr | Type::Err);
+            for (p, t) in f.params.iter().zip(&params) {
+                if !plain(&t.1) {
+                    let msg = "C funksiyaga faqat `int`, `float`, `bool`, `str` va `Ptr` uzatiladi";
+                    self.error("E0217", p.name.span, msg);
+                }
+            }
+            if !plain(&ret) && ret != Type::Void {
+                self.error("E0217", f.name.span, "C funksiya faqat `int`, `float`, `bool`, `str` yoki `Ptr` qaytaradi");
+            }
+        }
+        self.sigs.push(Sig { name: f.name.s.clone(), tparams, params, ret, file: f.name.span.file });
     }
 
     // ---- Tiplar ----
@@ -359,8 +401,8 @@ impl Checker {
             TypeKind::Name(n, a) => (n.as_str(), a),
         };
         let want = match name {
-            "int" | "float" | "bool" | "str" | "void" => 0,
-            "List" => 1,
+            "int" | "float" | "bool" | "str" | "void" | "Ptr" => 0,
+            "List" | "Channel" => 1,
             "Map" => 2,
             _ => {
                 if let Some(i) = self.f.tparams.iter().position(|p| p.name == name) {
@@ -393,7 +435,9 @@ impl Checker {
             "bool" => Type::Bool,
             "str" => Type::Str,
             "void" => Type::Void,
+            "Ptr" => Type::Ptr,
             "List" => list(a.remove(0)),
+            "Channel" => Type::Chan(Box::new(a.remove(0))),
             "Map" => {
                 let k = a.remove(0);
                 Type::Map(Box::new(k), Box::new(a.remove(0)))
@@ -417,7 +461,7 @@ impl Checker {
     /// Tip argumentlari cheklovlarga mosligini tekshiradi.
     fn well_formed(&mut self, t: &Type, span: Span) {
         let (args, bounds): (Vec<Type>, Vec<Bound>) = match t {
-            Type::List(a) => (vec![(**a).clone()], vec![Bound::None]),
+            Type::List(a) | Type::Chan(a) => (vec![(**a).clone()], vec![Bound::None]),
             Type::Map(k, v) => (vec![(**k).clone(), (**v).clone()], vec![Bound::Hash, Bound::None]),
             Type::Struct(i, a) => (a.clone(), self.defs.structs[*i].tparams.iter().map(|p| p.bound).collect()),
             Type::Enum(i, a) => (a.clone(), self.defs.enums[*i].tparams.iter().map(|p| p.bound).collect()),
@@ -440,6 +484,7 @@ impl Checker {
             let what = match b {
                 Bound::Eq => "`==` bilan solishtirib bo'lmaydi",
                 Bound::Ord => "tartiblab bo'lmaydi (`Ord`)",
+                Bound::Json => "`Json` ga o'girib bo'lmaydi",
                 _ => "`Map` kaliti yoki `Hash` bo'la olmaydi",
             };
             self.error("E0302", span, format!("`{}` tipini {what}", self.show(&t)));
@@ -452,12 +497,23 @@ impl Checker {
         }
         match t {
             Type::Err | Type::Never | Type::Var(_) => true,
+            Type::Ptr => b == Bound::Eq,
+            Type::Chan(_) => false,
+            Type::Int | Type::Float | Type::Bool | Type::Str if b == Bound::Json => true,
+            Type::List(t) if b == Bound::Json => self.satisfies(t, b, seen),
+            Type::Map(k, v) if b == Bound::Json => {
+                matches!(**k, Type::Str | Type::Err | Type::Var(_)) && self.satisfies(v, b, seen)
+            }
+            Type::Enum(OPTION, a) if b == Bound::Json => self.satisfies(&a[0], b, seen),
+            Type::Enum(i, _) if b == Bound::Json => {
+                Some(*i) == self.json || self.defs.enums[*i].variants.iter().all(|v| v.1.is_empty())
+            }
             Type::Int | Type::Str => true,
             Type::Float => b != Bound::Hash,
             Type::Bool => b != Bound::Ord,
             Type::Param(i) => {
                 let have = self.f.tparams.get(*i).map_or(Bound::None, |p| p.bound);
-                have == b || (b == Bound::Eq && have != Bound::None)
+                have == b || (b == Bound::Eq && matches!(have, Bound::Ord | Bound::Hash))
             }
             Type::List(t) => b == Bound::Eq && self.satisfies(t, b, seen),
             Type::Map(_, v) => b == Bound::Eq && self.satisfies(v, b, seen),
@@ -517,7 +573,7 @@ impl Checker {
                 self.f.vars[*x] = Some(t);
                 true
             }
-            (Type::List(x), Type::List(y)) => self.unify(x, y),
+            (Type::List(x), Type::List(y)) | (Type::Chan(x), Type::Chan(y)) => self.unify(x, y),
             (Type::Map(k, v), Type::Map(l, w)) => self.unify(k, l) && self.unify(v, w),
             (Type::Struct(i, x), Type::Struct(j, y)) | (Type::Enum(i, x), Type::Enum(j, y)) => {
                 i == j && x.iter().zip(y).all(|(x, y)| self.unify(x, y))
@@ -549,7 +605,7 @@ impl Checker {
         for (v, span) in std::mem::take(&mut self.f.new_vars) {
             if matches!(self.resolve(&Type::Var(v)), Type::Var(_)) {
                 // Shu gapdagi xato tufayli aniqlanmagan bo'lsa, takror aytilmaydi.
-                if !self.diags.iter().any(|d| d.span.line == span.line) {
+                if !self.diags.iter().any(|d| d.span.loc() == span.loc()) {
                     self.error("E0303", span, "tip aniqlanmadi: uni yozib ko'rsating, masalan `var xs: List[int] = []`");
                 }
                 self.f.vars[v] = Some(Type::Err);
@@ -573,11 +629,11 @@ impl Checker {
         self.f.scopes.push(scope);
         let body = self.block(&f.body);
         let (name, ret) = (self.sigs[id].name.clone(), self.sigs[id].ret.clone());
-        if ret != Type::Void && ret != Type::Err && !diverges(&body) {
+        if f.ext.is_none() && ret != Type::Void && ret != Type::Err && !diverges(&body) {
             self.error("E0501", f.name.span, format!("`{name}` ning har bir yo'li `return` bilan tugashi kerak"));
         }
         let st = std::mem::take(&mut self.f);
-        TFn { name, params: f.params.len(), ret, locals: st.locals, body, vars: st.vars }
+        TFn { name, params: f.params.len(), ret, locals: st.locals, body, vars: st.vars, ext: f.ext, link: 0 }
     }
 
     fn bind(&mut self, n: &Name, ty: Type, mutable: bool) -> usize {
@@ -633,12 +689,13 @@ impl Checker {
             StmtKind::Assign(place, op, rhs) => {
                 let p = self.expr(place);
                 self.need_mutable(&p, place.span);
-                let mut r = self.expr(rhs);
-                if let Some(op) = op {
+                let r = if let Some(op) = op {
+                    let r = self.expr(rhs);
                     self.arith(*op, &p.ty, &r.ty, rhs.span);
+                    r
                 } else {
-                    self.fit(&p.ty, &mut r, rhs.span);
-                }
+                    self.want(rhs, &p.ty)
+                };
                 self.flush();
                 TStmtKind::Assign(p, *op, r)
             }
@@ -733,8 +790,25 @@ impl Checker {
                 if matches!(s.kind, StmtKind::Break) { TStmtKind::Break } else { TStmtKind::Continue }
             }
             StmtKind::Block(b) => TStmtKind::Block(self.block(b)),
+            StmtKind::Spawn(e) => {
+                let t = self.expr(e);
+                self.flush();
+                let bad = match &t.kind {
+                    TKind::Bad => None,
+                    TKind::Call(_, _, a) if a.iter().any(|a| matches!(a.kind, TKind::Ref(_))) => {
+                        Some("`spawn` qiymatlarni nusxalaydi, `inout` parametr bo'lmaydi")
+                    }
+                    TKind::Call(..) if t.ty == Type::Void => None,
+                    TKind::Call(..) => Some("`spawn` faqat qiymat qaytarmaydigan funksiyani ishga tushiradi: natijani `Channel` orqali bering"),
+                    _ => Some("`spawn` dan keyin funksiya chaqiruvi yoziladi: `spawn f(x)`"),
+                };
+                if let Some(msg) = bad {
+                    self.error("E0508", e.span, msg);
+                }
+                TStmtKind::Spawn(t)
+            }
         };
-        TStmt { kind, line: s.span.line }
+        TStmt { kind, line: s.span.loc() }
     }
 
     fn loop_body<T>(&mut self, f: impl FnOnce(&mut Self) -> T) -> T {
@@ -861,9 +935,73 @@ impl Checker {
     // ---- Ifodalar ----
 
     fn want(&mut self, e: &Expr, ty: &Type) -> TExpr {
+        if let Some(t) = self.json_literal(e, ty) {
+            return t;
+        }
         let mut t = self.expr(e);
         self.fit(ty, &mut t, e.span);
         t
+    }
+
+    /// Argument va maydon qiymati: `void` bo'lmaydi.
+    fn value_for(&mut self, e: &Expr, ty: &Type) -> TExpr {
+        if let Some(t) = self.json_literal(e, ty) {
+            return t;
+        }
+        let mut t = self.value(e);
+        self.fit(ty, &mut t, e.span);
+        t
+    }
+
+    fn is_json(&self, t: &Type) -> bool {
+        matches!(self.resolve(t), Type::Enum(i, _) if Some(i) == self.json)
+    }
+
+    /// `Json` kutilgan joydagi literal: elementlari har xil tipda bo'lishi mumkin.
+    fn json_literal(&mut self, e: &Expr, ty: &Type) -> Option<TExpr> {
+        let json = Type::Enum(self.json?, vec![]);
+        let ty = self.zonk(ty);
+        if !ty.any(&|t| *t == json) {
+            return None;
+        }
+        let line = e.span.loc();
+        match (&e.kind, &ty) {
+            (ExprKind::List(_) | ExprKind::Map(_), t) if *t == json => {
+                let (name, inner) = match &e.kind {
+                    ExprKind::List(_) => ("list", list(json.clone())),
+                    _ => ("map", Type::Map(Box::new(Type::Str), Box::new(json.clone()))),
+                };
+                let v = self.json_literal(e, &inner)?;
+                let i = self.defs.enums[self.json?].variants.iter().position(|v| v.0 == name)?;
+                Some(TExpr { kind: TKind::Variant(i, vec![v]), ty: json, line })
+            }
+            (ExprKind::List(es), Type::List(t)) => {
+                let v = es.iter().map(|e| self.value_for(e, t)).collect();
+                Some(TExpr { kind: TKind::List(v), ty, line })
+            }
+            (ExprKind::Map(kv), Type::Map(k, v)) => {
+                let kv = kv.iter().map(|(a, b)| (self.value_for(a, k), self.value_for(b, v))).collect();
+                Some(TExpr { kind: TKind::Map(kv), ty, line })
+            }
+            (ExprKind::Call(f, args), Type::Enum(id @ (OPTION | RESULT), a)) => {
+                let name = if *id == OPTION { "some" } else { "ok" };
+                match (&f.kind, &args[..]) {
+                    (ExprKind::Name(n), [Arg { name: None, amp: false, expr }]) if n == name && self.lookup(n).is_none() => {
+                        let v = self.value_for(expr, &a[0]);
+                        Some(TExpr { kind: TKind::Variant(0, vec![v]), ty, line })
+                    }
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    }
+
+    /// Boshqa moduldagi `_nom` ga murojaat.
+    fn private(&mut self, n: &Name, file: u32) {
+        if n.s.starts_with('_') && n.span.file != file {
+            self.error("E0216", n.span, format!("`{}` boshqa modulning ichki nomi", n.s));
+        }
     }
 
     /// `e` ning tipini `ty` ga moslaydi. `panic(..)` har qanday tip o'rniga turadi.
@@ -872,11 +1010,22 @@ impl Checker {
             e.ty = ty.clone();
             return true;
         }
+        if self.is_json(ty) && !self.is_json(&e.ty) && !matches!(self.resolve(&e.ty), Type::Var(_) | Type::Err | Type::Void) {
+            // `none` yoki `[]` ichidagi noma'lum tip ham `Json`.
+            let from = self.zonk(&e.ty);
+            for v in from.vars() {
+                self.unify(&Type::Var(v), ty);
+            }
+            self.f.bounds.push((from, Bound::Json, span));
+            let v = std::mem::replace(e, self.bad(span));
+            *e = TExpr { line: v.line, kind: TKind::Builtin("to_json", vec![v]), ty: ty.clone() };
+            return true;
+        }
         self.unify_at(ty, &e.ty, span)
     }
 
     fn bad(&self, span: Span) -> TExpr {
-        TExpr { kind: TKind::Bad, ty: Type::Err, line: span.line }
+        TExpr { kind: TKind::Bad, ty: Type::Err, line: span.loc() }
     }
 
     fn fail(&mut self, code: &'static str, span: Span, msg: impl Into<String>) -> TExpr {
@@ -886,7 +1035,7 @@ impl Checker {
 
     fn expr(&mut self, e: &Expr) -> TExpr {
         let sp = e.span;
-        let mk = |kind, ty| TExpr { kind, ty, line: sp.line };
+        let mk = |kind, ty| TExpr { kind, ty, line: sp.loc() };
         match &e.kind {
             ExprKind::Int(v) => mk(TKind::Int(*v), Type::Int),
             ExprKind::Float(v) => mk(TKind::Float(*v), Type::Float),
@@ -1081,14 +1230,14 @@ impl Checker {
 
     fn name(&mut self, n: &str, sp: Span) -> TExpr {
         if let Some(id) = self.lookup(n) {
-            return TExpr { kind: TKind::Local(id), ty: self.f.locals[id].ty.clone(), line: sp.line };
+            return TExpr { kind: TKind::Local(id), ty: self.f.locals[id].ty.clone(), line: sp.loc() };
         }
         if let Some((k, t)) = self.consts.get(n) {
-            return TExpr { kind: k.clone(), ty: t.clone(), line: sp.line };
+            return TExpr { kind: k.clone(), ty: t.clone(), line: sp.loc() };
         }
         if n == "none" {
             let t = self.fresh(sp);
-            return TExpr { kind: TKind::Variant(1, vec![]), ty: option(t), line: sp.line };
+            return TExpr { kind: TKind::Variant(1, vec![]), ty: option(t), line: sp.loc() };
         }
         if let Some(&id) = self.fns.get(n) {
             let s = &self.sigs[id];
@@ -1097,7 +1246,7 @@ impl Checker {
             }
             let ty = Type::Fn(s.params.iter().map(|p| p.1.clone()).collect(), Box::new(s.ret.clone()));
             let targs = self.instantiate(id, sp);
-            return TExpr { kind: TKind::FnRef(id, targs.clone()), ty: ty.subst(&targs), line: sp.line };
+            return TExpr { kind: TKind::FnRef(id, targs.clone()), ty: ty.subst(&targs), line: sp.loc() };
         }
         if BUILTIN_FNS.contains(&n) {
             return self.fail("E0311", sp, format!("`{n}` ni faqat chaqirish mumkin"));
@@ -1136,10 +1285,11 @@ impl Checker {
             return self.variant(id, n, &[], false);
         }
         let b = self.expr(base);
-        let line = n.span.line;
+        let line = n.span.loc();
         match self.resolve(&b.ty) {
             Type::Struct(i, args) => {
                 if let Some(k) = self.defs.structs[i].fields.iter().position(|f| f.0 == n.s) {
+                    self.private(n, self.defs.structs[i].file);
                     let ty = self.defs.structs[i].fields[k].1.subst(&args);
                     return TExpr { kind: TKind::Field(Box::new(b), k), ty, line };
                 }
@@ -1174,7 +1324,7 @@ impl Checker {
             return self.fail("E0507", n.span, format!("`{}` variantiga qavs kerak emas", n.s));
         }
         let a = self.args(&n.s, args, &tys, n.span);
-        TExpr { kind: TKind::Variant(i, a), ty: Type::Enum(id, targs), line: n.span.line }
+        TExpr { kind: TKind::Variant(i, a), ty: Type::Enum(id, targs), line: n.span.loc() }
     }
 
     /// Oddiy (inout'siz, nomsiz) argumentlar.
@@ -1197,8 +1347,13 @@ impl Checker {
             if let Some(n) = &a.name {
                 self.error("E0313", n.span, "nomli argument faqat struct qurishda yoziladi");
             }
-            let mut v = self.value(&a.expr);
-            self.fit(ty, &mut v, a.expr.span);
+            let mut v = if a.amp {
+                let v = self.value(&a.expr);
+                self.unify_at(ty, &v.ty, a.expr.span);
+                v
+            } else {
+                self.value_for(&a.expr, ty)
+            };
             if *inout != a.amp {
                 let msg = if *inout { "`inout` parametr uchun `&` yozing" } else { "bu parametr `inout` emas, `&` ortiqcha" };
                 self.error("E0403", a.expr.span, msg);
@@ -1229,7 +1384,7 @@ impl Checker {
     }
 
     fn call(&mut self, f: &Expr, args: &[Arg], sp: Span) -> TExpr {
-        let line = sp.line;
+        let line = sp.loc();
         match &f.kind {
             ExprKind::Name(n) if self.lookup(n).is_none() => {
                 if let Some(&id) = self.fns.get(n) {
@@ -1288,7 +1443,7 @@ impl Checker {
         }
         all.extend(self.args_inout(&name, args, &tys, sp));
         self.exclusive(&all, sp);
-        TExpr { kind: TKind::Call(id, targs, all), ty: ret, line: sp.line }
+        TExpr { kind: TKind::Call(id, targs, all), ty: ret, line: sp.loc() }
     }
 
     fn struct_lit(&mut self, id: usize, args: &[Arg], sp: Span) -> TExpr {
@@ -1301,19 +1456,21 @@ impl Checker {
         }
         let mut out: Vec<(usize, TExpr)> = Vec::new();
         for a in args {
-            let mut v = self.value(&a.expr);
             let Some(n) = &a.name else {
+                self.value(&a.expr);
                 self.error("E0313", a.expr.span, format!("maydon nomini yozing: `{}(maydon: qiymat)`", s.name));
                 continue;
             };
             let Some(k) = s.fields.iter().position(|f| f.0 == n.s) else {
+                self.value(&a.expr);
                 self.error("E0213", n.span, format!("`{}` da `{}` maydoni yo'q", s.name, n.s));
                 continue;
             };
             if out.iter().any(|o| o.0 == k) {
                 self.error("E0203", n.span, format!("`{}` maydoni ikki marta berilgan", n.s));
             }
-            self.fit(&s.fields[k].1.subst(&targs), &mut v, a.expr.span);
+            self.private(n, s.file);
+            let v = self.value_for(&a.expr, &s.fields[k].1.subst(&targs));
             out.push((k, v));
         }
         let missing: Vec<_> =
@@ -1321,7 +1478,7 @@ impl Checker {
         if !missing.is_empty() && args.iter().all(|a| a.name.is_some()) {
             self.error("E0315", sp, format!("`{}` uchun maydon yetishmaydi: {}", s.name, missing.join(", ")));
         }
-        TExpr { kind: TKind::Struct(out), ty: Type::Struct(id, targs), line: sp.line }
+        TExpr { kind: TKind::Struct(out), ty: Type::Struct(id, targs), line: sp.loc() }
     }
 
     fn method(&mut self, base: &Expr, n: &Name, args: &[Arg]) -> TExpr {
@@ -1341,16 +1498,18 @@ impl Checker {
         };
         if let Some(h) = head {
             if let Some(&id) = self.methods.get(&(h, n.s.clone())) {
+                self.private(n, self.sigs[id].file);
                 return self.call_fn(id, Some(b), args, n.span);
             }
             if let Type::Struct(i, a) = &ty
                 && let Some(k) = self.defs.structs[*i].fields.iter().position(|f| f.0 == n.s)
             {
+                self.private(n, self.defs.structs[*i].file);
                 let fty = self.defs.structs[*i].fields[k].1.subst(a);
                 if let Type::Fn(ps, r) = self.resolve(&fty) {
-                    let callee = TExpr { kind: TKind::Field(Box::new(b), k), ty: fty, line: n.span.line };
+                    let callee = TExpr { kind: TKind::Field(Box::new(b), k), ty: fty, line: n.span.loc() };
                     let a = self.args(&n.s, args, &ps, n.span);
-                    return TExpr { kind: TKind::CallPtr(Box::new(callee), a), ty: *r, line: n.span.line };
+                    return TExpr { kind: TKind::CallPtr(Box::new(callee), a), ty: *r, line: n.span.loc() };
                 }
             }
         }
@@ -1372,11 +1531,11 @@ impl Checker {
         let recv = if sig.mutates { TExpr { kind: TKind::Ref(Box::new(b)), ty: bty, line } } else { b };
         let mut all = vec![recv];
         all.extend(self.args(&n.s, args, &sig.params, n.span));
-        TExpr { kind: TKind::Builtin(name, all), ty: sig.ret, line: n.span.line }
+        TExpr { kind: TKind::Builtin(name, all), ty: sig.ret, line: n.span.loc() }
     }
 
     fn builtin_fn(&mut self, n: &str, args: &[Arg], sp: Span) -> TExpr {
-        let line = sp.line;
+        let line = sp.loc();
         let name = BUILTIN_FNS.iter().find(|b| **b == n).unwrap();
         let simple = |c: &mut Self, tys: &[Type], ret: Type| {
             let a = c.args(n, args, tys, sp);
@@ -1384,6 +1543,16 @@ impl Checker {
         };
         use Type::*;
         match n {
+            "channel" => {
+                let t = self.fresh(sp);
+                simple(self, &[Int], Chan(Box::new(t)))
+            }
+            "_unjson" => {
+                let Some(j) = self.json else { return self.fail("E0212", sp, "`_unjson` topilmadi") };
+                let t = self.fresh(sp);
+                self.f.bounds.push((t.clone(), Bound::Json, sp));
+                simple(self, &[Enum(j, vec![])], result(t))
+            }
             "input" => simple(self, &[], option(Str)),
             "args" => simple(self, &[], list(Str)),
             "panic" => simple(self, &[Str], Never),
@@ -1502,6 +1671,20 @@ fn builtin_method(ty: &Type, name: &str) -> Option<(&'static str, BSig)> {
             "to_float" => sig("to_float", false, vec![], option(Float)),
             _ => None,
         },
+        Ptr => match name {
+            "is_null" => sig("is_null", false, vec![], Bool),
+            _ => None,
+        },
+        Chan(t) => {
+            let e = (**t).clone();
+            match name {
+                "send" => sig("send", false, vec![e], Void),
+                "recv" => sig("recv", false, vec![], option(e)),
+                "try_recv" => sig("try_recv", false, vec![], option(e)),
+                "close" => sig("close", false, vec![], Void),
+                _ => None,
+            }
+        }
         List(t) => {
             let e = (**t).clone();
             match name {

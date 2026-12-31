@@ -1,7 +1,7 @@
 //! Tipli daraxt (IR): nomlar hal qilingan, har ifodaning tipi ma'lum.
 //! Generik funksiya bir marta saqlanadi, nusxalar C chiqarishda yaratiladi.
 
-pub use crate::ast::{BinOp, UnOp};
+pub use crate::ast::{Abi, BinOp, UnOp};
 use crate::types::{Defs, Type};
 
 #[derive(Clone, Debug)]
@@ -70,6 +70,8 @@ pub enum TStmtKind {
     ForIn(usize, Option<usize>, TExpr, Vec<TStmt>),
     Match(TExpr, Vec<(TPat, Vec<TStmt>)>),
     Return(Option<TExpr>),
+    /// Yangi oqim: ichida `TKind::Call`.
+    Spawn(TExpr),
     Break,
     Continue,
     Block(Vec<TStmt>),
@@ -92,12 +94,26 @@ pub struct TFn {
     pub body: Vec<TStmt>,
     /// Tip o'zgaruvchilarining yechimlari.
     pub vars: Vec<Option<Type>>,
+    pub ext: Option<Abi>,
+    /// `extern` funksiya uchun `Program::links` dagi o'rni.
+    pub link: usize,
+}
+
+/// `extern` blokining sarlavhasi va kutubxonalari.
+pub struct Link {
+    pub abi: Abi,
+    pub header: Option<String>,
+    pub libs: Vec<String>,
 }
 
 pub struct Program {
     pub defs: Defs,
     pub fns: Vec<TFn>,
     pub main: usize,
+    pub links: Vec<Link>,
+    pub json: Option<usize>,
+    /// Fayl nomlari, `Span::file` tartibida.
+    pub files: Vec<String>,
 }
 
 impl TExpr {

@@ -6,7 +6,7 @@ Til qoidalarining yagona manbai. Kompilyator va hujjat farq qilsa, avval shu fay
 
 - Fayl: UTF-8, kengaytma `.rv`. Izoh: `//` dan qator oxirigacha.
 - Nom: `[A-Za-z_][A-Za-z0-9_]*`. Tiplar katta harf bilan boshlanadi (o'rnatilgan `int float bool str void` dan tashqari).
-- Kalit so'zlar: `fn struct enum let var if else while for in match return break continue and or not true false inout self import extern`.
+- Kalit so'zlar: `fn struct enum let var if else while for in match return break continue and or not true false inout self import extern spawn`.
 - `int` literali: `42`, `1_000_000`, `0xff`, `0b101`. `float` literali: `1.0`, `2.5e-3` (nuqta yoki `e` shart).
 - Satr: `"..."`, qochirishlar: `\n \t \r \\ \" \{ \} \u{1F600}`. `{ifoda}` qiymatni satrga qo'yadi; ifoda bir qatorda bo'ladi va ichida yana satr bo'lishi mumkin.
 - Gap qator oxirida tugaydi. Qator quyidagi hollarda davom etadi: `( )` yoki `[ ]` ichida; qator binar operator, `,` yoki `->` bilan tugasa; keyingi qator `.` bilan boshlansa. `;` yo'q.
@@ -24,6 +24,8 @@ Til qoidalarining yagona manbai. Kompilyator va hujjat farq qilsa, avval shu fay
 | `Option[T]` | `some(x)` yoki `none` |
 | `Result[T]` | `ok(x)` yoki `err("xabar")`; xato tipi `Error`, maydoni `message: str` |
 | `fn(A, B) -> R` | Nomli funksiyaga havola |
+| `Channel[T]` | Oqimlar orasidagi navbat (9.3) |
+| `Ptr` | C kutubxonasidan kelgan ko'rsatkich (9.2) |
 | `void` | Qiymat yo'q |
 
 - Tiplar orasida yashirin aylantirish yo'q: `1 + 1.0` xato. Aylantirish: `float(i)`, `int(f)` (nolga qarab kesadi, sig'masa panic), `str(x)`.
@@ -58,6 +60,7 @@ fn Stack[T].push(inout self, v: T) { self.items.push(v) }
 | `Eq` | `== !=` | funksiya tipidan boshqa hammasi, tarkibi `Eq` bo'lsa |
 | `Ord` | `< <= > >=`, saralash | `int float str` |
 | `Hash` | `Map` kaliti | `int bool str` va tarkibi `Hash` bo'lgan struct/enum |
+| `Json` | `json.decode`, `json.Json` ga o'tish (`import json` kerak) | `int float bool str json.Json`, shulardan tuzilgan `List`, `Option`, `Map[str, ...]`, struct va qiymatsiz variantli enum |
 
 Struct va enum parametrlari ham cheklov oladi: `struct Set[T: Hash] { m: Map[T, bool] }`. Cheklovsiz `T` ni faqat uzatish, saqlash va satrga aylantirish mumkin.
 
@@ -141,9 +144,108 @@ match shape {
 - Kompilyator xatosi: `E` kodi, o'zbekcha matn, `fayl:qator:ustun` va kod parchasi. Kodlar barqaror, matn o'zgarishi mumkin.
 - Generik funksiya o'zini tobora kattaroq tip bilan chaqirsa (`f([x])`), kompilyator E0601 beradi.
 
-## 9. Keyingi bosqich (4)
+## 9. Modullar, C, oqimlar va standart kutubxona
 
-`import` va modullar, `extern "C"`, `fs`, `json`, `http`, `sqlite`, `spawn` va kanallar. Qoidalari 3-bosqich natijasidan keyin yoziladi.
+### 9.1. Modullar
+
+```
+import json                  // standart modul
+import lib/geo/shape         // shu fayl yonidagi lib/geo/shape.rv
+import other/shape as s2
+```
+
+- `import` lar fayl boshida turadi. Har `.rv` fayl modul, nomi yo'lning oxirgi qismi. Yo'l import qilayotgan fayl papkasidan hisoblanadi.
+- Modul a'zosi doim nomi bilan yoziladi: `shape.area(r)`, `shape.Rect(w: 1, h: 2)`, tip `shape.Rect`. `match` da variant prefikssiz.
+- `_` bilan boshlangan nom, maydon va metod faqat o'z modulida ko'rinadi.
+- Modullar bir-birini aylanma import qila oladi. Asosiy faylni import qilib bo'lmaydi.
+
+### 9.2. C kutubxonalari
+
+```
+extern "C" "zlib.h" link "z" {
+    fn crc32(start: int, data: str, n: int) -> int
+}
+extern "C" link "m" { fn cbrt(x: float) -> float }
+```
+
+- Sarlavha (`./` bilan boshlansa, shu fayl yonidan) va `link` ixtiyoriy. Sarlavha bo'lsa, C kompilyatori tiplarni o'zi moslaydi. Bo'lmasa, prototip Raven tiplaridan olinadi: `int` = `int64_t`, `float` = `double`, `bool`, `str` = `const char*`, `Ptr` = `void*`. C `int` qaytaradigan funksiyaga sarlavha bering.
+- Faqat shu besh tip uzatiladi va qaytariladi. Qaytgan `char*` nusxalanadi, `NULL` bo'sh satr bo'ladi.
+- `Ptr` faqat saqlanadi, uzatiladi va `is_null()` bilan tekshiriladi. C tomondagi xotira xavfsizligi dasturchi zimmasida.
+
+### 9.3. Oqimlar va kanallar
+
+```
+fn work(jobs: Channel[int], done: Channel[int]) {
+    done.send(jobs.recv().or_else(0) * 2)
+}
+fn main() {
+    let jobs: Channel[int] = channel(10)
+    let done: Channel[int] = channel(10)
+    spawn work(jobs, done)
+    jobs.send(21)
+    print(done.recv())        // some(42)
+}
+```
+
+- `spawn f(x)` qiymat qaytarmaydigan funksiyani alohida tizim oqimida ishga tushiradi. Argumentlar to'liq nusxalanadi, umumiy xotira yo'q, shuning uchun data race bo'lmaydi.
+- `channel(n)` n o'rinli navbat. `Channel` nusxalari bitta navbatni ko'rsatadi. Yuborilgan qiymat ham nusxalanadi.
+- `send(x)` joy bo'lguncha, `recv() -> Option[T]` qiymat kelguncha kutadi. `try_recv()` kutmaydi. `close()` dan keyin `recv` qolgan qiymatlarni, so'ng `none` beradi; `send` panic.
+- Boshqa oqim qolmagan paytda abadiy kutish panic beradi (bir soniyagacha kechikishi mumkin). Bir necha oqim bir-birini kutib qolsa, aniqlanmaydi.
+- Istalgan oqimdagi panic butun dasturni to'xtatadi. `main` tugasa, qolgan oqimlar ham to'xtaydi.
+
+### 9.4. `json`
+
+- `json.Json`: `null bool(bool) int(int) float(float) str(str) list(List[Json]) map(Map[str, Json])`.
+- `Json` kutilgan joyda literal va mos qiymat o'zi aylanadi: `req.json(200, {"id": 1, "user": u, "tags": ["a", none]})`. Tiplar orasidagi yagona yashirin aylantirish shu.
+- `json.parse(matn) -> Result[Json]`, `json.encode(j) -> str`, `json.decode(matn) -> Result[T]`: tip kutilayotgan joydan olinadi, `let u: User = json.decode(s)?`. Xatoda joyi aytiladi: `tags[1]: satr kutilgan, bu yerda int`.
+- `decode` da ortiqcha maydonlar tashlab yuboriladi, `Option` maydon bo'lmasa `none`, boshqasi bo'lmasa xato.
+- Metodlar: `to() -> Result[T]`, `get(kalit)` va `at(i)` (topilmasa `null`), `is_null() as_bool() as_int() as_float() as_str() as_list() as_map()` (`Option` qaytaradi).
+- `int` ga sig'magan son `float` bo'ladi. Ichma-ichlik chegarasi 512.
+
+### 9.5. `fs`, `os`
+
+- `fs`: `read(yo'l) -> Result[str]`, `write append rename mkdir remove` (`Result[void]`), `list(yo'l) -> Result[List[str]]`, `exists`, `is_dir`. Faqat matn: noto'g'ri UTF-8 baytlar U+FFFD bo'ladi.
+- `os`: `env(nom) -> Option[str]`, `time()` (Unix vaqti, soniya), `clock()` (o'lchash uchun, orqaga yurmaydi), `sleep(soniya)`, `exit(kod)`.
+
+### 9.6. `http`
+
+Server:
+
+```
+let srv = http.listen(8080)?
+while true {
+    let req = srv.next()
+    if req.path == "/" { req.text(200, "salom") } else { req.text(404, "yo'q") }
+}
+```
+
+- `listen(port)` faqat shu kompyuterdan ulanishni qabul qiladi, `listen_on("0.0.0.0", port)` hammadan. `port()` haqiqiy port (`listen(0)` bo'shini tanlaydi), `close()`.
+- `next()` tayyor so'rovni kutadi. Bir necha oqim bitta `Server` da `next()` chaqirsa, so'rovlar ular orasida taqsimlanadi. Yopilgan serverda panic.
+- `Request` maydonlari: `method path query headers body`. `path` va `query` `%XX` dan ochilgan, sarlavha nomlari kichik harfda. Metodlar: `header(nom)`, `param(nom)` (`Option[str]`), `data() -> Result[Json]`.
+- Javob: `text(kod, matn)`, `html(kod, matn)`, `json(kod, qiymat)`, `send(kod, sarlavhalar, tana)`. Har so'rovga bittasi, boshqa oqimdan ham mumkin; ikkinchisi e'tiborsiz qoladi. 10 daqiqada javob berilmasa, mijozga 504 ketadi.
+- Bir necha `Set-Cookie` bitta qiymatda `\n` bilan ajratiladi, javobda ham, mijozda ham.
+- Chegaralar: sarlavhalar 64 KB, tana 10 MB, 10 000 ulanish; sarlavha 30 soniyada kelishi kerak. TLS va HTTP/2 yo'q: internetga nginx yoki Caddy orqasida chiqaring.
+
+Mijoz (tizimdagi `libcurl` ishlatiladi, HTTPS sertifikati tekshiriladi):
+
+- `http.get(url)`, `http.post(url, json)`, `http.request(usul, url, sarlavhalar, tana, timeout)`; hammasi `Result[Response]`. `Response`: `status headers body`, `data() -> Result[Json]`.
+- 4xx va 5xx xato emas, `status` da ko'rinadi. Yo'naltirishlar kuzatiladi (10 tagacha; libcurl 8.13 dan eski bo'lsa, `GET`, `HEAD`, `POST` dan boshqasida kuzatilmaydi). `get` va `post` ning umumiy vaqti 60 soniya. Javob 100 MB gacha.
+- Server ham, mijoz ham matn bilan ishlaydi: tanadagi noto'g'ri UTF-8 U+FFFD bo'ladi, rasm kabi baytlar buziladi.
+
+### 9.7. `sqlite`
+
+```
+let db = sqlite.open("app.db")?
+db.exec("insert into users(name) values(?)", ["Ali"])?
+let users: List[User] = db.select("select id, name from users where id > ?", [0])?
+```
+
+- Tizimdagi `libsqlite3` ishlatiladi. `:memory:` xotiradagi baza.
+- `exec(sql, qiymatlar) -> Result[int]` (o'zgargan qatorlar), `query -> Result[List[Json]]`, `select -> Result[List[T]]`, `last_id()`, `close()`. Qiymatlarni doim `?` orqali bering. Parametrsiz `exec` bir nechta gapni qabul qiladi.
+- `List` va `Map` qiymati JSON matni bo'lib saqlanadi. `BOOLEAN` deb e'lon qilingan ustun `bool` bo'lib o'qiladi. `BLOB` o'qilmaydi, `hex(ustun)` ishlating.
+- `Db` ni oqimlarga uzatish mumkin, so'rovlar navbat bilan bajariladi. Tranzaksiya va `last_id()` ulanish bo'yicha umumiy: ko'p oqimda har oqim o'z `Db` sini ochgani yaxshi.
+
+`Server`, `Db` va `Channel` qiymat semantikasidan istisno: nusxalari bitta narsani ko'rsatadi. `close()` dan keyin ishlatish xavfsiz: xato yoki panic bo'ladi.
 
 ## 10. v1 da yo'q
 

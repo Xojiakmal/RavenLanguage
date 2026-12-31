@@ -1,0 +1,9 @@
+fn f(x: int) -> int { return x }
+
+fn g(x: int) { }
+
+fn main() {
+    spawn 1 // xato: E0508
+    spawn f(1) // xato: E0508
+    spawn g("a") // xato: E0301
+}

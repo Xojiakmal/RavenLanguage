@@ -1,0 +1,14 @@
+extern "C" "stdlib.h" {
+    fn atoi(s: str) -> int
+}
+
+extern "C" link "m" {
+    fn hypot(x: float, y: float) -> float
+    fn getenv(name: str) -> str
+    fn fopen(path: str, mode: str) -> Ptr
+}
+
+fn main() {
+    print(atoi("42x"), hypot(3.0, 4.0), getenv("RAVEN_YOQ") == "")
+    print(fopen("/yoq/a", "r").is_null())
+}

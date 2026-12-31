@@ -1,0 +1,5 @@
+import modules_lib/shape
+
+fn main() {
+    print(shape._make(1)) // xato: E0216
+}

@@ -1,0 +1,21 @@
+import fs
+import os
+
+fn main() -> Result[void] {
+    let dir = "/tmp/raven-fs-{os.time()}-{os.clock()}"
+    fs.mkdir(dir)?
+    let f = "{dir}/a.txt"
+    fs.write(f, "bir\n")?
+    fs.append(f, "ikki")?
+    print(fs.read(f)?.split("\n"))
+    fs.rename(f, "{dir}/b.txt")?
+    print(fs.exists(f), fs.exists("{dir}/b.txt"), fs.is_dir(dir))
+    print(fs.list(dir)?)
+    print(fs.remove(dir).is_err())
+    fs.remove("{dir}/b.txt")?
+    fs.remove(dir)?
+    print(fs.exists(dir), fs.read("/yoq/a"))
+    print(os.env("RAVEN_YOQ"), os.time() > 1.0)
+    os.exit(3)
+    return ok()
+}

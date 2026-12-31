@@ -3,7 +3,7 @@
 // h == 0: o'chirilgan yozuv. idx da 0: bo'sh, 0xFFFFFFFF: o'chirilgan.
 typedef struct { uint64_t h; @KT k; @VT v; } Ent_@M;
 struct @M { int64_t rc, len, used, cap; uint64_t mask; Ent_@M* ents; uint64_t* idx; };
-static @M empty_@M = {RV_IMM, 0, 0, 0, 0, NULL, NULL};
+static RV_TLS @M empty_@M = {RV_IMM, 0, 0, 0, 0, NULL, NULL};
 //# core @K.core @V.core @K.eq @K.hash
 static inline @M* retain_@M(@M* m) {
     m->rc++;
@@ -154,6 +154,18 @@ static void clear_@M(@M** p) {
     @M* m = *p;
     *p = &empty_@M;
     release_@M(m);
+}
+//# dup @K.dup @V.dup
+static @M* dup_@M(@M* m) {
+    @M* r = retain_@M(&empty_@M);
+    uniq_@M(&r);
+    for (int64_t i = 0; i < m->used; i++) {
+        if (!m->ents[i].h) continue;
+        @KT k = dup_@K(m->ents[i].k);
+        set_@M(&r, k, dup_@V(m->ents[i].v));
+        release_@K(k);
+    }
+    return r;
 }
 //# eq @V.eq
 static bool eq_@M(@M* a, @M* b) {

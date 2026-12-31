@@ -11,6 +11,10 @@ pub enum Type {
     Never,
     List(Box<Type>),
     Map(Box<Type>, Box<Type>),
+    /// Oqimlar orasidagi navbat, umumiy havola.
+    Chan(Box<Type>),
+    /// C ko'rsatkichi.
+    Ptr,
     Struct(usize, Vec<Type>),
     Enum(usize, Vec<Type>),
     Fn(Vec<Type>, Box<Type>),
@@ -43,6 +47,7 @@ impl Type {
     pub fn map(&self, f: &mut impl FnMut(&Type) -> Type) -> Type {
         match self {
             Type::List(t) => list(f(t)),
+            Type::Chan(t) => Type::Chan(Box::new(f(t))),
             Type::Map(k, v) => Type::Map(Box::new(f(k)), Box::new(f(v))),
             Type::Struct(i, a) => Type::Struct(*i, a.iter().map(f).collect()),
             Type::Enum(i, a) => Type::Enum(*i, a.iter().map(f).collect()),
@@ -61,7 +66,7 @@ impl Type {
     pub fn any(&self, f: &impl Fn(&Type) -> bool) -> bool {
         f(self)
             || match self {
-                Type::List(t) => t.any(f),
+                Type::List(t) | Type::Chan(t) => t.any(f),
                 Type::Map(k, v) => k.any(f) || v.any(f),
                 Type::Struct(_, a) | Type::Enum(_, a) => a.iter().any(|t| t.any(f)),
                 Type::Fn(p, r) => p.iter().any(|t| t.any(f)) || r.any(f),
@@ -69,10 +74,22 @@ impl Type {
             }
     }
 
+    /// Ichidagi aniqlanmagan tiplar.
+    pub fn vars(&self) -> Vec<usize> {
+        match self {
+            Type::Var(v) => vec![*v],
+            Type::List(t) | Type::Chan(t) => t.vars(),
+            Type::Map(k, v) => [k.vars(), v.vars()].concat(),
+            Type::Struct(_, a) | Type::Enum(_, a) => a.iter().flat_map(Type::vars).collect(),
+            Type::Fn(p, r) => p.iter().chain([&**r]).flat_map(Type::vars).collect(),
+            _ => vec![],
+        }
+    }
+
     /// Tip ifodasidagi tugunlar soni. `MAX_SIZE` dan kattasi cheksiz o'sish deb olinadi.
     pub fn size(&self) -> usize {
         1 + match self {
-            Type::List(t) => t.size(),
+            Type::List(t) | Type::Chan(t) => t.size(),
             Type::Map(k, v) => k.size() + v.size(),
             Type::Struct(_, a) | Type::Enum(_, a) => a.iter().map(Type::size).sum(),
             Type::Fn(p, r) => p.iter().map(Type::size).sum::<usize>() + r.size(),
@@ -89,6 +106,7 @@ pub enum Bound {
     Eq,
     Ord,
     Hash,
+    Json,
 }
 
 #[derive(Clone, Debug)]
@@ -102,6 +120,7 @@ pub struct StructInfo {
     pub name: String,
     pub tparams: Vec<TParamInfo>,
     pub fields: Vec<(String, Type)>,
+    pub file: u32,
 }
 
 #[derive(Clone, Debug)]
@@ -127,6 +146,7 @@ impl Defs {
                 name: "Error".into(),
                 tparams: vec![],
                 fields: vec![("message".into(), Type::Str)],
+                file: 0,
             }],
             enums: vec![
                 EnumInfo {
@@ -164,6 +184,8 @@ impl Defs {
             Type::Str => "str".into(),
             Type::Void | Type::Never => "void".into(),
             Type::List(t) => args("List", std::slice::from_ref(t)),
+            Type::Chan(t) => args("Channel", std::slice::from_ref(t)),
+            Type::Ptr => "Ptr".into(),
             Type::Map(k, v) => args("Map", &[(**k).clone(), (**v).clone()]),
             Type::Struct(i, a) => args(&self.structs[*i].name, a),
             Type::Enum(i, a) => args(&self.enums[*i].name, a),

@@ -2,6 +2,7 @@
 #define _GNU_SOURCE
 #include <errno.h>
 #include <math.h>
+#include <pthread.h>
 #include <signal.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -10,6 +11,7 @@
 #include <string.h>
 #include <sys/mman.h>
 #include <sys/random.h>
+#include <time.h>
 #include <ucontext.h>
 #include <unistd.h>
 
@@ -18,13 +20,21 @@
 // Statik qiymatlar hisoblagichi: hech qachon 0 yoki 1 ga tushmaydi.
 #define RV_IMM ((int64_t)1 << 62)
 
+// Har oqimning o'z konstantalari bor: hisoblagichlar atomar emas.
+// Oqimlar orasida faqat to'liq nusxa (`dup_`) o'tadi.
+#ifdef RV_THREADS
+#define RV_TLS _Thread_local
+#else
+#define RV_TLS
+#endif
+
 // may_alias: satr konstantalari o'z o'lchamidagi alohida struct sifatida e'lon qilinadi.
 typedef struct __attribute__((may_alias)) {
     int64_t rc, len, cap;
     char data[];
 } RvStr;
 
-static struct {
+static RV_TLS struct {
     int64_t rc, len, cap;
     char data[1];
 } rv_empty = {RV_IMM, 0, 0, ""};
@@ -35,6 +45,20 @@ static struct {
 static char rv_out[1 << 16];
 static size_t rv_out_len;
 static bool rv_out_tty;
+static pthread_mutex_t rv_out_mu = PTHREAD_MUTEX_INITIALIZER;
+// Ishlayotgan oqimlar soni.
+static int rv_live = 1;
+
+static inline void rv_out_lock(void) {
+#ifdef RV_THREADS
+    pthread_mutex_lock(&rv_out_mu);
+#endif
+}
+static inline void rv_out_unlock(void) {
+#ifdef RV_THREADS
+    pthread_mutex_unlock(&rv_out_mu);
+#endif
+}
 
 static void rv_write_all(int fd, const char* p, size_t n) {
     while (n > 0) {
@@ -49,15 +73,21 @@ static void rv_write_all(int fd, const char* p, size_t n) {
     }
 }
 
-static void rv_flush(void) {
+static void rv_flush_out(void) {
     size_t n = rv_out_len;
     rv_out_len = 0;
     rv_write_all(1, rv_out, n);
 }
 
+static void rv_flush(void) {
+    rv_out_lock();
+    rv_flush_out();
+    rv_out_unlock();
+}
+
 static void rv_put_out(const char* p, size_t n) {
     if (n > sizeof rv_out - rv_out_len) {
-        rv_flush();
+        rv_flush_out();
         if (n > sizeof rv_out) {
             rv_write_all(1, p, n);
             return;
@@ -68,9 +98,12 @@ static void rv_put_out(const char* p, size_t n) {
 }
 
 static RV_COLD _Noreturn void rv_die(const char* msg, size_t n, int line) {
-    rv_flush();
+    static const char* const files[] = RV_FILES;
+    // Qulf ochilmaydi: boshqa oqim xabarni aralashtirib yubormaydi.
+    rv_out_lock();
+    rv_flush_out();
     char at[4200];
-    int k = snprintf(at, sizeof at, "\n%.4000s:%d\n", RV_FILE, line);
+    int k = snprintf(at, sizeof at, "\n%.4000s:%d\n", files[line >> RV_LINE_BITS], line & ((1 << RV_LINE_BITS) - 1));
     rv_write_all(2, "panic: ", 7);
     rv_write_all(2, msg, n);
     rv_write_all(2, at, (size_t)k);
@@ -495,9 +528,12 @@ static void show_float(RvStr** b, double v, bool quoted) {
 }
 
 static void rv_print(RvStr* s) {
+    rv_out_lock();
     rv_put_out(s->data, (size_t)s->len);
     rv_put_out("\n", 1);
-    if (rv_out_tty) rv_flush();
+    // Oqimlar ishlayotganda chiqish kutib qolmaydi.
+    if (rv_out_tty || __atomic_load_n(&rv_live, __ATOMIC_RELAXED) > 1) rv_flush_out();
+    rv_out_unlock();
 }
 
 // ---- Oddiy tiplar uchun bir xil nomli yordamchilar ----
@@ -546,8 +582,8 @@ static RvStr* rv_from_bytes(const char* p, int64_t n) {
 
 // Fayl tugasa NULL.
 static RvStr* rv_input(void) {
-    static char* line;
-    static size_t cap;
+    static RV_TLS char* line;
+    static RV_TLS size_t cap;
     rv_flush();
     ssize_t n = getline(&line, &cap, stdin);
     if (n < 0) return NULL;
@@ -558,6 +594,41 @@ static RvStr* rv_input(void) {
 static int rv_argc;
 static char** rv_argv;
 
+// ---- Oqimlar orasidagi nusxa, C ko'rsatkichi, standart kutubxona xatosi ----
+
+// Doim yangi xotira: `RV_EMPTY` ham oqimniki.
+static RvStr* dup_str(RvStr* s) {
+    RvStr* r = rv_str_new(s->len);
+    memcpy(r->data, s->data, (size_t)s->len + 1);
+    r->len = s->len;
+    return r;
+}
+static inline int64_t dup_int(int64_t v) { return v; }
+static inline double dup_float(double v) { return v; }
+static inline bool dup_bool(bool v) { return v; }
+static inline void* dup_ptr(void* v) { return v; }
+static inline void* retain_ptr(void* v) { return v; }
+static inline void release_ptr(void* v) {}
+static inline bool eq_ptr(void* a, void* b) { return a == b; }
+static inline uint64_t hash_ptr(void* v) { return hash_int((int64_t)(uintptr_t)v); }
+static void show_ptr(RvStr** b, void* v, bool quoted) { rv_puts(b, v ? "Ptr" : "Ptr(null)"); }
+
+// Standart modulning C funksiyasi xatoni shu yerga yozadi, Raven tomoni `_error()` bilan oladi.
+static _Thread_local char rv_err[512];
+static RV_COLD void rv_fail(const char* what, const char* why) {
+    snprintf(rv_err, sizeof rv_err, "%.300s%s%.200s", what, *what ? ": " : "", why);
+}
+static RvStr* rv_error(void) {
+    if (!rv_err[0]) return retain_str(RV_EMPTY);
+    RvStr* s = rv_from_bytes(rv_err, (int64_t)strlen(rv_err));
+    rv_err[0] = 0;
+    return s;
+}
+
+typedef struct {
+    RvStr *path, *msg;
+} RvJsonErr;
+
 // ---- Ishga tushirish ----
 
 static void rv_main(void);
@@ -565,17 +636,84 @@ static void rv_main(void);
 #ifndef RV_SAN
 #define RV_STACK ((size_t)1 << 30)
 #define RV_GUARD ((size_t)1 << 16)
-static char* rv_stack;
+static RV_TLS char* rv_stack;
 static ucontext_t rv_main_ctx, rv_ctx;
 
 static void rv_on_segv(int sig, siginfo_t* info, void* ctx) {
     char* a = info->si_addr;
-    rv_flush();
+#ifdef RV_THREADS
+    if (pthread_mutex_trylock(&rv_out_mu) == 0)
+#endif
+        rv_flush_out();
     if (a >= rv_stack && a < rv_stack + RV_GUARD)
         rv_write_all(2, "panic: stek to'lib ketdi (juda chuqur rekursiya)\n", 49);
     else
         rv_write_all(2, "panic: xotira xatosi (runtime nuqsoni)\n", 39);
     _exit(101);
+}
+#endif
+
+// ---- Oqimlar ----
+
+#ifdef RV_THREADS
+#define RV_THREAD_STACK ((size_t)1 << 28)
+typedef struct {
+    void (*fn)(void*);
+    void* arg;
+} RvStart;
+
+// Kutayotganda qolgan oqimlar tugashi mumkin, shuning uchun `rv_live` har soniyada qayta tekshiriladi.
+static void rv_wait(pthread_cond_t* cv, pthread_mutex_t* mu) {
+    struct timespec t;
+    clock_gettime(CLOCK_REALTIME, &t);
+    t.tv_sec++;
+    pthread_cond_timedwait(cv, mu, &t);
+}
+
+static void* rv_thread(void* p) {
+    RvStart s = *(RvStart*)p;
+    free(p);
+#ifndef RV_SAN
+    char alt[1 << 14];
+    pthread_attr_t at;
+    void* lo;
+    size_t n;
+    if (pthread_getattr_np(pthread_self(), &at) == 0) {
+        if (pthread_attr_getstack(&at, &lo, &n) == 0) rv_stack = (char*)lo - RV_GUARD;
+        pthread_attr_destroy(&at);
+    }
+    stack_t ss = {.ss_sp = alt, .ss_size = sizeof alt};
+    sigaltstack(&ss, NULL);
+#endif
+    s.fn(s.arg);
+#ifndef RV_SAN
+    ss.ss_flags = SS_DISABLE;
+    sigaltstack(&ss, NULL);
+#endif
+    __atomic_sub_fetch(&rv_live, 1, __ATOMIC_RELAXED);
+    return NULL;
+}
+
+static void rv_spawn(void (*fn)(void*), void* arg, int line) {
+    RvStart* s = rv_alloc(sizeof *s);
+    *s = (RvStart){fn, arg};
+    rv_flush();
+    pthread_attr_t at;
+    pthread_attr_init(&at);
+    pthread_attr_setdetachstate(&at, PTHREAD_CREATE_DETACHED);
+#ifndef RV_SAN
+    pthread_attr_setstacksize(&at, RV_THREAD_STACK);
+    pthread_attr_setguardsize(&at, RV_GUARD);
+#endif
+    __atomic_add_fetch(&rv_live, 1, __ATOMIC_RELAXED);
+    pthread_t t;
+    int e = pthread_create(&t, &at, rv_thread, s);
+    pthread_attr_destroy(&at);
+    if (e) {
+        char b[200];
+        snprintf(b, sizeof b, "oqim ochilmadi: %s", strerror(e));
+        rv_panic_c(b, line);
+    }
 }
 #endif
 
@@ -609,5 +747,9 @@ int main(int argc, char** argv) {
     }
 #endif
     rv_flush();
+#if defined(RV_THREADS) && !defined(RV_SAN)
+    // Boshqa oqimlar hali ishlayotgan bo'lishi mumkin.
+    _exit(0);
+#endif
     return 0;
 }

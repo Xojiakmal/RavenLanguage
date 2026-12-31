@@ -7,6 +7,7 @@ mod emit_c;
 mod exhaust;
 mod hoist;
 mod lexer;
+mod modules;
 mod parser;
 mod tir;
 mod types;
@@ -27,13 +28,10 @@ Tanlovlar (fayl nomidan oldin):
 
 Muhit: RAVEN_CC (C kompilyatori), RAVEN_CFLAGS (qo'shimcha bayroqlar)";
 
-fn frontend(src: &str) -> Result<tir::Program, Vec<diag::Diag>> {
-    let toks = lexer::lex(src).map_err(|d| vec![d])?;
-    let (decls, diags) = parser::parse(toks);
-    if !diags.is_empty() {
-        return Err(diags);
-    }
-    check::check(&decls)
+fn frontend(l: &modules::Loaded) -> Result<tir::Program, Vec<diag::Diag>> {
+    let mut p = check::check(l.decls.as_ref().map_err(Clone::clone)?)?;
+    p.files = l.sources.iter().map(|s| s.name.clone()).collect();
+    Ok(p)
 }
 
 fn fail(msg: impl std::fmt::Display) -> i32 {
@@ -62,7 +60,7 @@ fn temp_dir() -> std::io::Result<Temp> {
     unreachable!()
 }
 
-fn compile_c(code: &str, dir: &Path, out: &Path, debug: bool, sanitize: bool) -> Result<(), String> {
+fn compile_c(code: &str, links: &[tir::Link], dir: &Path, out: &Path, debug: bool, sanitize: bool) -> Result<(), String> {
     let c = dir.join("main.c");
     std::fs::write(&c, code).map_err(|e| format!("{}: {e}", c.display()))?;
     let set = std::env::var("RAVEN_CC").ok().filter(|s| !s.is_empty());
@@ -77,14 +75,21 @@ fn compile_c(code: &str, dir: &Path, out: &Path, debug: bool, sanitize: bool) ->
             cmd.args(["-fsanitize=address,undefined", "-fno-sanitize-recover=all", "-DRV_SAN"]);
         }
         cmd.args(std::env::var("RAVEN_CFLAGS").unwrap_or_default().split_whitespace());
-        cmd.arg("-o").arg(out).arg(&c).arg("-lm");
+        cmd.arg("-o").arg(out).arg(&c);
+        for l in links.iter().flat_map(|l| &l.libs) {
+            // Yo'l bo'lsa fayl, aks holda `-lnom`.
+            cmd.arg(if l.contains('/') { l.clone() } else { format!("-l{l}") });
+        }
+        cmd.args(["-lm", "-pthread"]);
         match cmd.output() {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
             Err(e) => return Err(format!("{cc}: {e}")),
             Ok(o) if o.status.success() => return Ok(()),
             Ok(o) => {
                 let e = String::from_utf8_lossy(&o.stderr);
-                return Err(format!("{cc} C kodni kompilyatsiya qilmadi (bu Raven nuqsoni):\n{e}"));
+                let user = links.iter().any(|l| l.abi == ast::Abi::C);
+                let why = if user { "`extern \"C\"` e'lonlarini va kutubxonalarni tekshiring" } else { "bu Raven nuqsoni" };
+                return Err(format!("{cc} C kodni kompilyatsiya qilmadi ({why}):\n{e}"));
             }
         }
     }
@@ -140,14 +145,22 @@ fn real_main() -> i32 {
         },
         Err(e) => return fail(format!("{file}: {e}")),
     };
+    let loaded = modules::load(file, src);
     let report = |ds: Vec<diag::Diag>| {
         for d in &ds {
-            eprintln!("{}", d.render(file, &src));
+            eprintln!("{}", {
+                let s = &loaded.sources[d.span.file as usize];
+                d.render(&s.name, &s.text)
+            });
         }
         eprintln!("{} ta xato topildi", ds.len());
         1
     };
-    let code = match frontend(&src).and_then(|p| emit_c::emit(&p, file, debug || sanitize).map_err(|d| vec![d])) {
+    let built = frontend(&loaded).and_then(|p| match emit_c::emit(&p, debug || sanitize) {
+        Ok(c) => Ok((c, p.links)),
+        Err(d) => Err(vec![d]),
+    });
+    let (code, links) = match built {
         Ok(c) => c,
         Err(ds) => return report(ds),
     };
@@ -170,7 +183,7 @@ fn real_main() -> i32 {
     if out.extension().is_some_and(|e| e == "rv") || out.as_os_str().is_empty() {
         return fail("natija nomi noto'g'ri: `-o NOM` bering");
     }
-    if let Err(e) = compile_c(&code, &tmp.0, &out, debug, sanitize) {
+    if let Err(e) = compile_c(&code, &links, &tmp.0, &out, debug, sanitize) {
         return fail(e);
     }
     if cmd == "build" {

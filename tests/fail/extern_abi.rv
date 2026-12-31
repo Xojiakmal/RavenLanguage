@@ -1,0 +1,3 @@
+extern "Rust" { fn f(x: int) -> int } // xato: E0114
+
+fn main() { }

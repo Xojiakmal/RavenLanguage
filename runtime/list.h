@@ -2,7 +2,7 @@
 // Sarlavha ataylab `long long`: C uni `int64_t` (long) elementlardan boshqa tur deb biladi,
 // shuning uchun element yozuvi uzunlikni o'zgartirmasligi kompilyatorga ma'lum.
 struct @L { long long rc, len, cap; @T data[]; };
-static @L empty_@L = {RV_IMM, 0, 0};
+static RV_TLS @L empty_@L = {RV_IMM, 0, 0};
 //# core @E.core
 static inline @L* retain_@L(@L* x) {
     x->rc++;
@@ -152,6 +152,13 @@ static void append_@L(@L** p, @L* b) {
     for (int64_t i = 0; i < n; i++) x->data[x->len + i] = retain_@E(b->data[i]);
     x->len += n;
     release_@L(b);
+}
+//# dup @E.dup
+static @L* dup_@L(@L* x) {
+    @L* r = new_@L(x->len);
+    for (int64_t i = 0; i < x->len; i++) r->data[i] = dup_@E(x->data[i]);
+    r->len = x->len;
+    return r;
 }
 //# eq @E.eq
 static bool eq_@L(@L* a, @L* b) {

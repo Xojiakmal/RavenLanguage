@@ -1,0 +1,16 @@
+200 some("application/json") {"method":"PUT","q":{"a":"1 2","b":"x y","c":""},"h":"bor","body":"salom ў"}
+"\"non\""
+400 obyekt kutilgan, bu yerda ro'yxat
+["a=1", "b=2"] some("x  Y: 1") none
+200 "GET" {"from":"old"}
+"GET"
+6000000
+404 yo'q
+404 yo'q
+0
+true
+true true
+err(Error(message: "http: usul nomi noto'g'ri"))
+err(Error(message: "http: `timeout` musbat bo'lishi kerak"))
+true err(Error(message: "http: port 0..65535 oralig'ida bo'lishi kerak"))
+{"a": "1", "b": "ў", "": "x", "%zz": "%4"}

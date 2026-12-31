@@ -1,0 +1,420 @@
+// ---- json ----
+// @J: Json, @JL: List[Json], @JM: Map[str, Json].
+
+#define JSON_DEPTH 512
+
+static RvStr* rv_json_err(RvJsonErr* e) {
+    RvStr* r = RV_EMPTY;
+    if (e->path->len) {
+        // Boshidagi nuqta kerak emas.
+        int64_t k = e->path->data[0] == '.';
+        rv_put(&r, e->path->data + k, e->path->len - k);
+        rv_puts(&r, ": ");
+    }
+    rv_put(&r, e->msg->data, e->msg->len);
+    release_str(e->path);
+    release_str(e->msg);
+    return r;
+}
+static bool rv_json_msg(RvJsonErr* e, const char* a, const char* b, const char* c) {
+    RvStr* m = RV_EMPTY;
+    rv_puts(&m, a);
+    rv_puts(&m, b);
+    rv_puts(&m, c);
+    e->msg = m;
+    e->path = RV_EMPTY;
+    return false;
+}
+static bool rv_json_want(RvJsonErr* e, @J j, const char* want) {
+    static const char* const names[] = {"null", "bool", "int", "float", "satr", "ro'yxat", "obyekt"};
+    return rv_json_msg(e, want, " kutilgan, bu yerda ", names[j.tag]);
+}
+static void rv_json_missing(RvJsonErr* e) { rv_json_msg(e, "maydon yo'q", "", ""); }
+static bool rv_json_variant(RvJsonErr* e, RvStr* s) { return rv_json_msg(e, "noma'lum variant `", s->data, "`"); }
+// Yo'l boshiga maydon nomi yoki indeks qo'shadi.
+static bool rv_json_at(RvJsonErr* e, const char* key, int64_t i) {
+    RvStr* p = RV_EMPTY;
+    if (key) {
+        rv_putc(&p, '.');
+        rv_puts(&p, key);
+    } else {
+        rv_putc(&p, '[');
+        show_int(&p, i, false);
+        rv_putc(&p, ']');
+    }
+    rv_put(&p, e->path->data, e->path->len);
+    release_str(e->path);
+    e->path = p;
+    return false;
+}
+
+static inline @J* json_field(@JM* m, RvStr* key) {
+    int64_t i = find_@JM(m, key, mhash_@JM(key));
+    return i < 0 ? NULL : &m->ents[i].v;
+}
+
+static inline @J json_bool(bool v) { return mk_@J_1(v); }
+static inline @J json_int(int64_t v) { return mk_@J_2(v); }
+static inline @J json_float(double v) { return mk_@J_3(v); }
+static inline @J json_str(RvStr* v) { return mk_@J_4(retain_str(v)); }
+
+static bool unjson_bool(@J j, bool* out, RvJsonErr* e) {
+    if (j.tag != 1) return rv_json_want(e, j, "bool");
+    *out = j.u.v1.f0;
+    return true;
+}
+static bool unjson_int(@J j, int64_t* out, RvJsonErr* e) {
+    if (j.tag != 2) return rv_json_want(e, j, "int");
+    *out = j.u.v2.f0;
+    return true;
+}
+static bool unjson_float(@J j, double* out, RvJsonErr* e) {
+    if (j.tag != 2 && j.tag != 3) return rv_json_want(e, j, "float");
+    *out = j.tag == 2 ? (double)j.u.v2.f0 : j.u.v3.f0;
+    return true;
+}
+static bool unjson_str(@J j, RvStr** out, RvJsonErr* e) {
+    if (j.tag != 4) return rv_json_want(e, j, "satr");
+    *out = retain_str(j.u.v4.f0);
+    return true;
+}
+
+// ---- Yozish ----
+
+static void json_write_str(RvStr** b, RvStr* s) {
+    rv_putc(b, '"');
+    int64_t from = 0;
+    for (int64_t i = 0; i < s->len; i++) {
+        uint8_t c = (uint8_t)s->data[i];
+        if (c >= 0x20 && c != '"' && c != '\\') continue;
+        rv_put(b, s->data + from, i - from);
+        from = i + 1;
+        char t[8] = {'\\', (char)c, 0};
+        if (c == '\n') t[1] = 'n';
+        else if (c == '\t') t[1] = 't';
+        else if (c == '\r') t[1] = 'r';
+        else if (c < 0x20) snprintf(t, sizeof t, "\\u%04x", c);
+        rv_puts(b, t);
+    }
+    rv_put(b, s->data + from, s->len - from);
+    rv_putc(b, '"');
+}
+
+static void json_write(RvStr** b, @J j) {
+    switch (j.tag) {
+    case 0:
+        rv_puts(b, "null");
+        break;
+    case 1:
+        rv_puts(b, j.u.v1.f0 ? "true" : "false");
+        break;
+    case 2:
+        show_int(b, j.u.v2.f0, false);
+        break;
+    case 3:
+        // JSON da cheksizlik va NaN yo'q.
+        if (isfinite(j.u.v3.f0)) show_float(b, j.u.v3.f0, false);
+        else rv_puts(b, "null");
+        break;
+    case 4:
+        json_write_str(b, j.u.v4.f0);
+        break;
+    case 5:
+        rv_putc(b, '[');
+        for (int64_t i = 0; i < j.u.v5.f0->len; i++) {
+            if (i) rv_putc(b, ',');
+            json_write(b, j.u.v5.f0->data[i]);
+        }
+        rv_putc(b, ']');
+        break;
+    case 6: {
+        @JM* m = j.u.v6.f0;
+        bool any = false;
+        rv_putc(b, '{');
+        for (int64_t i = 0; i < m->used; i++) {
+            if (!m->ents[i].h) continue;
+            if (any) rv_putc(b, ',');
+            any = true;
+            json_write_str(b, m->ents[i].k);
+            rv_putc(b, ':');
+            json_write(b, m->ents[i].v);
+        }
+        rv_putc(b, '}');
+    }
+    }
+}
+static RvStr* json_encode(@J j) {
+    RvStr* b = rv_str_new(64);
+    json_write(&b, j);
+    return b;
+}
+
+// ---- O'qish ----
+
+typedef struct {
+    const char *start, *p, *end;
+    const char* msg;
+    int depth;
+} JsonIn;
+
+static bool json_bad(JsonIn* in, const char* msg) {
+    if (!in->msg) in->msg = msg;
+    return false;
+}
+static void json_ws(JsonIn* in) {
+    while (in->p < in->end && (*in->p == ' ' || *in->p == '\n' || *in->p == '\t' || *in->p == '\r')) in->p++;
+}
+static int json_hex4(JsonIn* in) {
+    if (in->end - in->p < 4) return -1;
+    int v = 0;
+    for (int i = 0; i < 4; i++) {
+        char c = in->p[i];
+        int d = c >= '0' && c <= '9' ? c - '0' : (c | 32) >= 'a' && (c | 32) <= 'f' ? (c | 32) - 'a' + 10 : -1;
+        if (d < 0) return -1;
+        v = v * 16 + d;
+    }
+    in->p += 4;
+    return v;
+}
+static void json_utf8(RvStr** b, uint32_t c) {
+    char t[4];
+    int n = 0;
+    if (c < 0x80) t[n++] = (char)c;
+    else if (c < 0x800) {
+        t[n++] = (char)(0xC0 | c >> 6);
+        t[n++] = (char)(0x80 | (c & 63));
+    } else if (c < 0x10000) {
+        t[n++] = (char)(0xE0 | c >> 12);
+        t[n++] = (char)(0x80 | (c >> 6 & 63));
+        t[n++] = (char)(0x80 | (c & 63));
+    } else {
+        t[n++] = (char)(0xF0 | c >> 18);
+        t[n++] = (char)(0x80 | (c >> 12 & 63));
+        t[n++] = (char)(0x80 | (c >> 6 & 63));
+        t[n++] = (char)(0x80 | (c & 63));
+    }
+    rv_put(b, t, n);
+}
+// Ochuvchi qo'shtirnoq o'qib bo'lingan. Xato bo'lsa NULL.
+static RvStr* json_read_str(JsonIn* in) {
+    RvStr* r = NULL;
+    for (;;) {
+        const char* from = in->p;
+        while (in->p < in->end && *in->p != '"' && *in->p != '\\' && (uint8_t)*in->p >= 0x20) in->p++;
+        bool last = in->p < in->end && *in->p == '"';
+        if (!r && last) return rv_str_of(from, in->p++ - from);
+        if (!r) r = rv_str_new(in->p - from + 16);
+        rv_put(&r, from, in->p - from);
+        if (last) {
+            in->p++;
+            return r;
+        }
+        if (in->p == in->end) {
+            json_bad(in, "satr yopilmagan");
+            break;
+        }
+        if (*in->p != '\\') {
+            json_bad(in, "satr ichida boshqaruv belgisi bor");
+            break;
+        }
+        char c = ++in->p < in->end ? *in->p++ : 0;
+        static const char names[] = "\"\\/bfnrt", codes[] = "\"\\/\b\f\n\r\t";
+        const char* k = c ? strchr(names, c) : NULL;
+        if (c == 'u') {
+            int u = json_hex4(in);
+            if (u < 0) {
+                json_bad(in, "`\\u` dan keyin 4 ta 16 lik raqam kerak");
+                break;
+            }
+            uint32_t x = (uint32_t)u;
+            if (x >= 0xD800 && x < 0xE000) {
+                // Juft surrogat bitta belgi, yolg'izi almashtiriladi.
+                const char* back = in->p;
+                int lo = -1;
+                if (x < 0xDC00 && in->end - in->p >= 6 && in->p[0] == '\\' && in->p[1] == 'u') {
+                    in->p += 2;
+                    lo = json_hex4(in);
+                }
+                if (lo >= 0xDC00 && lo < 0xE000) x = 0x10000 + ((x - 0xD800) << 10) + ((uint32_t)lo - 0xDC00);
+                else {
+                    in->p = back;
+                    x = 0xFFFD;
+                }
+            }
+            json_utf8(&r, x);
+        } else if (k) {
+            rv_putc(&r, codes[k - names]);
+        } else {
+            json_bad(in, "noma'lum qochirish belgisi");
+            break;
+        }
+    }
+    release_str(r);
+    return NULL;
+}
+
+static bool json_read_num(JsonIn* in, @J* out) {
+    const char* p = in->p;
+    const char* e = in->end;
+    bool neg = *p == '-', whole = true, fits = true;
+    if (neg) p++;
+    if (p == e || *p < '0' || *p > '9') return json_bad(in, "qiymat kutilgan");
+    int64_t v = 0;
+    if (*p == '0') {
+        p++;
+        if (p < e && *p >= '0' && *p <= '9') return json_bad(in, "son nol bilan boshlanmaydi");
+    }
+    // Manfiy tomonda yig'iladi: eng kichik son ham sig'adi.
+    for (; p < e && *p >= '0' && *p <= '9'; p++)
+        if (fits && (__builtin_mul_overflow(v, 10, &v) || __builtin_sub_overflow(v, *p - '0', &v))) fits = false;
+    if (p < e && *p == '.') {
+        whole = false;
+        const char* d = ++p;
+        while (p < e && *p >= '0' && *p <= '9') p++;
+        if (p == d) return json_bad(in, "nuqtadan keyin raqam kerak");
+    }
+    if (p < e && (*p == 'e' || *p == 'E')) {
+        whole = false;
+        p++;
+        if (p < e && (*p == '+' || *p == '-')) p++;
+        const char* d = p;
+        while (p < e && *p >= '0' && *p <= '9') p++;
+        if (p == d) return json_bad(in, "daraja raqami kerak");
+    }
+    if (whole && fits && (neg || v != INT64_MIN)) *out = mk_@J_2(neg ? v : -v);
+    else *out = mk_@J_3(strtod(in->p, NULL)); // Matn oxirida doim nol bayt bor.
+    in->p = p;
+    return true;
+}
+
+static bool json_value(JsonIn* in, @J* out);
+
+static bool json_items(JsonIn* in, @J* out) {
+    @JL* a = new_@JL(0);
+    json_ws(in);
+    if (in->p < in->end && *in->p == ']') in->p++;
+    else
+        for (;;) {
+            @J v;
+            if (!json_value(in, &v)) goto bad;
+            push_@JL(&a, v);
+            json_ws(in);
+            char c = in->p < in->end ? *in->p : 0;
+            if (c != ',' && c != ']') {
+                json_bad(in, "`,` yoki `]` kutilgan");
+                goto bad;
+            }
+            in->p++;
+            if (c == ']') break;
+        }
+    *out = mk_@J_5(a);
+    return true;
+bad:
+    release_@JL(a);
+    return false;
+}
+
+static bool json_fields(JsonIn* in, @J* out) {
+    @JM* m = retain_@JM(&empty_@JM);
+    json_ws(in);
+    if (in->p < in->end && *in->p == '}') in->p++;
+    else
+        for (;;) {
+            json_ws(in);
+            if (in->p == in->end || *in->p != '"') {
+                json_bad(in, "qo'shtirnoqli kalit kutilgan");
+                goto bad;
+            }
+            in->p++;
+            RvStr* k = json_read_str(in);
+            if (!k) goto bad;
+            json_ws(in);
+            @J v;
+            bool ok = in->p < in->end && *in->p == ':';
+            if (!ok) json_bad(in, "`:` kutilgan");
+            else {
+                in->p++;
+                ok = json_value(in, &v);
+            }
+            if (ok) set_@JM(&m, k, v);
+            release_str(k);
+            if (!ok) goto bad;
+            json_ws(in);
+            char c = in->p < in->end ? *in->p : 0;
+            if (c != ',' && c != '}') {
+                json_bad(in, "`,` yoki `}` kutilgan");
+                goto bad;
+            }
+            in->p++;
+            if (c == '}') break;
+        }
+    *out = mk_@J_6(m);
+    return true;
+bad:
+    release_@JM(m);
+    return false;
+}
+
+static bool json_word(JsonIn* in, const char* w) {
+    size_t n = strlen(w);
+    if ((size_t)(in->end - in->p) < n || memcmp(in->p, w, n) != 0) return json_bad(in, "qiymat kutilgan");
+    in->p += n;
+    return true;
+}
+
+static bool json_value(JsonIn* in, @J* out) {
+    json_ws(in);
+    if (in->p == in->end) return json_bad(in, "matn kutilmaganda tugadi");
+    switch (*in->p) {
+    case '{':
+    case '[': {
+        if (in->depth == JSON_DEPTH) return json_bad(in, "juda chuqur ichma-ich");
+        in->depth++;
+        bool ok = *in->p++ == '{' ? json_fields(in, out) : json_items(in, out);
+        in->depth--;
+        return ok;
+    }
+    case '"': {
+        in->p++;
+        RvStr* s = json_read_str(in);
+        if (!s) return false;
+        *out = mk_@J_4(s);
+        return true;
+    }
+    case 't':
+        *out = mk_@J_1(true);
+        return json_word(in, "true");
+    case 'f':
+        *out = mk_@J_1(false);
+        return json_word(in, "false");
+    case 'n':
+        *out = mk_@J_0();
+        return json_word(in, "null");
+    default:
+        return json_read_num(in, out);
+    }
+}
+
+static @J json_parse(RvStr* text) {
+    JsonIn in = {text->data, text->data, text->data + text->len, NULL, 0};
+    @J j;
+    bool ok = json_value(&in, &j);
+    if (ok) {
+        json_ws(&in);
+        if (in.p == in.end) return j;
+        json_bad(&in, "qiymatdan keyin ortiqcha matn");
+        release_@J(j);
+    }
+    int line = 1, col = 1;
+    for (const char* p = in.start; p < in.p; p++) {
+        if (*p == '\n') {
+            line++;
+            col = 1;
+        } else if (((uint8_t)*p & 0xC0) != 0x80) col++;
+    }
+    char at[64];
+    snprintf(at, sizeof at, "JSON %d:%d", line, col);
+    rv_fail(at, in.msg);
+    return mk_@J_0();
+}
+#define json_error rv_error

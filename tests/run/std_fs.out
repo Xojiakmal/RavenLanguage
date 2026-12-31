@@ -1,0 +1,6 @@
+["bir", "ikki"]
+false true true
+["b.txt"]
+true
+false err(Error(message: "/yoq/a: No such file or directory"))
+none true

@@ -1,0 +1,106 @@
+// JSON API: vazifalar ro'yxati SQLite bazada.
+// Ishga tushirish: raven run examples/api.rv
+//   curl localhost:8080/tasks -d '{"title": "Non olish"}'
+//   curl localhost:8080/tasks
+//   curl -X PATCH localhost:8080/tasks/1 -d '{"done": true}'
+//   curl -X DELETE localhost:8080/tasks/1
+import http
+import json
+import os
+import sqlite
+
+struct Task {
+    id: int
+    title: str
+    done: bool
+}
+
+struct NewTask { title: str }
+
+struct Change { done: bool }
+
+fn find(db: sqlite.Db, id: int) -> Result[Option[Task]] {
+    let rows: List[Task] = db.select("select id, title, done from tasks where id = ?", [id])?
+    return ok(rows.get(0))
+}
+
+fn fail(req: http.Request, status: int, why: str) {
+    req.json(status, {"error": why})
+}
+
+fn collection(db: sqlite.Db, req: http.Request) -> Result[void] {
+    if req.method == "GET" {
+        let tasks: List[Task] = db.select("select id, title, done from tasks order by id", [])?
+        req.json(200, tasks)
+    } else if req.method == "POST" {
+        let body: Result[NewTask] = json.decode(req.body)
+        match body {
+            ok(t) => {
+                db.exec("insert into tasks(title) values(?)", [t.title])?
+                req.json(201, Task(id: db.last_id(), title: t.title, done: false))
+            }
+            err(e) => fail(req, 400, e.message)
+        }
+    } else {
+        fail(req, 405, "faqat GET va POST")
+    }
+    return ok()
+}
+
+fn item(db: sqlite.Db, req: http.Request, task: Task) -> Result[void] {
+    if req.method == "GET" {
+        req.json(200, task)
+    } else if req.method == "PATCH" {
+        let body: Result[Change] = json.decode(req.body)
+        match body {
+            ok(c) => {
+                db.exec("update tasks set done = ? where id = ?", [c.done, task.id])?
+                req.json(200, Task(id: task.id, title: task.title, done: c.done))
+            }
+            err(e) => fail(req, 400, e.message)
+        }
+    } else if req.method == "DELETE" {
+        db.exec("delete from tasks where id = ?", [task.id])?
+        req.send(204, {}, "")
+    } else {
+        fail(req, 405, "faqat GET, PATCH va DELETE")
+    }
+    return ok()
+}
+
+fn route(db: sqlite.Db, req: http.Request) -> Result[void] {
+    let parts = req.path.split("/")
+    if req.path == "/tasks" { return collection(db, req) }
+    if parts.len == 3 and parts[1] == "tasks" {
+        match parts[2].to_int() {
+            some(id) => {
+                match find(db, id)? {
+                    some(task) => { return item(db, req, task) }
+                    none => {}
+                }
+            }
+            none => {}
+        }
+    }
+    fail(req, 404, "topilmadi")
+    return ok()
+}
+
+fn main() -> Result[void] {
+    let db = sqlite.open(os.env("DB").or_else("tasks.db"))?
+    db.exec("create table if not exists tasks(id integer primary key, title text not null, done boolean not null default 0)", [])?
+    let port = os.env("PORT").or_else("8080").to_int().or_else(8080)
+    let srv = http.listen(port)?
+    print("http://localhost:{srv.port()}")
+    while true {
+        let req = srv.next()
+        match route(db, req) {
+            ok => {}
+            err(e) => {
+                print("xato: {e.message}")
+                fail(req, 500, "ichki xato")
+            }
+        }
+    }
+    return ok()
+}

@@ -1,0 +1,965 @@
+// ---- http ----
+#include <arpa/inet.h>
+#include <dlfcn.h>
+#include <fcntl.h>
+#include <netdb.h>
+#include <netinet/tcp.h>
+#include <sys/epoll.h>
+#include <sys/eventfd.h>
+#include <sys/resource.h>
+#include <sys/socket.h>
+#include <sys/uio.h>
+#include <time.h>
+
+#define http_error rv_error
+
+#define HT_MAX_HEAD (64 << 10)
+#define HT_MAX_BODY (10 << 20)
+#define HT_MAX_CONNS 10000
+// Millisekundda.
+#define HT_IDLE 75000
+#define HT_HEAD 30000
+#define HT_STALL 30000
+#define HT_BODY 300000
+#define HT_REPLY 600000
+#define HT_RECV 65536
+
+// Oxirgi so'rov yoki javob bo'laklari: usul, manzil, sarlavhalar, tana.
+static _Thread_local RvStr* ht_parts[4];
+static RvStr* http_part(int64_t i) {
+    RvStr* s = ht_parts[i];
+    ht_parts[i] = NULL;
+    return s ? s : retain_str(RV_EMPTY);
+}
+static void ht_part(int i, RvStr* s) {
+    if (ht_parts[i]) release_str(ht_parts[i]);
+    ht_parts[i] = s;
+}
+
+static int64_t ht_now(void) {
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (int64_t)t.tv_sec * 1000 + t.tv_nsec / 1000000;
+}
+
+static bool ht_token(const char* p, size_t n) {
+    for (size_t i = 0; i < n; i++) {
+        unsigned char c = (unsigned char)p[i];
+        bool al = (c | 32) >= 'a' && (c | 32) <= 'z';
+        if (!al && !(c >= '0' && c <= '9') && (c == 0 || !strchr("!#$%&'*+-.^_`|~", c))) return false;
+    }
+    return n > 0;
+}
+static bool ht_is(const char* p, size_t n, const char* word) { return strlen(word) == n && strncasecmp(p, word, n) == 0; }
+
+static int ht_hex(char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    c |= 32;
+    return c >= 'a' && c <= 'f' ? c - 'a' + 10 : -1;
+}
+static RvStr* http_decode(RvStr* s, bool plus) {
+    if (!memchr(s->data, '%', (size_t)s->len) && !(plus && memchr(s->data, '+', (size_t)s->len))) return retain_str(s);
+    char* b = rv_alloc((size_t)s->len + 1);
+    int64_t n = 0;
+    for (int64_t i = 0; i < s->len; i++) {
+        char c = s->data[i];
+        if (c == '%' && i + 2 < s->len && ht_hex(s->data[i + 1]) >= 0 && ht_hex(s->data[i + 2]) >= 0) {
+            c = (char)(ht_hex(s->data[i + 1]) << 4 | ht_hex(s->data[i + 2]));
+            i += 2;
+        } else if (c == '+' && plus) {
+            c = ' ';
+        }
+        b[n++] = c;
+    }
+    RvStr* r = rv_from_bytes(b, n);
+    free(b);
+    return r;
+}
+
+// ---- Server ----
+
+typedef struct {
+    char* p;
+    size_t len, cap;
+} HtBuf;
+static void ht_room(HtBuf* b, size_t n) {
+    if (b->cap - b->len >= n) return;
+    b->cap = b->cap * 2 > b->len + n ? b->cap * 2 : b->len + n;
+    b->p = rv_realloc(b->p, b->cap);
+}
+static void ht_add(HtBuf* b, const char* p, size_t n) {
+    ht_room(b, n);
+    memcpy(b->p + b->len, p, n);
+    b->len += n;
+}
+
+// READ: so'rov o'qilmoqda. WORK: dastur javob tayyorlamoqda. WRITE: javob yuborilmoqda.
+// DRAIN: javob ketdi, mijoz uni o'qib olguncha qolgan baytlar tashlab yuboriladi.
+enum { HT_FREE, HT_READ, HT_WORK, HT_WRITE, HT_DRAIN };
+
+typedef struct {
+    int fd, state;
+    // Har so'rovda oshadi: eskirgan raqam boshqa so'rovga javob bo'lib ketmaydi.
+    uint32_t gen;
+    uint32_t events;
+    HtBuf in, out;
+    size_t sent;
+    // Sarlavha tahlilidan keyin: `head` tana boshi, `body` uning tayyor qismi oxiri, `raw` o'qilmagan baytlar boshi.
+    size_t scan, head, body, raw, left;
+    int chunk;
+    bool chunked, close, is_head, http10;
+    int64_t start, deadline;
+    // `in` ichidagi joylar.
+    size_t method_len, target, target_len, lines;
+} HtConn;
+
+typedef struct {
+    int64_t* p;
+    size_t head, len, cap;
+} HtReady;
+
+typedef struct {
+    pthread_mutex_t mu;
+    pthread_cond_t cv;
+    int fd, ep, ev, port;
+    bool closed, polling, paused;
+    int waiting, live;
+    int64_t swept;
+    HtConn** conns;
+    int64_t len;
+    int64_t* free;
+    int64_t nfree;
+    HtReady ready;
+} HtSrv;
+
+static HtSrv** ht_srvs;
+static int64_t ht_nsrv;
+static pthread_mutex_t ht_mu = PTHREAD_MUTEX_INITIALIZER;
+
+static HtSrv* ht_srv(int64_t id) {
+    pthread_mutex_lock(&ht_mu);
+    HtSrv* s = id > 0 && id <= ht_nsrv ? ht_srvs[id - 1] : NULL;
+    pthread_mutex_unlock(&ht_mu);
+    return s;
+}
+
+#define HT_LISTEN UINT64_MAX
+#define HT_WAKE (UINT64_MAX - 1)
+
+static int64_t http_listen(RvStr* host, int64_t port) {
+    if (port < 0 || port > 65535) {
+        rv_fail("http", "port 0..65535 oralig'ida bo'lishi kerak");
+        return 0;
+    }
+    char name[16], where[300];
+    snprintf(name, sizeof name, "%d", (int)port);
+    snprintf(where, sizeof where, "%.250s:%d", host->data, (int)port);
+    struct addrinfo hint = {.ai_flags = AI_PASSIVE | AI_NUMERICSERV, .ai_socktype = SOCK_STREAM}, *all = NULL;
+    int e = getaddrinfo(host->data, name, &hint, &all);
+    if (e != 0) {
+        rv_fail(where, gai_strerror(e));
+        return 0;
+    }
+    int fd = -1, why = 0;
+    for (struct addrinfo* a = all; a && fd < 0; a = a->ai_next) {
+        int f = socket(a->ai_family, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0), on = 1;
+        if (f < 0) {
+            why = errno;
+            continue;
+        }
+        setsockopt(f, SOL_SOCKET, SO_REUSEADDR, &on, sizeof on);
+        if (bind(f, a->ai_addr, a->ai_addrlen) == 0 && listen(f, SOMAXCONN) == 0) {
+            fd = f;
+        } else {
+            why = errno;
+            close(f);
+        }
+    }
+    freeaddrinfo(all);
+    if (fd < 0) {
+        rv_fail(where, strerror(why));
+        return 0;
+    }
+    struct rlimit rl;
+    if (getrlimit(RLIMIT_NOFILE, &rl) == 0 && rl.rlim_cur < HT_MAX_CONNS + 100) {
+        rl.rlim_cur = rl.rlim_max < HT_MAX_CONNS + 100 ? rl.rlim_max : HT_MAX_CONNS + 100;
+        setrlimit(RLIMIT_NOFILE, &rl);
+    }
+    HtSrv* s = rv_alloc(sizeof *s);
+    *s = (HtSrv){.fd = fd, .ep = epoll_create1(EPOLL_CLOEXEC), .ev = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC)};
+    struct epoll_event el = {EPOLLIN, {.u64 = HT_LISTEN}}, ew = {EPOLLIN, {.u64 = HT_WAKE}};
+    if (s->ep < 0 || s->ev < 0 || epoll_ctl(s->ep, EPOLL_CTL_ADD, fd, &el) != 0 || epoll_ctl(s->ep, EPOLL_CTL_ADD, s->ev, &ew) != 0) {
+        rv_fail(where, strerror(errno));
+        close(fd);
+        if (s->ep >= 0) close(s->ep);
+        if (s->ev >= 0) close(s->ev);
+        free(s);
+        return 0;
+    }
+    struct sockaddr_storage sa;
+    socklen_t sl = sizeof sa;
+    getsockname(fd, (struct sockaddr*)&sa, &sl);
+    s->port = ntohs(sa.ss_family == AF_INET6 ? ((struct sockaddr_in6*)&sa)->sin6_port : ((struct sockaddr_in*)&sa)->sin_port);
+    pthread_mutex_init(&s->mu, NULL);
+    pthread_cond_init(&s->cv, NULL);
+    pthread_mutex_lock(&ht_mu);
+    ht_srvs = rv_realloc(ht_srvs, (size_t)(ht_nsrv + 1) * sizeof *ht_srvs);
+    ht_srvs[ht_nsrv++] = s;
+    int64_t id = ht_nsrv;
+    pthread_mutex_unlock(&ht_mu);
+    return id;
+}
+
+static int64_t http_port(int64_t id) {
+    HtSrv* s = ht_srv(id);
+    return s ? s->port : 0;
+}
+
+static void ht_want(HtSrv* s, int64_t i, uint32_t events) {
+    HtConn* c = s->conns[i];
+    if (c->events == events) return;
+    struct epoll_event e = {events, {.u64 = (uint64_t)c->fd << 32 | (uint64_t)i}};
+    epoll_ctl(s->ep, EPOLL_CTL_MOD, c->fd, &e);
+    c->events = events;
+}
+
+static void ht_drop(HtSrv* s, int64_t i) {
+    HtConn* c = s->conns[i];
+    close(c->fd);
+    free(c->in.p);
+    free(c->out.p);
+    *c = (HtConn){.fd = -1, .gen = c->gen + 1};
+    s->free[s->nfree++] = i;
+    s->live--;
+}
+
+static void ht_wake(HtSrv* s) {
+    if (s->waiting > 0) {
+        pthread_cond_signal(&s->cv);
+    } else if (s->polling) {
+        uint64_t one = 1;
+        ssize_t r = write(s->ev, &one, sizeof one);
+        (void)r;
+    }
+}
+
+static const char* ht_reason(int64_t st) {
+    switch (st) {
+    case 200: return "OK";
+    case 201: return "Created";
+    case 202: return "Accepted";
+    case 204: return "No Content";
+    case 206: return "Partial Content";
+    case 301: return "Moved Permanently";
+    case 302: return "Found";
+    case 303: return "See Other";
+    case 304: return "Not Modified";
+    case 307: return "Temporary Redirect";
+    case 308: return "Permanent Redirect";
+    case 400: return "Bad Request";
+    case 401: return "Unauthorized";
+    case 403: return "Forbidden";
+    case 404: return "Not Found";
+    case 405: return "Method Not Allowed";
+    case 408: return "Request Timeout";
+    case 409: return "Conflict";
+    case 410: return "Gone";
+    case 413: return "Content Too Large";
+    case 415: return "Unsupported Media Type";
+    case 422: return "Unprocessable Content";
+    case 429: return "Too Many Requests";
+    case 431: return "Request Header Fields Too Large";
+    case 500: return "Internal Server Error";
+    case 501: return "Not Implemented";
+    case 502: return "Bad Gateway";
+    case 503: return "Service Unavailable";
+    case 504: return "Gateway Timeout";
+    case 505: return "HTTP Version Not Supported";
+    default: return "Unknown";
+    }
+}
+
+static void ht_parse(HtSrv* s, int64_t i);
+
+// Javob to'liq ketgach: ulanish yopiladi yoki keyingi so'rovga o'tadi.
+static void ht_sent(HtSrv* s, int64_t i) {
+    HtConn* c = s->conns[i];
+    c->out.len = c->sent = 0;
+    if (c->out.cap > HT_MAX_HEAD) {
+        free(c->out.p);
+        c->out = (HtBuf){0};
+    }
+    if (c->close) {
+        shutdown(c->fd, SHUT_WR);
+        c->state = HT_DRAIN;
+        c->deadline = ht_now() + 2000;
+        ht_want(s, i, EPOLLIN);
+        return;
+    }
+    // Navbatdagi so'rov boshlangan bo'lishi mumkin.
+    size_t rest = c->in.len - c->raw;
+    if (rest) memmove(c->in.p, c->in.p + c->raw, rest);
+    c->in.len = rest;
+    if (c->in.cap > HT_MAX_HEAD && rest < HT_MAX_HEAD / 2) {
+        c->in.cap = rest + 4096;
+        c->in.p = rv_realloc(c->in.p, c->in.cap);
+    }
+    c->scan = c->head = c->body = c->raw = c->left = 0;
+    c->chunk = 0;
+    c->chunked = c->is_head = c->http10 = false;
+    c->state = HT_READ;
+    c->start = ht_now();
+    c->deadline = c->start + (rest ? HT_HEAD : HT_IDLE);
+    ht_want(s, i, EPOLLIN);
+    if (rest) ht_parse(s, i);
+}
+
+static void ht_flush(HtSrv* s, int64_t i) {
+    HtConn* c = s->conns[i];
+    while (c->sent < c->out.len) {
+        ssize_t n = send(c->fd, c->out.p + c->sent, c->out.len - c->sent, MSG_NOSIGNAL);
+        if (n < 0 && errno == EINTR) continue;
+        if (n < 0 && errno == EAGAIN) {
+            c->state = HT_WRITE;
+            ht_want(s, i, EPOLLOUT);
+            return;
+        }
+        if (n < 0) {
+            ht_drop(s, i);
+            return;
+        }
+        c->sent += (size_t)n;
+        c->deadline = ht_now() + HT_STALL;
+    }
+    ht_sent(s, i);
+}
+
+static void ht_respond(HtSrv* s, int64_t i, int64_t status, const char* lines, size_t nlines, const char* body, size_t nbody) {
+    HtConn* c = s->conns[i];
+    HtBuf h = c->out;
+    char b[200], date[64];
+    time_t t = time(NULL);
+    struct tm tm;
+    strftime(date, sizeof date, "%a, %d %b %Y %H:%M:%S GMT", gmtime_r(&t, &tm));
+    ht_add(&h, b, (size_t)snprintf(b, sizeof b, "HTTP/1.1 %d %s\r\nDate: %s\r\n", (int)status, ht_reason(status), date));
+    for (const char *p = lines, *end = lines + nlines, *q; p < end; p = q + 2) {
+        q = memmem(p, (size_t)(end - p), "\r\n", 2);
+        const char* colon = memchr(p, ':', (size_t)(q - p));
+        size_t n = (size_t)(colon - p);
+        // Bularni server o'zi yozadi.
+        if (ht_is(p, n, "content-length") || ht_is(p, n, "transfer-encoding")) continue;
+        if (ht_is(p, n, "connection")) {
+            if (memmem(p, (size_t)(q - p), "close", 5)) c->close = true;
+            continue;
+        }
+        if (ht_token(p, n)) ht_add(&h, p, (size_t)(q - p) + 2);
+    }
+    bool bare = status == 204 || status == 304;
+    if (!bare) ht_add(&h, b, (size_t)snprintf(b, sizeof b, "Content-Length: %zu\r\n", nbody));
+    if (c->close) ht_add(&h, "Connection: close\r\n", 19);
+    else if (c->http10) ht_add(&h, "Connection: keep-alive\r\n", 24);
+    ht_add(&h, "\r\n", 2);
+    if (bare || c->is_head) nbody = 0;
+    c->state = HT_WRITE;
+    c->deadline = ht_now() + HT_STALL;
+    c->sent = 0;
+    // Tana odatda nusxasiz ketadi, faqat sig'magan qismi saqlanadi.
+    struct iovec v[2] = {{h.p, h.len}, {(void*)body, nbody}};
+    struct msghdr m = {.msg_iov = v, .msg_iovlen = nbody ? 2 : 1};
+    ssize_t n;
+    do n = sendmsg(c->fd, &m, MSG_NOSIGNAL);
+    while (n < 0 && errno == EINTR);
+    c->out = h;
+    if (n < 0 && errno != EAGAIN) {
+        ht_drop(s, i);
+        return;
+    }
+    size_t done = n < 0 ? 0 : (size_t)n;
+    if (done < h.len + nbody) {
+        size_t skip = done > h.len ? done - h.len : 0;
+        ht_add(&c->out, body + skip, nbody - skip);
+        c->sent = done < h.len ? done : h.len;
+    } else {
+        c->sent = c->out.len;
+    }
+    ht_flush(s, i);
+}
+
+// Noto'g'ri so'rov: dasturga berilmaydi, ulanish yopiladi.
+static void ht_bad(HtSrv* s, int64_t i, int status) {
+    s->conns[i]->close = true;
+    const char* why = ht_reason(status);
+    static const char type[] = "Content-Type: text/plain\r\n";
+    ht_respond(s, i, status, type, sizeof type - 1, why, strlen(why));
+}
+
+// Sarlavhani tekshiradi. 0: joyida, aks holda xato kodi.
+static int ht_head(HtConn* c, char* p, size_t n) {
+    char *end = p + n, *q = memmem(p, n, "\r\n", 2);
+    if (memchr(p, 0, n)) return 400;
+    char* a = memchr(p, ' ', (size_t)(q - p));
+    char* b = a ? memchr(a + 1, ' ', (size_t)(q - a - 1)) : NULL;
+    if (!b || !ht_token(p, (size_t)(a - p)) || q - b != 9 || memcmp(b + 1, "HTTP/", 5) != 0) return 400;
+    if (memcmp(b + 6, "1.1", 3) != 0 && memcmp(b + 6, "1.0", 3) != 0) return b[7] == '.' ? 505 : 400;
+    c->http10 = b[8] == '0';
+    c->close = c->http10;
+    c->method_len = (size_t)(a - p);
+    c->is_head = c->method_len == 4 && memcmp(p, "HEAD", 4) == 0;
+    char* t = a + 1;
+    for (char* k = t; k < b; k++)
+        if ((unsigned char)*k <= ' ' || *k == 127) return 400;
+    // `GET http://host/yol` ko'rinishi: host qismi tashlanadi.
+    if (b - t > 7 && strncasecmp(t, "http://", 7) == 0) {
+        char* sl = memchr(t + 7, '/', (size_t)(b - t - 7));
+        if (!sl) return 400;
+        t = sl;
+    }
+    if (*t != '/' && !(b - t == 1 && *t == '*')) return 400;
+    c->target = (size_t)(t - c->in.p);
+    c->target_len = (size_t)(b - t);
+    c->lines = (size_t)(q + 2 - c->in.p);
+
+    bool has_len = false, expect = false;
+    int hosts = 0;
+    uint64_t len = 0;
+    for (p = q + 2; p < end; p = q + 2) {
+        q = memmem(p, (size_t)(end - p), "\r\n", 2);
+        char* col = memchr(p, ':', (size_t)(q - p));
+        if (!col || !ht_token(p, (size_t)(col - p)) || memchr(p, '\n', (size_t)(q - p)) || memchr(p, '\r', (size_t)(q - p))) return 400;
+        size_t k = (size_t)(col - p);
+        char *v = col + 1, *e = q;
+        while (v < e && (*v == ' ' || *v == '\t')) v++;
+        while (e > v && (e[-1] == ' ' || e[-1] == '\t')) e--;
+        size_t m = (size_t)(e - v);
+        if (ht_is(p, k, "host")) {
+            hosts++;
+        } else if (ht_is(p, k, "content-length")) {
+            uint64_t x = 0;
+            if (m == 0 || m > 18) return 400;
+            for (size_t j = 0; j < m; j++) {
+                if (v[j] < '0' || v[j] > '9') return 400;
+                x = x * 10 + (uint64_t)(v[j] - '0');
+            }
+            if (has_len && x != len) return 400;
+            has_len = true;
+            len = x;
+        } else if (ht_is(p, k, "transfer-encoding")) {
+            if (c->chunked || c->http10) return 400;
+            if (!ht_is(v, m, "chunked")) return 501;
+            c->chunked = true;
+        } else if (ht_is(p, k, "connection")) {
+            for (char* w = v; w < e;) {
+                char* z = memchr(w, ',', (size_t)(e - w));
+                char* x = z ? z : e;
+                char* y = x;
+                while (w < y && (*w == ' ' || *w == '\t')) w++;
+                while (y > w && (y[-1] == ' ' || y[-1] == '\t')) y--;
+                if (ht_is(w, (size_t)(y - w), "close")) c->close = true;
+                else if (c->http10 && ht_is(w, (size_t)(y - w), "keep-alive")) c->close = false;
+                w = x + 1;
+            }
+        } else if (ht_is(p, k, "expect")) {
+            expect = ht_is(v, m, "100-continue");
+        }
+    }
+    if (hosts > 1 || (hosts == 0 && !c->http10)) return 400;
+    if (c->chunked && has_len) return 400;
+    if (len > HT_MAX_BODY) return 413;
+    c->left = len;
+    if (expect && !c->http10 && (c->chunked || len > 0) && c->in.len == c->head) {
+        static const char go[] = "HTTP/1.1 100 Continue\r\n\r\n";
+        send(c->fd, go, sizeof go - 1, MSG_NOSIGNAL);
+    }
+    return 0;
+}
+
+// Tana bo'laklarini joyida yig'adi. 1: tugadi, 0: yana bayt kerak, aks holda xato kodi.
+static int ht_chunks(HtConn* c) {
+    int r = 0;
+    while (!r) {
+        char* p = c->in.p + c->raw;
+        size_t n = c->in.len - c->raw;
+        if (c->chunk == 1) {
+            size_t k = n < c->left ? n : c->left;
+            memmove(c->in.p + c->body, p, k);
+            c->body += k;
+            c->raw += k;
+            c->left -= k;
+            if (c->left) break;
+            c->chunk = 2;
+            continue;
+        }
+        if (c->chunk == 2) {
+            if (n < 2) break;
+            if (p[0] != '\r' || p[1] != '\n') return 400;
+            c->raw += 2;
+            c->chunk = 0;
+            continue;
+        }
+        // Hajm qatori yoki (3) oxiridagi qo'shimcha sarlavhalar.
+        char* q = memmem(p, n, "\r\n", 2);
+        if (!q) {
+            if (n > 4096) return 400;
+            break;
+        }
+        c->raw += (size_t)(q - p) + 2;
+        if (c->chunk == 3) {
+            c->left += (size_t)(q - p);
+            if (c->left > HT_MAX_HEAD) return 431;
+            if (q == p) r = 1;
+            continue;
+        }
+        uint64_t x = 0;
+        char* d = p;
+        for (; d < q && ht_hex(*d) >= 0; d++) {
+            x = x << 4 | (uint64_t)ht_hex(*d);
+            if (x > HT_MAX_BODY) return 413;
+        }
+        if (d == p || (d < q && *d != ';' && *d != ' ' && *d != '\t') || memchr(p, '\n', (size_t)(q - p))) return 400;
+        if (c->body - c->head + x > HT_MAX_BODY) return 413;
+        c->left = x;
+        c->chunk = x ? 1 : 3;
+    }
+    // Hajm qatorlari bufer hajmini oshirmasligi uchun qoldiq suriladi.
+    size_t rest = c->in.len - c->raw;
+    memmove(c->in.p + c->body, c->in.p + c->raw, rest);
+    c->raw = c->body;
+    c->in.len = c->raw + rest;
+    return r;
+}
+
+static void ht_parse(HtSrv* s, int64_t i) {
+    HtConn* c = s->conns[i];
+    if (!c->head) {
+        // So'rov oldidagi bo'sh qatorlarga ruxsat bor.
+        size_t skip = 0;
+        while (skip + 1 < c->in.len && c->in.p[skip] == '\r' && c->in.p[skip + 1] == '\n') skip += 2;
+        if (skip) {
+            c->in.len -= skip;
+            memmove(c->in.p, c->in.p + skip, c->in.len);
+            c->scan = 0;
+        }
+        size_t from = c->scan > 3 ? c->scan - 3 : 0;
+        char* e = c->in.len ? memmem(c->in.p + from, c->in.len - from, "\r\n\r\n", 4) : NULL;
+        size_t n = e ? (size_t)(e - c->in.p) + 2 : c->in.len;
+        if (n > HT_MAX_HEAD) {
+            ht_bad(s, i, 431);
+            return;
+        }
+        if (!e) {
+            c->scan = c->in.len;
+            return;
+        }
+        c->head = c->body = c->raw = n + 2;
+        int st = ht_head(c, c->in.p, n);
+        if (st) {
+            ht_bad(s, i, st);
+            return;
+        }
+    }
+    if (c->chunked) {
+        int r = ht_chunks(c);
+        if (r > 1) ht_bad(s, i, r);
+        if (r != 1) return;
+    } else {
+        if (c->in.len - c->head < c->left) return;
+        c->body = c->raw = c->head + c->left;
+    }
+    c->state = HT_WORK;
+    c->deadline = ht_now() + HT_REPLY;
+    c->gen++;
+    HtReady* q = &s->ready;
+    if (q->len == q->cap) {
+        size_t cap = q->cap ? q->cap * 2 : 64;
+        int64_t* p = rv_alloc(cap * sizeof *p);
+        for (size_t k = 0; k < q->len; k++) p[k] = q->p[(q->head + k) % q->cap];
+        free(q->p);
+        q->p = p;
+        q->head = 0;
+        q->cap = cap;
+    }
+    q->p[(q->head + q->len++) % q->cap] = (int64_t)(c->gen & 0x7FFFFFFF) << 32 | i;
+}
+
+static void ht_read(HtSrv* s, int64_t i) {
+    HtConn* c = s->conns[i];
+    if (c->state == HT_WORK) {
+        // Keyingi so'rov erta keldi: javob ketguncha o'qilmaydi.
+        ht_want(s, i, 0);
+        return;
+    }
+    if (c->state == HT_DRAIN) {
+        char b[16384];
+        ssize_t n = recv(c->fd, b, sizeof b, 0);
+        if (n == 0 || (n < 0 && errno != EAGAIN && errno != EINTR)) ht_drop(s, i);
+        return;
+    }
+    if (c->state != HT_READ) return;
+    ht_room(&c->in, 4096);
+    // Ortiqcha o'qilgan qism keyingi so'rovlarniki va har javobda suriladi, shuning uchun u kichik bo'lishi kerak.
+    size_t room = c->in.cap - c->in.len;
+    ssize_t n = recv(c->fd, c->in.p + c->in.len, room < HT_RECV ? room : HT_RECV, 0);
+    if (n < 0 && (errno == EAGAIN || errno == EINTR)) return;
+    if (n <= 0) {
+        ht_drop(s, i);
+        return;
+    }
+    int64_t now = ht_now();
+    if (c->in.len == 0) c->start = now;
+    c->in.len += (size_t)n;
+    ht_parse(s, i);
+    if (c->state != HT_READ) return;
+    c->deadline = c->start + HT_HEAD;
+    if (c->head) c->deadline = now + HT_STALL < c->start + HT_BODY ? now + HT_STALL : c->start + HT_BODY;
+}
+
+static void ht_accept(HtSrv* s) {
+    for (int k = 0; k < 64; k++) {
+        int fd = s->live < HT_MAX_CONNS ? accept4(s->fd, NULL, NULL, SOCK_NONBLOCK | SOCK_CLOEXEC) : -2;
+        if (fd == -1 && (errno == EINTR || errno == ECONNABORTED)) continue;
+        if (fd == -1 && errno == EAGAIN) return;
+        if (fd < 0) {
+            // Deskriptor yoki joy yetmadi: tozalashgacha qabul to'xtaydi.
+            epoll_ctl(s->ep, EPOLL_CTL_DEL, s->fd, NULL);
+            s->paused = true;
+            return;
+        }
+        int on = 1;
+        setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &on, sizeof on);
+        if (s->nfree == 0) {
+            s->conns = rv_realloc(s->conns, (size_t)(s->len + 1) * sizeof *s->conns);
+            s->free = rv_realloc(s->free, (size_t)(s->len + 1) * sizeof *s->free);
+            s->conns[s->len] = rv_alloc(sizeof(HtConn));
+            *s->conns[s->len] = (HtConn){0};
+            s->free[s->nfree++] = s->len++;
+        }
+        int64_t i = s->free[--s->nfree];
+        HtConn* c = s->conns[i];
+        c->fd = fd;
+        c->state = HT_READ;
+        c->events = EPOLLIN;
+        c->start = ht_now();
+        c->deadline = c->start + HT_HEAD;
+        s->live++;
+        struct epoll_event e = {EPOLLIN, {.u64 = (uint64_t)fd << 32 | (uint64_t)i}};
+        if (epoll_ctl(s->ep, EPOLL_CTL_ADD, fd, &e) != 0) ht_drop(s, i);
+    }
+}
+
+static void ht_sweep(HtSrv* s) {
+    int64_t now = ht_now();
+    if (now - s->swept < 1000) return;
+    s->swept = now;
+    for (int64_t i = 0; i < s->len; i++) {
+        HtConn* c = s->conns[i];
+        if (c->state == HT_FREE || now < c->deadline) continue;
+        if (c->state == HT_WORK) ht_bad(s, i, 504);
+        else if (c->state == HT_READ && c->in.len) ht_bad(s, i, 408);
+        else ht_drop(s, i);
+    }
+    if (s->paused && s->live < HT_MAX_CONNS) {
+        struct epoll_event e = {EPOLLIN, {.u64 = HT_LISTEN}};
+        s->paused = epoll_ctl(s->ep, EPOLL_CTL_ADD, s->fd, &e) != 0;
+    }
+}
+
+static void ht_poll(HtSrv* s) {
+    struct epoll_event es[128];
+    s->polling = true;
+    int wait = s->live || s->paused ? 1000 : -1;
+    pthread_mutex_unlock(&s->mu);
+    int n = epoll_wait(s->ep, es, 128, wait);
+    pthread_mutex_lock(&s->mu);
+    s->polling = false;
+    if (s->closed) return;
+    bool fresh = false;
+    for (int k = 0; k < n; k++) {
+        uint64_t u = es[k].data.u64;
+        if (u == HT_LISTEN) {
+            fresh = true;
+            continue;
+        }
+        if (u == HT_WAKE) {
+            uint64_t x;
+            ssize_t r = read(s->ev, &x, sizeof x);
+            (void)r;
+            continue;
+        }
+        int64_t i = (int64_t)(u & UINT32_MAX);
+        HtConn* c = s->conns[i];
+        // Shu to'plam ichida yopilgan ulanish.
+        if (c->state == HT_FREE || c->fd != (int)(u >> 32)) continue;
+        if (es[k].events & EPOLLERR || (es[k].events & EPOLLHUP && c->state != HT_READ)) ht_drop(s, i);
+        else if (es[k].events & EPOLLOUT && c->state == HT_WRITE) ht_flush(s, i);
+        else if (es[k].events & (EPOLLIN | EPOLLHUP)) ht_read(s, i);
+    }
+    // Yangi ulanish shu to'plamdagi eski hodisaning raqamini olib qo'ymasligi uchun oxirida.
+    if (fresh) ht_accept(s);
+    ht_sweep(s);
+}
+
+static void ht_free_fds(HtSrv* s) {
+    if (s->ep < 0) return;
+    close(s->ep);
+    close(s->ev);
+    s->ep = s->ev = -1;
+}
+
+// Tayyor so'rovni kutadi. Bir vaqtda bitta oqim tarmoqni kuzatadi, qolganlari navbatda turadi.
+static int64_t http_next(int64_t id) {
+    rv_flush();
+    HtSrv* s = ht_srv(id);
+    if (!s) return 0;
+    pthread_mutex_lock(&s->mu);
+    int64_t got = 0;
+    while (!s->closed) {
+        if (s->ready.len) {
+            HtReady* q = &s->ready;
+            int64_t r = q->p[q->head];
+            q->head = (q->head + 1) % q->cap;
+            q->len--;
+            HtConn* c = s->conns[r & UINT32_MAX];
+            // Mijoz kutmay ketib qolgan bo'lishi mumkin.
+            if (c->state != HT_WORK || (c->gen & 0x7FFFFFFF) != (uint32_t)(r >> 32)) continue;
+            got = r;
+            break;
+        }
+        if (s->polling) {
+            s->waiting++;
+            pthread_cond_wait(&s->cv, &s->mu);
+            s->waiting--;
+        } else {
+            ht_poll(s);
+        }
+    }
+    if (s->closed) {
+        if (!s->polling) ht_free_fds(s);
+        pthread_mutex_unlock(&s->mu);
+        return 0;
+    }
+    if (s->waiting) pthread_cond_signal(&s->cv);
+    HtConn* c = s->conns[got & UINT32_MAX];
+    char* in = c->in.p;
+    ht_part(0, rv_from_bytes(in, (int64_t)c->method_len));
+    ht_part(1, rv_from_bytes(in + c->target, (int64_t)c->target_len));
+    // `nom:qiymat\n` qatorlari. Sarlavhalar tekshirilgan, joyida ixchamlash mumkin.
+    char *w = in + c->lines, *from = w, *end = in + c->head - 2;
+    for (char *p = w, *q; p < end; p = q + 2) {
+        q = memmem(p, (size_t)(end - p), "\r\n", 2);
+        while (*p != ':') {
+            char h = *p++;
+            *w++ = h >= 'A' && h <= 'Z' ? (char)(h | 32) : h;
+        }
+        *w++ = *p++;
+        char* e = q;
+        while (p < e && (*p == ' ' || *p == '\t')) p++;
+        while (e > p && (e[-1] == ' ' || e[-1] == '\t')) e--;
+        memmove(w, p, (size_t)(e - p));
+        w += e - p;
+        *w++ = '\n';
+    }
+    ht_part(2, rv_from_bytes(from, w - from));
+    ht_part(3, rv_from_bytes(in + c->head, (int64_t)(c->body - c->head)));
+    pthread_mutex_unlock(&s->mu);
+    return got;
+}
+
+// Eskirgan raqam (ikkinchi javob yoki ketib qolgan mijoz) e'tiborsiz qoladi.
+static void http_reply(int64_t srv, int64_t id, int64_t status, RvStr* lines, RvStr* body) {
+    HtSrv* s = ht_srv(srv);
+    if (!s) return;
+    pthread_mutex_lock(&s->mu);
+    int64_t i = id & UINT32_MAX;
+    HtConn* c = !s->closed && i < s->len ? s->conns[i] : NULL;
+    if (c && c->state == HT_WORK && (c->gen & 0x7FFFFFFF) == (uint32_t)(id >> 32)) {
+        ht_respond(s, i, status, lines->data, (size_t)lines->len, body->data, (size_t)body->len);
+        if (s->ready.len) ht_wake(s);
+    }
+    pthread_mutex_unlock(&s->mu);
+}
+
+static void http_close(int64_t id) {
+    HtSrv* s = ht_srv(id);
+    if (!s) return;
+    pthread_mutex_lock(&s->mu);
+    if (!s->closed) {
+        s->closed = true;
+        close(s->fd);
+        for (int64_t i = 0; i < s->len; i++) {
+            if (s->conns[i]->state != HT_FREE) ht_drop(s, i);
+            free(s->conns[i]);
+        }
+        free(s->conns);
+        free(s->free);
+        free(s->ready.p);
+        s->conns = NULL;
+        s->free = NULL;
+        s->ready = (HtReady){0};
+        s->len = 0;
+        uint64_t one = 1;
+        if (!s->polling) ht_free_fds(s);
+        else if (write(s->ev, &one, sizeof one) < 0) {}
+        pthread_cond_broadcast(&s->cv);
+    }
+    pthread_mutex_unlock(&s->mu);
+}
+
+// ---- Mijoz (libcurl) ----
+
+#define HT_MAX_REPLY (100 << 20)
+
+static struct {
+    int (*global_init)(long);
+    void* (*easy_init)(void);
+    void (*easy_cleanup)(void*);
+    void (*easy_reset)(void*);
+    int (*easy_setopt)(void*, int, ...);
+    int (*easy_getinfo)(void*, int, ...);
+    int (*easy_perform)(void*);
+    const char* (*easy_strerror)(int);
+    void* (*slist_append)(void*, const char*);
+    void (*slist_free_all)(void*);
+} cu;
+static const char* const cu_names[] = {"global_init",  "easy_init",    "easy_cleanup",  "easy_reset",   "easy_setopt",
+                                       "easy_getinfo", "easy_perform", "easy_strerror", "slist_append", "slist_free_all"};
+static char cu_why[200];
+static bool cu_obey;
+static pthread_once_t cu_once = PTHREAD_ONCE_INIT;
+static pthread_key_t cu_key;
+
+static void cu_load(void) {
+    void* h = dlopen("libcurl.so.4", RTLD_NOW);
+    if (!h) h = dlopen("libcurl.so", RTLD_NOW);
+    if (!h) {
+        snprintf(cu_why, sizeof cu_why, "libcurl topilmadi, uni tizimga o'rnating");
+        return;
+    }
+    _Static_assert(sizeof cu == sizeof cu_names, "nomlar soni mos emas");
+    for (size_t i = 0; i < sizeof cu_names / sizeof *cu_names; i++) {
+        char n[64];
+        snprintf(n, sizeof n, "curl_%s", cu_names[i]);
+        void* f = dlsym(h, n);
+        if (!f) {
+            snprintf(cu_why, sizeof cu_why, "libcurl eski: `%s` yo'q", n);
+            return;
+        }
+        memcpy((char*)&cu + i * sizeof f, &f, sizeof f);
+    }
+    const char* (*version)(void) = (const char* (*)(void))dlsym(h, "curl_version");
+    int major = 0, minor = 0;
+    if (version && sscanf(version(), "libcurl/%d.%d", &major, &minor) == 2) cu_obey = major > 8 || (major == 8 && minor >= 13);
+    // Uzilgan ulanishga yozish dasturni o'ldirmasin.
+    signal(SIGPIPE, SIG_IGN);
+    if (cu.global_init(3) != 0 || pthread_key_create(&cu_key, cu.easy_cleanup) != 0) snprintf(cu_why, sizeof cu_why, "libcurl ishga tushmadi");
+}
+
+static size_t cu_body(char* p, size_t a, size_t n, void* to) {
+    HtBuf* b = to;
+    if (b->len + a * n > HT_MAX_REPLY) return 0;
+    ht_add(b, p, a * n);
+    return a * n;
+}
+static size_t cu_head(char* p, size_t a, size_t n, void* to) {
+    HtBuf* b = to;
+    n *= a;
+    // Yo'naltirishda faqat oxirgi javob sarlavhalari qoladi.
+    if (n > 5 && memcmp(p, "HTTP/", 5) == 0) b->len = 0;
+    char *c = memchr(p, ':', n), *e = p + n;
+    if (!c) return n;
+    if (b->len + n > (1 << 20)) return 0;
+    for (char* k = p; k < c; k++) *k = *k >= 'A' && *k <= 'Z' ? (char)(*k | 32) : *k;
+    ht_add(b, p, (size_t)(c - p) + 1);
+    c++;
+    while (c < e && (*c == ' ' || *c == '\t')) c++;
+    while (e > c && (e[-1] == ' ' || e[-1] == '\t' || e[-1] == '\r' || e[-1] == '\n')) e--;
+    ht_add(b, c, (size_t)(e - c));
+    ht_add(b, "\n", 1);
+    return n;
+}
+
+static int64_t http_fetch(RvStr* method, RvStr* url, RvStr* lines, RvStr* body, double timeout) {
+    pthread_once(&cu_once, cu_load);
+    const char* bad = cu_why[0] ? cu_why : !ht_token(method->data, (size_t)method->len) ? "usul nomi noto'g'ri"
+        : memchr(url->data, 0, (size_t)url->len)                                       ? "manzilda nol bayt bor"
+        : !(timeout > 0)                                                               ? "`timeout` musbat bo'lishi kerak"
+                                                                                       : NULL;
+    if (bad) {
+        rv_fail("http", bad);
+        return 0;
+    }
+    rv_flush();
+    // Har oqimda bitta tutqich: ulanishlar qayta ishlatiladi.
+    void* h = pthread_getspecific(cu_key);
+    if (h) {
+        cu.easy_reset(h);
+    } else {
+        h = cu.easy_init();
+        if (!h) {
+            rv_fail("http", "libcurl ishga tushmadi");
+            return 0;
+        }
+        pthread_setspecific(cu_key, h);
+    }
+    HtBuf out = {0}, head = {0};
+    char why[256] = "";
+    const char* m = method->data;
+    bool post = strcmp(m, "POST") == 0;
+    // Katta tanada `100-continue` kutilmasin.
+    void* list = cu.slist_append(NULL, "Expect:");
+    for (char *p = lines->data, *end = p + lines->len, *q; p < end; p = q + 2) {
+        q = memmem(p, (size_t)(end - p), "\r\n", 2);
+        char* col = memchr(p, ':', (size_t)(q - p));
+        if (!ht_token(p, (size_t)(col - p))) continue;
+        size_t n = (size_t)(q - p);
+        char* line = rv_alloc(n + 1);
+        memcpy(line, p, n);
+        // Bo'sh qiymatli sarlavha libcurl'da `nom;` deb yoziladi.
+        while (n && line[n - 1] == ' ') n--;
+        if (n == (size_t)(col - p) + 1) line[n - 1] = ';';
+        line[n] = 0;
+        list = cu.slist_append(list, line);
+        free(line);
+    }
+    long ms = timeout > 1e6 ? 1000000000L : (long)(timeout * 1000) + 1;
+    cu.easy_setopt(h, 99, 1L);                         // NOSIGNAL
+    cu.easy_setopt(h, 10010, why);                     // ERRORBUFFER
+    cu.easy_setopt(h, 10002, url->data);               // URL
+    cu.easy_setopt(h, 155, ms);                        // TIMEOUT_MS
+    cu.easy_setopt(h, 156, ms < 15000 ? ms : 15000L);  // CONNECTTIMEOUT_MS
+    cu.easy_setopt(h, 68, 10L);                        // MAXREDIRS
+    cu.easy_setopt(h, 10102, "");                      // ACCEPT_ENCODING
+    cu.easy_setopt(h, 10018, "raven");                 // USERAGENT
+    cu.easy_setopt(h, 10023, list);                    // HTTPHEADER
+    cu.easy_setopt(h, 20011, cu_body);                 // WRITEFUNCTION
+    cu.easy_setopt(h, 10001, &out);                    // WRITEDATA
+    cu.easy_setopt(h, 20079, cu_head);                 // HEADERFUNCTION
+    cu.easy_setopt(h, 10029, &head);                   // HEADERDATA
+    // Faqat http va https: 7.85 dan eski libcurl'da bitli ko'rinishi bor.
+    int e = cu.easy_setopt(h, 10318, "http,https") ? cu.easy_setopt(h, 181, 3L) : 0;
+    if (!e) e = cu.easy_setopt(h, 10319, "http,https") ? cu.easy_setopt(h, 182, 3L) : 0;
+    if (body->len || post) {
+        cu.easy_setopt(h, 30120, (int64_t)body->len);  // POSTFIELDSIZE_LARGE
+        cu.easy_setopt(h, 10015, body->data);          // POSTFIELDS
+    }
+    bool custom = false;
+    if (strcmp(m, "HEAD") == 0) cu.easy_setopt(h, 44, 1L);                              // NOBODY
+    else if (!post && (body->len || strcmp(m, "GET") != 0)) custom = true;
+    if (custom) cu.easy_setopt(h, 10036, m);  // CUSTOMREQUEST
+    // FOLLOWLOCATION. 2: 303 dan keyin DELETE emas, GET ketadi. 8.13 dan eski libcurl buni bilmaydi.
+    cu.easy_setopt(h, 52, !custom ? 1L : cu_obey ? 2L : 0L);
+    if (!e) e = cu.easy_perform(h);
+    long status = 0;
+    cu.easy_getinfo(h, 0x200002, &status);  // RESPONSE_CODE
+    // Tutqichda lokal o'zgaruvchilarga ko'rsatkich qolmasin.
+    cu.easy_reset(h);
+    cu.slist_free_all(list);
+    if (e) {
+        rv_fail("http", e == 23 ? "javob juda katta" : why[0] ? why : cu.easy_strerror(e));
+    } else {
+        ht_part(2, rv_from_bytes(head.p ? head.p : "", (int64_t)head.len));
+        ht_part(3, rv_from_bytes(out.p ? out.p : "", (int64_t)out.len));
+    }
+    free(out.p);
+    free(head.p);
+    return status;
+}

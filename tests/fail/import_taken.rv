@@ -1,0 +1,4 @@
+import json
+import fs as json // xato: E0203
+
+fn main() { print(1) }

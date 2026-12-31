@@ -1,0 +1,20 @@
+{"name":"Ali \"x\"\n","age":3,"tags":["a","b"],"boss":null,"color":"green","marks":{"k":1.5}}
+{"a":1,"b":[1,2.5,"x",null,true],"u":{"name":"Ali \"x\"\n","age":3,"tags":["a","b"],"boss":null,"color":"green","marks":{"k":1.5}}}
+true User(name: "Ali \"x\"\n", age: 3, tags: ["a", "b"], boss: none, color: green, marks: {"k": 1.5})
+some("😀\n")
+[-9223372036854775808,9.223372036854776e+18,100.0,0.1,"\u0000"]
+err(Error(message: "age: int kutilgan, bu yerda satr"))
+err(Error(message: "[0].tags[1]: satr kutilgan, bu yerda int"))
+JSON 1:1: matn kutilmaganda tugadi
+JSON 1:6: `,` yoki `]` kutilgan
+JSON 2:2: qiymat kutilgan
+JSON 1:4: qiymat kutilgan
+JSON 1:1: son nol bilan boshlanmaydi
+JSON 1:1: nuqtadan keyin raqam kerak
+JSON 1:1: qiymat kutilgan
+JSON 1:4: noma'lum qochirish belgisi
+JSON 1:2: satr ichida boshqaruv belgisi bor
+qabul qilindi: "�"
+JSON 1:6: `:` kutilgan
+JSON 1:3: qiymatdan keyin ortiqcha matn
+true

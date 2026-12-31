@@ -28,7 +28,7 @@ pub struct Token {
 
 const KEYWORDS: &[&str] = &[
     "fn", "struct", "enum", "let", "var", "if", "else", "while", "for", "in", "match", "return", "break", "continue",
-    "and", "or", "not", "true", "false", "inout", "import", "extern",
+    "and", "or", "not", "true", "false", "inout", "import", "extern", "spawn",
 ];
 
 /// Uzunlari oldin turadi.
@@ -48,13 +48,14 @@ const MAX_NEST: usize = 64;
 pub struct Lexer {
     s: Vec<char>,
     i: usize,
+    file: u32,
     line: u32,
     col: u32,
     nest: usize,
 }
 
-pub fn lex(src: &str) -> Result<Vec<Token>, Diag> {
-    let mut lx = Lexer { s: src.chars().collect(), i: 0, line: 1, col: 1, nest: 0 };
+pub fn lex(src: &str, file: u32) -> Result<Vec<Token>, Diag> {
+    let mut lx = Lexer { s: src.chars().collect(), i: 0, file, line: 1, col: 1, nest: 0 };
     lx.run(false)
 }
 
@@ -80,7 +81,7 @@ impl Lexer {
     }
 
     fn here(&self) -> Span {
-        Span { line: self.line, col: self.col, len: 1 }
+        Span { file: self.file, line: self.line, col: self.col, len: 1 }
     }
 
     fn since(&self, start: Span) -> Span {

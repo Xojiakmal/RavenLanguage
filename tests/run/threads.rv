@@ -1,0 +1,45 @@
+import json
+
+struct Job {
+    id: int
+    words: List[str]
+    reply: Channel[str]
+    marks: Map[str, int]
+    extra: json.Json
+}
+
+fn worker(jobs: Channel[Job], done: Channel[int]) {
+    var k = 0
+    var open = true
+    while open {
+        match jobs.recv() {
+            some(j) => {
+                j.reply.send("{j.id} {j.words} {j.marks} {j.extra}")
+                k += 1
+            }
+            none => { open = false }
+        }
+    }
+    done.send(k)
+}
+
+fn main() {
+    let jobs: Channel[Job] = channel(4)
+    let done: Channel[int] = channel(1)
+    let reply: Channel[str] = channel(100)
+    for _ in 0..4 { spawn worker(jobs, done) }
+    var size = 0
+    let words = ["a", "", "b"]
+    for i in 0..1000 {
+        jobs.send(Job(id: i, words: words, reply: reply, marks: {"x": i}, extra: {"e": []}))
+        if i % 50 == 49 {
+            for _ in 0..50 { size += reply.recv().unwrap().len }
+        }
+    }
+    jobs.close()
+    var total = 0
+    for _ in 0..4 { total += done.recv().unwrap() }
+    print(total, size, reply.try_recv(), jobs.recv().is_none())
+    // Yuboruvchi qolmagan: abadiy kutish o'rniga panic.
+    reply.recv()
+}

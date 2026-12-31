@@ -1,0 +1,14 @@
+// `suite.rs` dagi `http_wire` sinovi uchun: so'rovni matn qilib qaytaradi.
+import http
+
+fn main() -> Result[void] {
+    let srv = http.listen(0)?
+    print(srv.port())
+    var on = true
+    while on {
+        let r = srv.next()
+        on = r.path != "/stop"
+        r.text(200, "{r.method} {r.path} {r.query} [{r.body}]")
+    }
+    return ok()
+}

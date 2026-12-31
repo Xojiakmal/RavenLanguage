@@ -1,0 +1,11 @@
+import json
+
+struct A { f: fn(int) -> int }
+
+fn id(x: int) -> int { return x }
+
+fn main() {
+    let a = A(f: id)
+    print(json.encode(a)) // xato: E0302
+    let r: Result[Map[int, str]] = json.decode("1") // xato: E0302
+}

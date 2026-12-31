@@ -5,8 +5,9 @@
 //! - qiymat yo "egalik" (bo'shatish shart), yo "qarz" (egasi boshqa joyda) bo'ladi;
 //! - `frames` hozir tirik egalik qiymatlarini saqlaydi: `return`, `break`, `?` ularni bo'shatadi.
 
-use crate::diag::{Diag, Span, err};
+use crate::diag::{Diag, LINE_BITS, Span, err};
 use crate::hoist::{Scan, key};
+use crate::modules::STD_C;
 use crate::tir::*;
 use crate::types::*;
 use std::collections::{HashMap, HashSet};
@@ -15,6 +16,7 @@ use std::fmt::Write;
 const BASE: &str = include_str!("../../runtime/raven_rt.h");
 const LIST: &str = include_str!("../../runtime/list.h");
 const MAP: &str = include_str!("../../runtime/map.h");
+const CHAN: &str = include_str!("../../runtime/chan.h");
 
 macro_rules! w {
     ($dst:expr, $($t:tt)*) => { {
@@ -63,7 +65,8 @@ struct Loop {
 struct Gen<'a> {
     p: &'a Program,
     debug: bool,
-    file: String,
+    /// Fayl nomlari, C satr literali sifatida.
+    files: Vec<String>,
     mangled: HashMap<Type, String>,
     /// Ro'yxatga olingan tiplar, topilish tartibida.
     types: Vec<Type>,
@@ -72,6 +75,9 @@ struct Gen<'a> {
     op_queue: Vec<(&'static str, Type)>,
     lits: HashMap<String, usize>,
     lit_src: String,
+    /// `spawn` uchun oqim funksiyalari.
+    spawns: String,
+    spawned: usize,
     fns: HashMap<(usize, Vec<Type>), String>,
     fn_queue: Vec<(usize, Vec<Type>)>,
     too_deep: Option<u32>,
@@ -88,11 +94,11 @@ struct Gen<'a> {
     line: u32,
 }
 
-pub fn emit(p: &Program, file: &str, debug: bool) -> Result<String, Diag> {
+pub fn emit(p: &Program, debug: bool) -> Result<String, Diag> {
     let mut g = Gen {
         p,
         debug,
-        file: c_str(file.as_bytes()),
+        files: p.files.iter().map(|f| c_str(f.as_bytes())).collect(),
         mangled: HashMap::new(),
         types: vec![],
         boxed: HashMap::new(),
@@ -100,6 +106,8 @@ pub fn emit(p: &Program, file: &str, debug: bool) -> Result<String, Diag> {
         op_queue: vec![],
         lits: HashMap::new(),
         lit_src: String::new(),
+        spawns: String::new(),
+        spawned: 0,
         fns: HashMap::new(),
         fn_queue: vec![],
         too_deep: None,
@@ -143,6 +151,11 @@ fn section(tpl: &'static str, name: &str) -> (Vec<&'static str>, &'static str) {
     panic!("shablonda `{name}` bo'limi yo'q");
 }
 
+/// Modul nomi bilan: `util.Point` -> `util_Point`.
+fn c_name(n: &str) -> String {
+    n.replace('.', "_")
+}
+
 fn has_ref(e: &TExpr) -> bool {
     e.any(&|e| matches!(e.kind, TKind::Ref(_)))
 }
@@ -175,16 +188,18 @@ impl<'a> Gen<'a> {
             Type::Str => "str".into(),
             Type::Void => "void".into(),
             Type::List(e) => format!("L_{}", self.mangle(e)),
+            Type::Chan(e) => format!("C_{}", self.mangle(e)),
+            Type::Ptr => "ptr".into(),
             Type::Map(k, v) => format!("M_{}_{}", self.mangle(k), self.mangle(v)),
-            Type::Struct(i, a) => format!("S{i}{}{}", self.p.defs.structs[*i].name, args(self, a)),
-            Type::Enum(i, a) => format!("E{i}{}{}", self.p.defs.enums[*i].name, args(self, a)),
+            Type::Struct(i, a) => format!("S{i}{}{}", c_name(&self.p.defs.structs[*i].name), args(self, a)),
+            Type::Enum(i, a) => format!("E{i}{}{}", c_name(&self.p.defs.enums[*i].name), args(self, a)),
             Type::Fn(p, r) => format!("F{}{}_{}", p.len(), args(self, p), self.mangle(r)),
         };
         // Rekursiv tipda ichki chaqiruv uni allaqachon ro'yxatga olgan bo'lishi mumkin.
         if self.mangled.insert(t.clone(), m.clone()).is_some() {
             return m;
         }
-        if !matches!(m.as_str(), "int" | "float" | "bool" | "str" | "void") {
+        if !matches!(m.as_str(), "int" | "float" | "bool" | "str" | "void" | "ptr") {
             self.types.push(t.clone());
             self.op("core", t);
             // Tarkibidagi tiplar ham kerak bo'ladi.
@@ -214,7 +229,8 @@ impl<'a> Gen<'a> {
             Type::Bool => "bool".into(),
             Type::Str => "RvStr*".into(),
             Type::Void => "void".into(),
-            Type::List(_) | Type::Map(..) => format!("{m}*"),
+            Type::Ptr => "void*".into(),
+            Type::List(_) | Type::Map(..) | Type::Chan(_) => format!("{m}*"),
             Type::Struct(..) | Type::Enum(..) | Type::Fn(..) => m,
             _ => "int64_t".into(),
         }
@@ -222,7 +238,7 @@ impl<'a> Gen<'a> {
 
     /// Yordamchi funksiyani (`eq`, `show`, ...) talab qiladi va nomini qaytaradi.
     fn op(&mut self, op: &'static str, t: &Type) -> String {
-        if matches!(t, Type::List(_) | Type::Map(..) | Type::Struct(..) | Type::Enum(..) | Type::Fn(..))
+        if matches!(t, Type::List(_) | Type::Map(..) | Type::Chan(_) | Type::Struct(..) | Type::Enum(..) | Type::Fn(..))
             && !self.ops.contains(&(op, t.clone()))
         {
             self.ops.insert((op, t.clone()));
@@ -237,7 +253,7 @@ impl<'a> Gen<'a> {
             return false; // `mangle` bu haqda xato beradi.
         }
         match t {
-            Type::Str | Type::List(_) | Type::Map(..) => true,
+            Type::Str | Type::List(_) | Type::Map(..) | Type::Chan(_) => true,
             Type::Struct(i, a) => {
                 let fs: Vec<Type> = self.p.defs.structs[*i].fields.iter().map(|f| f.1.subst(a)).collect();
                 fs.iter().any(|f| self.rc(f))
@@ -286,12 +302,18 @@ impl<'a> Gen<'a> {
     fn program(&mut self) -> Result<String, Diag> {
         let main = self.fn_name(self.p.main, vec![]);
         let main_ret = self.p.fns[self.p.main].ret.clone();
+        // `json.h` ularni dastur o'zi ishlatmasa ham chaqiradi.
+        if let Some(i) = self.p.json {
+            let j = Type::Enum(i, vec![]);
+            self.op("core", &list(j.clone()));
+            self.op("core", &Type::Map(Box::new(Type::Str), Box::new(j)));
+        }
         let mut bodies = String::new();
         let mut helpers = String::new();
         loop {
             if let Some(line) = self.too_deep {
                 let msg = "generik tip cheksiz o'sib ketdi: o'zini kattaroq tip bilan chaqirmoqda";
-                return Err(err("E0601", Span { line, col: 1, len: 1 }, msg));
+                return Err(err("E0601", Span::from_loc(line), msg));
             }
             if let Some((id, targs)) = self.fn_queue.pop() {
                 bodies.push_str(&self.function(id, targs));
@@ -311,9 +333,10 @@ impl<'a> Gen<'a> {
                  _exit(1);\n    }}\n}}\n"
             );
         }
+        let (top, std) = self.headers();
         let types = self.type_defs();
         let mut protos = String::new();
-        for l in helpers.lines().chain(bodies.lines()) {
+        for l in helpers.lines().chain(bodies.lines()).chain(self.spawns.lines()) {
             if l.starts_with("static ")
                 && let Some((sig, _)) = l.split_once(") {")
             {
@@ -321,8 +344,8 @@ impl<'a> Gen<'a> {
             }
         }
         Ok(format!(
-            "#define RV_FILE {}\n{BASE}\n{types}\n{}\n{protos}\n{helpers}\n{bodies}\n{entry}",
-            self.file, self.lit_src
+            "{top}{BASE}\n{types}\n{}\n{protos}\n{std}\n{helpers}\n{}\n{bodies}\n{entry}",
+            self.lit_src, self.spawns
         ))
     }
 
@@ -358,7 +381,7 @@ impl<'a> Gen<'a> {
                     }
                 }
             }
-            if matches!(t, Type::List(_) | Type::Map(..)) {
+            if matches!(t, Type::List(_) | Type::Map(..) | Type::Chan(_)) {
                 out.push_str(&self.template(t, "type"));
             }
         }
@@ -429,6 +452,7 @@ impl<'a> Gen<'a> {
                 let more = [("@LK", list(k.clone())), ("@LV", list(v.clone())), ("@O", option(v.clone()))];
                 (MAP, more.into_iter().chain([("@K", k), ("@V", v)]).collect())
             }
+            Type::Chan(e) => (CHAN, vec![("@E", (**e).clone()), ("@O", option((**e).clone())), ("@C", t.clone())]),
             _ => unreachable!(),
         };
         let (deps, body) = section(tpl, name);
@@ -442,6 +466,9 @@ impl<'a> Gen<'a> {
         match t {
             Type::List(e) => {
                 s = s.replace("@T", &self.cty(e)).replace("@L", &m);
+            }
+            Type::Chan(e) => {
+                s = s.replace("@T", &self.cty(e)).replace("@C", &m);
             }
             Type::Map(k, v) => {
                 s = s.replace("@KT", &self.cty(k)).replace("@VT", &self.cty(v)).replace("@M", &m);
@@ -460,14 +487,20 @@ impl<'a> Gen<'a> {
     fn helper(&mut self, op: &'static str, t: &Type) -> String {
         let m = self.mangle(t);
         let mut s = String::new();
+        if matches!(op, "json" | "unjson") {
+            self.json_helper(op, t, &m, &mut s);
+            return s;
+        }
         match t {
-            Type::List(_) | Type::Map(..) => return self.template(t, op),
+            Type::List(_) | Type::Map(..) | Type::Chan(_) => return self.template(t, op),
             Type::Fn(..) => {
                 if op == "core" {
                     w!(s, "static inline {m} retain_{m}({m} f) {{\n    return f;\n}}");
                     w!(s, "static inline void release_{m}({m} f) {{\n}}");
                 } else if op == "show" {
                     w!(s, "static void show_{m}(RvStr** b, {m} f, bool quoted) {{\n    rv_puts(b, \"fn\");\n}}");
+                } else if op == "dup" {
+                    w!(s, "static inline {m} dup_{m}({m} f) {{\n    return f;\n}}");
                 }
             }
             Type::Struct(i, a) => {
@@ -503,9 +536,18 @@ impl<'a> Gen<'a> {
                         }
                         w!(s, "    return h;\n}}");
                     }
+                    "dup" => {
+                        w!(s, "static {m} dup_{m}({m} x) {{");
+                        for (k, f) in fs.iter().enumerate() {
+                            if self.rc(f) {
+                                w!(s, "    x.f{k} = {}(x.f{k});", self.op("dup", f));
+                            }
+                        }
+                        w!(s, "    return x;\n}}");
+                    }
                     "show" => {
                         w!(s, "static void show_{m}(RvStr** b, {m} x, bool quoted) {{");
-                        w!(s, "    rv_puts(b, \"{}(\");", info.name);
+                        w!(s, "    rv_puts(b, \"{}(\");", info.name.rsplit('.').next().unwrap());
                         for (k, f) in fs.iter().enumerate() {
                             let sep = if k > 0 { ", " } else { "" };
                             w!(s, "    rv_puts(b, \"{sep}{}: \");", info.fields[k].0);
@@ -608,6 +650,25 @@ impl<'a> Gen<'a> {
                 });
                 w!(s, "    }}\n    return h;\n}}");
             }
+            "dup" => {
+                w!(s, "static {m} dup_{m}({m} x) {{\n    switch (x.tag) {{");
+                cases(self, s, &mut |g, s, v| {
+                    let ps: Vec<String> = payloads[v]
+                        .iter()
+                        .enumerate()
+                        .map(|(k, f)| {
+                            let p = g.payload_path("x", t, v, k);
+                            if g.rc(f) { format!("{}({p})", g.op("dup", f)) } else { p }
+                        })
+                        .collect();
+                    w!(s, "        return mk_{m}_{v}({});", ps.join(", "));
+                });
+                w!(s, "    }}\n    return x;\n}}");
+            }
+            // Json o'zi JSON matni bo'lib chiqadi.
+            "show" if Some(id) == self.p.json => {
+                w!(s, "static void show_{m}(RvStr** b, {m} x, bool quoted) {{\n    json_write(b, x);\n}}");
+            }
             "show" => {
                 w!(s, "static void show_{m}(RvStr** b, {m} x, bool quoted) {{\n    switch (x.tag) {{");
                 cases(self, s, &mut |g, s, v| {
@@ -628,6 +689,111 @@ impl<'a> Gen<'a> {
         }
     }
 
+    /// `T` dan `Json` ga va `Json` dan `T` ga o'tish.
+    fn json_helper(&mut self, op: &'static str, t: &Type, m: &str, s: &mut String) {
+        let jt = Type::Enum(self.p.json.unwrap(), vec![]);
+        let j = self.mangle(&jt);
+        let c = self.cty(t);
+        let (jl, jm) = (self.mangle(&list(jt.clone())), self.mangle(&Type::Map(Box::new(Type::Str), Box::new(jt.clone()))));
+        let to = op == "json";
+        if to {
+            w!(s, "static {j} json_{m}({c} x) {{");
+        } else {
+            w!(s, "static bool unjson_{m}({j} j, {c}* out, RvJsonErr* e) {{");
+        }
+        match t {
+            _ if *t == jt => {
+                w!(s, "    {}", if to { format!("return retain_{j}(x);") } else { format!("*out = retain_{j}(j);\n    return true;") });
+            }
+            Type::List(e) => {
+                let (f, ec) = (self.op(op, e), self.cty(e));
+                if to {
+                    w!(s, "    {jl}* r = new_{jl}(x->len);");
+                    w!(s, "    for (int64_t i = 0; i < x->len; i++) r->data[r->len++] = {f}(x->data[i]);");
+                    w!(s, "    return mk_{j}_5(r);");
+                } else {
+                    w!(s, "    if (j.tag != 5) return rv_json_want(e, j, \"ro'yxat\");\n    {jl}* a = j.u.v5.f0;");
+                    w!(s, "    {m}* r = new_{m}(a->len);\n    for (int64_t i = 0; i < a->len; i++) {{\n        {ec} v;");
+                    w!(s, "        if (!{f}(a->data[i], &v, e)) {{\n            release_{m}(r);");
+                    w!(s, "            return rv_json_at(e, NULL, i);\n        }}\n        r->data[r->len++] = v;\n    }}");
+                    w!(s, "    *out = r;\n    return true;");
+                }
+            }
+            Type::Map(_, v) => {
+                let (f, vc) = (self.op(op, v), self.cty(v));
+                if to {
+                    w!(s, "    {jm}* r = retain_{jm}(&empty_{jm});\n    for (int64_t i = 0; i < x->used; i++)");
+                    w!(s, "        if (x->ents[i].h) set_{jm}(&r, x->ents[i].k, {f}(x->ents[i].v));\n    return mk_{j}_6(r);");
+                } else {
+                    w!(s, "    if (j.tag != 6) return rv_json_want(e, j, \"obyekt\");\n    {jm}* a = j.u.v6.f0;");
+                    w!(s, "    {m}* r = retain_{m}(&empty_{m});\n    for (int64_t i = 0; i < a->used; i++) {{\n        {vc} v;");
+                    w!(s, "        if (!a->ents[i].h) continue;\n        if (!{f}(a->ents[i].v, &v, e)) {{");
+                    w!(s, "            release_{m}(r);\n            return rv_json_at(e, a->ents[i].k->data, 0);\n        }}");
+                    w!(s, "        set_{m}(&r, a->ents[i].k, v);\n    }}\n    *out = r;\n    return true;");
+                }
+            }
+            Type::Enum(OPTION, a) => {
+                let (f, vc) = (self.op(op, &a[0]), self.cty(&a[0]));
+                if to {
+                    let p = self.payload_path("x", t, 0, 0);
+                    w!(s, "    return x.tag == 0 ? {f}({p}) : mk_{j}_0();");
+                } else {
+                    w!(s, "    if (j.tag == 0) {{\n        *out = mk_{m}_1();\n        return true;\n    }}\n    {vc} v;");
+                    w!(s, "    if (!{f}(j, &v, e)) return false;\n    *out = mk_{m}_0(v);\n    return true;");
+                }
+            }
+            Type::Enum(i, _) => {
+                let names: Vec<String> = self.p.defs.enums[*i].variants.iter().map(|v| c_str(v.0.as_bytes())).collect();
+                w!(s, "    static const char* const names[] = {{{}}};", names.join(", "));
+                if to {
+                    w!(s, "    return mk_{j}_4(rv_str_of(names[x.tag], (int64_t)strlen(names[x.tag])));");
+                } else {
+                    w!(s, "    if (j.tag != 4) return rv_json_want(e, j, \"satr\");\n    for (int i = 0; i < {}; i++)", names.len());
+                    w!(s, "        if (strcmp(names[i], j.u.v4.f0->data) == 0) {{\n            out->tag = i;\n            return true;\n        }}");
+                    w!(s, "    return rv_json_variant(e, j.u.v4.f0);");
+                }
+            }
+            Type::Struct(i, a) => {
+                let info = self.p.defs.structs[*i].clone();
+                let fs: Vec<Type> = info.fields.iter().map(|f| f.1.subst(a)).collect();
+                if to {
+                    w!(s, "    {jm}* r = retain_{jm}(&empty_{jm});");
+                } else {
+                    w!(s, "    if (j.tag != 6) return rv_json_want(e, j, \"obyekt\");\n    {jm}* a = j.u.v6.f0;\n    {j}* v;\n    int n = 0;");
+                }
+                for (k, f) in fs.iter().enumerate() {
+                    let (key, g) = (self.lit(&info.fields[k].0), self.op(op, f));
+                    if to {
+                        w!(s, "    set_{jm}(&r, {key}, {g}(x.f{k}));");
+                        continue;
+                    }
+                    w!(s, "    v = json_field(a, {key});");
+                    if let Type::Enum(OPTION, _) = f {
+                        w!(s, "    if (!v) out->f{k} = mk_{}_1();\n    else", self.mangle(f));
+                    } else {
+                        w!(s, "    if (!v) {{\n        rv_json_missing(e);\n        goto bad;\n    }}");
+                    }
+                    w!(s, "    if (!{g}(*v, &out->f{k}, e)) goto bad;\n    n++;");
+                }
+                if to {
+                    w!(s, "    return mk_{j}_6(r);");
+                } else {
+                    w!(s, "    return true;\nbad:;\n    static const char* const names[] = {{{}}};", info.fields.iter().map(|f| c_str(f.0.as_bytes())).chain(["0".into()]).collect::<Vec<_>>().join(", "));
+                    w!(s, "    switch (n) {{");
+                    for k in (1..fs.len()).rev() {
+                        w!(s, "    case {k}:");
+                        if self.rc(&fs[k - 1]) {
+                            w!(s, "        release_{}(out->f{});", self.mangle(&fs[k - 1]), k - 1);
+                        }
+                    }
+                    w!(s, "    }}\n    return rv_json_at(e, names[n], 0);");
+                }
+            }
+            _ => unreachable!("{t:?}"),
+        }
+        w!(s, "}}");
+    }
+
     fn payload_path(&mut self, base: &str, t: &Type, v: usize, k: usize) -> String {
         let b = if self.is_boxed(t, v, k) { "->v" } else { "" };
         format!("{base}.u.v{v}.f{k}{b}")
@@ -643,7 +809,12 @@ impl<'a> Gen<'a> {
         if let Some(n) = self.fns.get(&key) {
             return n.clone();
         }
-        let n = format!("f{}_{}", self.fns.len(), self.p.fns[id].name);
+        let f = &self.p.fns[id];
+        // `fs._read` C tomonda `fs_read` deb ataladi.
+        let n = match f.ext {
+            Some(Abi::Raven) => f.name.replace('.', ""),
+            _ => format!("f{}_{}", self.fns.len(), c_name(&f.name)),
+        };
         self.fns.insert(key.clone(), n.clone());
         self.fn_queue.push(key);
         n
@@ -654,6 +825,11 @@ impl<'a> Gen<'a> {
         self.f = &self.p.fns[id];
         self.targs = targs;
         self.ret = self.ty(&self.f.ret);
+        match self.f.ext {
+            Some(Abi::C) => return self.c_wrapper(&name),
+            Some(Abi::Raven) => return String::new(),
+            None => {}
+        }
         self.out = String::new();
         self.frames.clear();
         self.owned_locals.clear();
@@ -674,6 +850,99 @@ impl<'a> Gen<'a> {
         }
         w!(self.out, "}}");
         std::mem::take(&mut self.out)
+    }
+
+    /// Foydalanuvchining `extern "C"` funksiyasi uchun o'ram: satrlar `char*` ga aylanadi.
+    fn c_wrapper(&mut self, name: &str) -> String {
+        let f = self.f;
+        let cname = f.name.rsplit('.').next().unwrap();
+        let c_ty = |g: &mut Self, t: &Type| if *t == Type::Str { "const char*".into() } else { g.cty(t) };
+        let mut ps = Vec::new();
+        let mut args = Vec::new();
+        let mut tys = Vec::new();
+        for (i, l) in f.locals.iter().enumerate().take(f.params) {
+            let t = &l.ty;
+            ps.push(format!("{} a{i}", self.cty(t)));
+            tys.push(c_ty(self, t));
+            args.push(format!("a{i}{}", if *t == Type::Str { "->data" } else { "" }));
+        }
+        let void = |v: Vec<String>| if v.is_empty() { "void".into() } else { v.join(", ") };
+        let (ret, cret) = (self.cty(&f.ret), c_ty(self, &f.ret));
+        let mut s = String::new();
+        // Sarlavha berilmagan: prototip Raven tiplaridan olinadi va hech narsa bilan to'qnashmaydi.
+        let target = if self.p.links[f.link].header.is_none() {
+            w!(s, "extern {cret} c_{name}({}) __asm__({});", void(tys), c_str(cname.as_bytes()));
+            format!("c_{name}")
+        } else {
+            cname.to_string()
+        };
+        let call = format!("{target}({})", args.join(", "));
+        w!(s, "static {ret} {name}({}) {{", void(ps));
+        match f.ret {
+            Type::Void => w!(s, "    {call};\n}}"),
+            Type::Str => w!(s, "    const char* r = {call};\n    return r ? rv_from_bytes(r, (int64_t)strlen(r)) : retain_str(RV_EMPTY);\n}}"),
+            _ => w!(s, "    return {call};\n}}"),
+        }
+        s
+    }
+
+    /// Fayl boshidagi ta'riflar va standart kutubxonaning C qismi.
+    fn headers(&mut self) -> (String, String) {
+        let mut top = String::from("#define _GNU_SOURCE\n");
+        let mut std = String::new();
+        let mut seen = HashSet::new();
+        for l in &self.p.links {
+            let Some(h) = l.header.as_ref().filter(|h| seen.insert(h.as_str())) else { continue };
+            if l.abi == Abi::Raven {
+                continue;
+            } else if h.starts_with('/') {
+                w!(top, "#include {}", c_str(h.as_bytes()));
+            } else {
+                w!(top, "#include <{h}>");
+            }
+        }
+        // `sqlite.h` `json.h` funksiyalarini chaqiradi: import tartibi emas, jadval tartibi muhim.
+        for (_, text) in STD_C.iter().filter(|s| seen.contains(s.0)) {
+            std.push_str(text);
+        }
+        if let Some(i) = self.p.json {
+            let j = Type::Enum(i, vec![]);
+            let (l, m) = (list(j.clone()), Type::Map(Box::new(Type::Str), Box::new(j.clone())));
+            std = std.replace("@JL", &self.mangle(&l)).replace("@JM", &self.mangle(&m)).replace("@J", &self.mangle(&j));
+        }
+        let files = self.files.join(", ");
+        w!(top, "#define RV_FILES {{{files}}}\n#define RV_LINE_BITS {LINE_BITS}");
+        if self.spawned > 0 {
+            w!(top, "#define RV_THREADS");
+        }
+        (top, std)
+    }
+
+    /// Argumentlar shu oqimda hisoblanadi va to'liq nusxalanadi: oqimlar xotirani bo'lishmaydi.
+    fn spawn(&mut self, e: &'a TExpr, line: u32) {
+        let TKind::Call(id, targs, args) = &e.kind else { unreachable!() };
+        let targs = targs.iter().map(|t| self.ty(t)).collect();
+        let f = self.fn_name(*id, targs);
+        let vs = self.exs(&args.iter().collect::<Vec<_>>());
+        self.spawned += 1;
+        let n = self.spawned;
+        let (mut s, mut call, mut free) = (String::new(), Vec::new(), String::new());
+        w!(s, "struct sp{n} {{\n    char unused;");
+        w!(self.out, "struct sp{n}* sp{n} = rv_alloc(sizeof *sp{n});");
+        for (i, v) in vs.iter().enumerate() {
+            w!(s, "    {} a{i};", self.cty(&v.ty));
+            call.push(format!("a.a{i}"));
+            if self.rc(&v.ty) {
+                w!(self.out, "sp{n}->a{i} = {}({});", self.op("dup", &v.ty), v.c);
+                w!(free, "    release_{}(a.a{i});", self.mangle(&v.ty));
+            } else {
+                w!(self.out, "sp{n}->a{i} = {};", v.c);
+            }
+        }
+        w!(self.out, "rv_spawn(run_sp{n}, sp{n}, {line});");
+        w!(s, "}};\nstatic void run_sp{n}(void* p) {{\n    struct sp{n} a = *(struct sp{n}*)p;\n    free(p);");
+        w!(s, "    {f}({});\n{free}}}", call.join(", "));
+        self.spawns.push_str(&s);
     }
 
     fn local(&self, i: usize) -> String {
@@ -774,7 +1043,7 @@ impl<'a> Gen<'a> {
         if id == n {
             w!(
                 self.lit_src,
-                "static struct {{ int64_t rc, len, cap; char data[{}]; }} s{id} = {{RV_IMM, {1}, {1}, {2}}};",
+                "static RV_TLS struct {{ int64_t rc, len, cap; char data[{}]; }} s{id} = {{RV_IMM, {1}, {1}, {2}}};",
                 s.len() + 1,
                 s.len(),
                 c_str(s.as_bytes())
@@ -1262,6 +1531,25 @@ impl<'a> Gen<'a> {
                 }
                 return Val { c: path, ty, owned: false, stable: v.stable, long: v.long };
             }
+            "to_json" => {
+                self.mangle(&ty);
+                format!("{}({all})", self.op("json", &recv))
+            }
+            "_unjson" => {
+                let Type::Enum(RESULT, a) = &ty else { unreachable!() };
+                let (t, e) = (self.fresh(), self.fresh());
+                w!(self.out, "{} {t};\nRvJsonErr {e} = {{0}};", self.cty(&a[0]));
+                let f = self.op("unjson", &a[0]);
+                let (m, em) = (self.mangle(&ty), self.mangle(&Type::Struct(ERROR, vec![])));
+                format!("{f}({all}, &{t}, &{e}) ? mk_{m}_0({t}) : mk_{m}_1(({em}){{rv_json_err(&{e})}})")
+            }
+            "channel" => format!("new_{}({all}, {line})", self.mangle(&ty)),
+            "is_null" => format!("{all} == NULL"),
+            _ if matches!(recv, Type::Chan(_)) => {
+                let f = self.op(name, &recv);
+                let v = if name == "send" { format!("{}({})", self.op("dup", &vs[1].ty), c[1]) } else { String::new() };
+                format!("{f}({}{}, {line})", c[0], if v.is_empty() { v } else { format!(", {v}") })
+            }
             _ if recv == Type::Str => match name {
                 "contains" => format!("rv_find({all}, 0) >= 0"),
                 "starts_with" => format!("rv_starts({all})"),
@@ -1500,7 +1788,8 @@ impl<'a> Gen<'a> {
     fn stmt(&mut self, s: &'a TStmt) {
         self.line = s.line;
         if self.debug {
-            w!(self.out, "#line {} {}", s.line, self.file);
+            let at = Span::from_loc(s.line);
+            w!(self.out, "#line {} {}", at.line, self.files[at.file as usize]);
         }
         self.frames.push(vec![]);
         match &s.kind {
@@ -1617,6 +1906,7 @@ impl<'a> Gen<'a> {
                     }
                 }
             }
+            TStmtKind::Spawn(e) => self.spawn(e, s.line),
             TStmtKind::Break | TStmtKind::Continue => {
                 let l = self.loops.last().unwrap();
                 let (id, depth) = (l.id, l.depth);

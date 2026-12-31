@@ -1,0 +1,16 @@
+import modules_lib/geo/shape
+import modules_lib/geo/shape as s2
+import modules_lib/text
+
+fn area(x: int) -> int { return x }
+
+fn main() {
+    let r = shape.Rect(w: 2, h: 3)
+    let q: s2.Rect = r.grow(1)
+    print(r.area(), q.area(), area(5), q)
+    print(shape.default_size, text.title("raven"), text.box(shape.unit()))
+    match shape.kind(q) {
+        square => print("kvadrat")
+        wide(n) => print("cho'zilgan {n}")
+    }
+}

@@ -1,0 +1,169 @@
+// HTTP/1.1 server va mijoz.
+import json
+
+extern "Raven" "raven/http.h" {
+    fn _error() -> str
+    fn _listen(host: str, port: int) -> int
+    fn _port(srv: int) -> int
+    fn _close(srv: int) -> void
+    fn _next(srv: int) -> int
+    fn _part(i: int) -> str
+    fn _reply(srv: int, id: int, status: int, headers: str, body: str) -> void
+    fn _decode(s: str, plus: bool) -> str
+    fn _fetch(method: str, url: str, headers: str, body: str, timeout: float) -> int
+}
+
+// ---- Server ----
+
+struct Server { _id: int }
+
+struct Request {
+    method: str
+    path: str
+    query: Map[str, str]
+    // Nomlar kichik harfda.
+    headers: Map[str, str]
+    body: str
+    _srv: int
+    _id: int
+}
+
+// Faqat shu kompyuterdan ulanish mumkin. Tashqariga ochish: `listen_on("0.0.0.0", port)`.
+fn listen(port: int) -> Result[Server] { return listen_on("127.0.0.1", port) }
+
+fn listen_on(host: str, port: int) -> Result[Server] {
+    let id = _listen(host, port)
+    let e = _error()
+    if e != "" { return err(e) }
+    return ok(Server(_id: id))
+}
+
+// Haqiqiy port: `listen(0)` bo'sh portni o'zi tanlaydi.
+fn Server.port(self) -> int { return _port(self._id) }
+
+fn Server.close(self) { _close(self._id) }
+
+// Keyingi so'rovni kutadi. Bir nechta oqim birga chaqirishi mumkin.
+fn Server.next(self) -> Request {
+    let id = _next(self._id)
+    if id == 0 { panic("server yopilgan") }
+    let target = _part(1)
+    let cut = target.find("?")
+    let path = match cut {
+        some(i) => target.slice(0, i)
+        none => target
+    }
+    let query = match cut {
+        some(i) => target.slice(i + 1, target.len)
+        none => ""
+    }
+    return Request(
+        method: _part(0),
+        path: _decode(path, false),
+        query: parse_query(query),
+        headers: _headers(_part(2)),
+        body: _part(3),
+        _srv: self._id,
+        _id: id
+    )
+}
+
+fn _headers(text: str) -> Map[str, str] {
+    var m: Map[str, str] = {}
+    for line in text.split("\n") {
+        match line.find(":") {
+            some(i) => {
+                let k = line.slice(0, i)
+                let v = line.slice(i + 1, line.len)
+                // Bir nomli sarlavhalar birlashadi. `Set-Cookie` ichida vergul bo'lishi mumkin.
+                let sep = if k == "set-cookie" { "\n" } else if k == "cookie" { "; " } else { ", " }
+                m[k] = match m.get(k) {
+                    some(old) => "{old}{sep}{v}"
+                    none => v
+                }
+            }
+            none => {}
+        }
+    }
+    return m
+}
+
+// `a=1&b=x+y` matnini o'qiydi: so'rov qatori yoki forma.
+fn parse_query(text: str) -> Map[str, str] {
+    var m: Map[str, str] = {}
+    if text == "" { return m }
+    for p in text.split("&") {
+        if p == "" { continue }
+        match p.find("=") {
+            some(i) => { m[_decode(p.slice(0, i), true)] = _decode(p.slice(i + 1, p.len), true) }
+            none => { m[_decode(p, true)] = "" }
+        }
+    }
+    return m
+}
+
+fn Request.header(self, name: str) -> Option[str] { return self.headers.get(name.lower()) }
+
+fn Request.param(self, name: str) -> Option[str] { return self.query.get(name) }
+
+// Tana JSON sifatida. Tayyor tipga: `let u: User = json.decode(req.body)?`.
+fn Request.data(self) -> Result[json.Json] { return json.parse(self.body) }
+
+// Har so'rovga bir marta javob beriladi, boshqa oqimdan ham mumkin. Ortiqchasi e'tiborsiz qoladi.
+fn Request.send(self, status: int, headers: Map[str, str], body: str) {
+    if status < 200 or status > 599 { panic("HTTP javob kodi 200..599 bo'lishi kerak: {status}") }
+    _reply(self._srv, self._id, status, _lines(headers), body)
+}
+
+fn Request.text(self, status: int, body: str) {
+    self.send(status, {"Content-Type": "text/plain; charset=utf-8"}, body)
+}
+
+fn Request.html(self, status: int, body: str) {
+    self.send(status, {"Content-Type": "text/html; charset=utf-8"}, body)
+}
+
+fn Request.json(self, status: int, body: json.Json) {
+    self.send(status, {"Content-Type": "application/json"}, json.encode(body))
+}
+
+// Sarlavha qiymatidagi yangi qator yangi sarlavha ochib yubormasin.
+fn _lines(headers: Map[str, str]) -> str {
+    var s = ""
+    for k, v in headers {
+        if k.lower() == "set-cookie" {
+            for c in v.split("\n") { s += "Set-Cookie: {_one_line(c)}\r\n" }
+        } else {
+            s += "{_one_line(k)}: {_one_line(v)}\r\n"
+        }
+    }
+    return s
+}
+
+fn _one_line(s: str) -> str { return s.replace("\r", " ").replace("\n", " ").replace("\u{0}", " ") }
+
+// ---- Mijoz ----
+
+struct Response {
+    status: int
+    // Nomlar kichik harfda.
+    headers: Map[str, str]
+    body: str
+}
+
+fn Response.data(self) -> Result[json.Json] { return json.parse(self.body) }
+
+fn get(url: str) -> Result[Response] { return request("GET", url, {}, "", 60.0) }
+
+// JSON yuboradi.
+fn post(url: str, body: json.Json) -> Result[Response] {
+    return request("POST", url, {"Content-Type": "application/json"}, json.encode(body), 60.0)
+}
+
+// `timeout` soniyada, butun so'rov uchun.
+fn request(method: str, url: str, headers: Map[str, str], body: str, timeout: float) -> Result[Response] {
+    let status = _fetch(method, url, _lines(headers), body, timeout)
+    let e = _error()
+    if e != "" { return err(e) }
+    return ok(Response(status: status, headers: _headers(_part(2)), body: _part(3)))
+}

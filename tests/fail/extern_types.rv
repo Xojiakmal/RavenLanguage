@@ -1,0 +1,6 @@
+extern "C" {
+    fn f(x: List[int]) -> int // xato: E0217
+    fn g(x: int) -> Option[int] // xato: E0217
+}
+
+fn main() { }

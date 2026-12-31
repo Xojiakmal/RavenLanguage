@@ -1,0 +1,7 @@
+import json
+
+fn main() {
+    print(json.nope(1)) // xato: E0215
+    let x: json.Nope = 1 // xato: E0215
+    let y: fs.File = 1 // xato: E0215
+}

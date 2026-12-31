@@ -1,0 +1,49 @@
+// SQLite bazasi. Tizimdagi `libsqlite3` ish vaqtida yuklanadi.
+import json
+
+extern "Raven" "raven/sqlite.h" {
+    fn _error() -> str
+    fn _open(path: str) -> int
+    fn _close(id: int) -> void
+    fn _exec(id: int, sql: str, params: List[json.Json]) -> int
+    fn _query(id: int, sql: str, params: List[json.Json]) -> List[json.Json]
+    fn _last_id(id: int) -> int
+}
+
+// Bazaga havola: nusxalari bitta ulanishni ko'rsatadi.
+struct Db { _id: int }
+
+// Faylni ochadi yoki yaratadi. `:memory:` xotiradagi baza.
+fn open(path: str) -> Result[Db] {
+    let id = _open(path)
+    let e = _error()
+    if e != "" { return err(e) }
+    return ok(Db(_id: id))
+}
+
+// Natijasiz so'rov. O'zgargan qatorlar sonini qaytaradi.
+// Parametrsiz bo'lsa, `;` bilan ajratilgan bir nechta gap ham mumkin.
+fn Db.exec(self, sql: str, params: List[json.Json]) -> Result[int] {
+    let n = _exec(self._id, sql, params)
+    let e = _error()
+    if e != "" { return err(e) }
+    return ok(n)
+}
+
+// Har qator ustun nomlari bilan `Json` obyekt.
+fn Db.query(self, sql: str, params: List[json.Json]) -> Result[List[json.Json]] {
+    let rows = _query(self._id, sql, params)
+    let e = _error()
+    if e != "" { return err(e) }
+    return ok(rows)
+}
+
+// Qatorlar kerakli tipda: `let users: List[User] = db.select("...", [])?`.
+fn Db.select[T: Json](self, sql: str, params: List[json.Json]) -> Result[List[T]] {
+    return json.Json.list(self.query(sql, params)?).to()
+}
+
+// Oxirgi `insert` bergan `rowid`.
+fn Db.last_id(self) -> int { return _last_id(self._id) }
+
+fn Db.close(self) { _close(self._id) }

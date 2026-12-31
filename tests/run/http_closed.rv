@@ -1,0 +1,9 @@
+import http
+
+fn main() {
+    let srv = http.listen(0).unwrap()
+    srv.close()
+    srv.close()
+    print(srv.port() > 0)
+    srv.next()
+}

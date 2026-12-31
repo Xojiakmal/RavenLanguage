@@ -1,0 +1,5 @@
+import geo/shape
+
+fn title(s: str) -> str { return "== {s} ==" }
+
+fn box(r: shape.Rect) -> str { return "[{r.w}x{r.h}]" }

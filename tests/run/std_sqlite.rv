@@ -1,0 +1,47 @@
+import sqlite
+import json
+
+struct User {
+    id: int
+    name: str
+    score: Option[float]
+}
+
+fn run() -> Result[int] {
+    let db = sqlite.open(":memory:")?
+    db.exec("create table u(id integer primary key, name text not null, score real, ok boolean); create index i on u(name);", [])?
+    print(db.exec("insert into u(name, score, ok) values(?, ?, ?)", ["Ali", 4.5, true])?)
+    print(db.exec("insert into u(name, score, ok) values(?, ?, ?), ('Vali', null, 0)", ["o'q\"", json.Json.null, false])?)
+    print(db.last_id())
+    for r in db.query("select * from u order by id", [])? { print(r) }
+    let us: List[User] = db.select("select id, name, score from u where id > ?", [1])?
+    for u in us { print("{u.id} {u.name} {u.score}") }
+    print(db.query("select nope from u", []))
+    print(db.exec("insert into u(name) values(?)", []))
+    print(db.exec("insert into u(name) values(null)", []))
+    // Rad etilgan so'rovning birinchi qismi ham bajarilmaydi.
+    print(db.exec("delete from u where id > ?; select 1", [0]))
+    print(db.query("delete from u; select 1", []))
+    print(db.exec("delete from u \u{0} where id = 1", []))
+    print(db.query("select count(*) as n from u; -- izoh", []))
+    print(db.query("select 1; select 2", []))
+    print(db.query("  -- izoh", []))
+    print(db.query("select x'00'", []))
+    print(db.exec("create table z(a)", [])?)
+    print(db.exec("delete from u", [])?)
+    db.close()
+    db.close()
+    let d2 = sqlite.open(":memory:")?
+    print(db.query("select 1", []))
+    print(d2.query("select ? as a, ? as b", [[1, 2], {"k": 1}])?)
+    d2.close()
+    print(sqlite.open("/yoq/a.db").is_err())
+    return ok(0)
+}
+
+fn main() {
+    match run() {
+        ok(_) => print("tamom")
+        err(e) => print("xato: {e}")
+    }
+}

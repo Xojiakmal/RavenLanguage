@@ -1,0 +1,67 @@
+// Fayllar bilan ishlash. Satr UTF-8 bo'lgani uchun faqat matnli fayllar.
+
+extern "Raven" "raven/fs.h" {
+    fn _error() -> str
+    fn _read(path: str) -> str
+    fn _write(path: str, text: str, append: bool) -> void
+    fn _exists(path: str) -> bool
+    fn _is_dir(path: str) -> bool
+    fn _remove(path: str) -> void
+    fn _rename(from: str, to: str) -> void
+    fn _mkdir(path: str) -> void
+    fn _list(path: str) -> str
+}
+
+fn _done() -> Result[void] {
+    let e = _error()
+    if e != "" { return err(e) }
+    return ok()
+}
+
+// Faylni to'liq o'qiydi.
+fn read(path: str) -> Result[str] {
+    let s = _read(path)
+    _done()?
+    return ok(s)
+}
+
+// Faylni yaratadi yoki ustidan yozadi.
+fn write(path: str, text: str) -> Result[void] {
+    _write(path, text, false)
+    return _done()
+}
+
+// Fayl oxiriga qo'shadi.
+fn append(path: str, text: str) -> Result[void] {
+    _write(path, text, true)
+    return _done()
+}
+
+fn exists(path: str) -> bool { return _exists(path) }
+
+fn is_dir(path: str) -> bool { return _is_dir(path) }
+
+// Fayl yoki bo'sh papkani o'chiradi.
+fn remove(path: str) -> Result[void] {
+    _remove(path)
+    return _done()
+}
+
+fn rename(from: str, to: str) -> Result[void] {
+    _rename(from, to)
+    return _done()
+}
+
+// Papkani yo'lidagi yetishmayotganlari bilan yaratadi. Bor bo'lsa xato emas.
+fn mkdir(path: str) -> Result[void] {
+    _mkdir(path)
+    return _done()
+}
+
+// Papkadagi nomlar, alifbo tartibida.
+fn list(path: str) -> Result[List[str]] {
+    let s = _list(path)
+    _done()?
+    if s == "" { return ok([]) }
+    return ok(s.split("/").sorted())
+}

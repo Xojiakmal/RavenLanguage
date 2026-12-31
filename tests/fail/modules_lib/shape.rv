@@ -1,0 +1,5 @@
+struct Rect { _w: int }
+
+fn unit() -> Rect { return _make(1) }
+
+fn _make(w: int) -> Rect { return Rect(_w: w) }

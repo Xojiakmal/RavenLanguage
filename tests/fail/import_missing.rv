@@ -1,0 +1,4 @@
+import yoq/modul // xato: E0113
+import json
+
+fn main() { print(json.Json.null) }

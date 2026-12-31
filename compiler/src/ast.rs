@@ -58,6 +58,15 @@ pub struct FnDecl {
     pub params: Vec<Param>,
     pub ret: Option<TypeExpr>,
     pub body: Vec<Stmt>,
+    /// C'da yozilgan funksiya, tanasi yo'q.
+    pub ext: Option<Abi>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Abi {
+    C,
+    /// Raven qiymatlari o'zgarishsiz uzatiladi. Faqat standart kutubxona uchun.
+    Raven,
 }
 
 #[derive(Debug)]
@@ -66,6 +75,10 @@ pub enum Decl {
     Enum(EnumDecl),
     Fn(FnDecl),
     Const(Name, Option<TypeExpr>, Expr),
+    /// `import a/b as c`: yo'l bo'laklari va moduldagi nomi.
+    Import(Vec<Name>, Name),
+    /// `extern` bloki uchun sarlavha va kutubxonalar.
+    Link { header: Option<Name>, libs: Vec<Name> },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -163,6 +176,7 @@ pub enum StmtKind {
     ForIn { first: Name, second: Option<Name>, iter: Expr, body: Vec<Stmt> },
     Match(Expr, Vec<(Pat, Vec<Stmt>)>),
     Return(Option<Expr>),
+    Spawn(Expr),
     Break,
     Continue,
     Block(Vec<Stmt>),
