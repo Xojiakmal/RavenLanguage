@@ -443,6 +443,7 @@ fn http_wire() {
         ("POST / HTTP/1.1\r\n@Content-Length: 99999999\r\n\r\n", 413),
         ("POST / HTTP/1.1\r\n@Transfer-Encoding: gzip, chunked\r\n\r\n", 501),
         ("POST / HTTP/1.1\r\n@Transfer-Encoding: chunked\r\n\r\nzz\r\n", 400),
+        ("POST / HTTP/1.1\r\n@Transfer-Encoding: chunked\r\n\r\n3;\ra\r\nabc\r\n0\r\n\r\n", 400),
         ("POST / HTTP/1.1\r\n@Transfer-Encoding: chunked\r\n\r\n2\r\nabc\r\n", 400),
         ("POST / HTTP/1.1\r\n@Transfer-Encoding: chunked\r\n\r\nFFFFFFFFFFFFFFFFF\r\n", 413),
         (&format!("GET / HTTP/1.1\r\n@A: {long}\r\n\r\n"), 431),
@@ -452,6 +453,27 @@ fn http_wire() {
         let r = send(fill(req).as_bytes(), all);
         assert!(r.starts_with(&format!("HTTP/1.1 {code} ")), "{code} kerak: {}\n{r}", &req[..req.len().min(200)]);
     }
+
+    // Umumiy xotira to'lsa, o'rtacha so'rov ham 503 oladi, kichigi esa o'taveradi.
+    let mid = fill(&format!("POST / HTTP/1.1\r\n@Content-Length: 100000\r\n\r\n{}", "m".repeat(100_000)));
+    let until = |code: &str| {
+        let t = std::time::Instant::now();
+        while !send(mid.as_bytes(), all).starts_with(code) {
+            assert!(t.elapsed().as_secs() < 10, "{code} kelmadi");
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    };
+    let big = [&b"POST / HTTP/1.1\r\nHost: x\r\nContent-Length: 10000000\r\n\r\n"[..], &vec![b'b'; 8_500_000]].concat();
+    let mut held = Vec::new();
+    for _ in 0..16 {
+        let mut c = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        c.write_all(&big).unwrap();
+        held.push(c);
+    }
+    until("HTTP/1.1 503 ");
+    assert!(send(post.as_bytes(), all).starts_with("HTTP/1.1 200 "));
+    drop(held);
+    until("HTTP/1.1 200 ");
 
     // Buzilgan so'rovlar serverni qulatmasligi kerak.
     let mut rng = Rng(77);
@@ -742,6 +764,33 @@ fn web_socket() {
         t.hear(&big);
     }
     drop(lazy);
+
+    // Handler band bo'lsa ham, o'qiyotgan mijozning navbati bo'shaydi va u uzilmaydi.
+    let mut b = Sock::live(&s, "/live/tiklar");
+    b.say("tayyor");
+    b.hear("echo: tayyor");
+    b.say("band");
+    for _ in 0..45 {
+        t.say(&format!("hamma {big}"));
+        t.hear(&big);
+    }
+    let want = big.clone();
+    let reader = std::thread::spawn(move || {
+        // Publish ko'proq vaqt olsa, javob xabarlar orasiga tushadi.
+        let mut got = 0;
+        while got < 86 {
+            let (op, m) = b.next().expect("o'qiyotgan mijoz uzildi");
+            assert!(op == 0x81 && (m == want.as_bytes() || m == b"echo: band"), "{op:#x} {} bayt, {got} ta xabardan keyin", m.len());
+            got += 1;
+        }
+    });
+    std::thread::sleep(Duration::from_millis(300));
+    for _ in 0..40 {
+        t.say(&format!("hamma {big}"));
+        t.hear(&big);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    reader.join().unwrap();
 
     // Buzilgan kadrlar serverni yiqitmaydi.
     let mut seed = 0x9E3779B97F4A7C15u64;

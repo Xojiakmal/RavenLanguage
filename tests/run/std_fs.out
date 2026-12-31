@@ -4,3 +4,4 @@ false true true
 true
 false err(Error(message: "/yoq/a: No such file or directory"))
 none true
+true none

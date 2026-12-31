@@ -103,6 +103,7 @@ fn live(r: web.Req, s: St, ws: web.Socket) -> Result[void] {
                 if text == "tamom" { return ok() }
                 if text == "yop" { ws.close() }
                 if text == "chiq" { ws.leave(r.params["room"]) }
+                if text == "band" { os.sleep(3.0) }
                 if text == "json" { ws.json({"ip": r.ip, "til": r.cookie("til").or_else("-")}) }
                 if text == "tx" { s.db.exec("begin immediate", [])? }
                 if text == "tx" { return ok() }

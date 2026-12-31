@@ -1,9 +1,11 @@
 // ---- os ----
 #include <time.h>
 
-static bool os_has_env(RvStr* name) { return getenv(name->data) != NULL; }
+// Ichida nol bayt bor nom hech qachon topilmaydi: `getenv` uni kesib, boshqa nomni ko'rar edi.
+static const char* os_get(RvStr* name) { return strlen(name->data) == (size_t)name->len ? getenv(name->data) : NULL; }
+static bool os_has_env(RvStr* name) { return os_get(name) != NULL; }
 static RvStr* os_env(RvStr* name) {
-    const char* v = getenv(name->data);
+    const char* v = os_get(name);
     return v ? rv_from_bytes(v, (int64_t)strlen(v)) : retain_str(RV_EMPTY);
 }
 static double os_now(clockid_t c) {

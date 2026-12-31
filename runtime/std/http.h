@@ -19,6 +19,8 @@
 #define HT_MAX_CONNS 10000
 // Barcha so'rov buferlari uchun umumiy xotira.
 #define HT_MAX_MEM ((int64_t)256 << 20)
+// Shu hajmgacha bo'lgan so'rov xotira to'lganda ham o'qiladi.
+#define HT_SMALL (16 << 10)
 // `sendfile` server qulfi ostida ishlaydi, shuning uchun bir martada shuncha bayt ketadi.
 #define HT_FILE_STEP (256 << 10)
 // Millisekundda.
@@ -178,6 +180,10 @@ static void ht_unlock(HtSrv* s) {
 static int64_t http_listen(RvStr* host, int64_t port) {
     if (port < 0 || port > 65535) {
         rv_fail("http", "port 0..65535 oralig'ida bo'lishi kerak");
+        return 0;
+    }
+    if (strlen(host->data) != (size_t)host->len) {
+        rv_fail("http", "manzilda nol bayt bor");
         return 0;
     }
     char name[16], where[300];
@@ -586,7 +592,7 @@ static int ht_chunks(HtConn* c, uint64_t max) {
             x = x << 4 | (uint64_t)ht_hex(*d);
             if (x > max) return 413;
         }
-        if (d == p || (d < q && *d != ';' && *d != ' ' && *d != '\t') || memchr(p, '\n', (size_t)(q - p))) return 400;
+        if (d == p || (d < q && *d != ';' && *d != ' ' && *d != '\t') || memchr(p, '\n', (size_t)(q - p)) || memchr(p, '\r', (size_t)(q - p))) return 400;
         if (c->body - c->head + x > max) return 413;
         c->left = x;
         c->chunk = x ? 1 : 3;
@@ -670,7 +676,7 @@ static void ht_read(HtSrv* s, int64_t i) {
     ht_room(&c->in, 4096);
     if (c->in.cap != cap) ht_mem(s, (int64_t)(c->in.cap - cap));
     int64_t most = s->max_body * 2 > HT_MAX_MEM ? s->max_body * 2 : HT_MAX_MEM;
-    if (c->in.cap > HT_MAX_HEAD * 2 && __atomic_load_n(&s->mem, __ATOMIC_RELAXED) > most) {
+    if (c->in.cap > HT_SMALL && __atomic_load_n(&s->mem, __ATOMIC_RELAXED) > most) {
         ht_bad(s, i, 503);
         return;
     }

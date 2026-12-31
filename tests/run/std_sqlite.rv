@@ -36,6 +36,7 @@ fn run() -> Result[int] {
     print(d2.query("select ? as a, ? as b", [[1, 2], {"k": 1}])?)
     d2.close()
     print(sqlite.open("/yoq/a.db").is_err())
+    print(sqlite.open("/tmp/a\u{0}b.db"))
     return ok(0)
 }
 

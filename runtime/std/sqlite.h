@@ -130,6 +130,10 @@ static int64_t sqlite_open(RvStr* path) {
         rv_fail("sqlite", sq_why);
         return 0;
     }
+    if (strlen(path->data) != (size_t)path->len) {
+        rv_fail("baza yo'li", "ichida nol bayt bor");
+        return 0;
+    }
     void* db = NULL;
     // 6: o'qish, yozish va yaratish.
     if (sq.open_v2(path->data, &db, 6, NULL) != 0) {
@@ -194,6 +198,13 @@ static bool sq_live(SqDb* d, int64_t id) {
 
 static bool sq_mine_turn(SqDb* t) { return !t->held || pthread_equal(t->owner, pthread_self()); }
 
+// Navbat bo'sh bo'lsa, kutayotganlardan biri uyg'otiladi.
+static void sq_leave(SqDb* t) {
+    if (!t->held && t->waiting) pthread_cond_signal(&t->cv);
+    rv_guard.hold--;
+    pthread_mutex_unlock(&t->mu);
+}
+
 // Navbati kelgan ulanish yoki NULL. `sq_give` bilan qaytariladi.
 // Boshqa oqimning bitta tranzaksiyasi 5 soniyadan uzoq cho'zilsa, `SQ_USE` xato beradi, `SQ_CLOSE` esa kutmay oladi.
 enum { SQ_USE, SQ_CLOSE, SQ_EXIT };
@@ -225,13 +236,13 @@ static SqDb* sq_take(int64_t id, int why) {
                       : why != SQ_CLOSE && !sq_mine_turn(t) ? "bazani boshqa oqimning yopilmagan tranzaksiyasi band qilib turibdi"
                                                              : NULL;
     if (!bad) return d;
-    rv_guard.hold--;
-    pthread_mutex_unlock(&t->mu);
+    // Baza yopilgan bo'lsa, qolgan kutayotganlar ham buni darhol bilsin.
+    sq_leave(t);
     rv_fail("sqlite", bad);
     return NULL;
 }
 
-// Tranzaksiya ochiq qolsa, navbat shu oqimda qoladi, aks holda kutayotganlardan biri uyg'otiladi.
+// Tranzaksiya ochiq qolsa, navbat shu oqimda qoladi.
 static void sq_mark(SqDb* d, bool open) {
     SqDb* t = d->turn;
     if (open == d->open) return;
@@ -239,11 +250,6 @@ static void sq_mark(SqDb* d, bool open) {
     t->held += open ? 1 : -1;
     if (open) t->owner = pthread_self();
     else t->turns++;
-}
-static void sq_leave(SqDb* t) {
-    if (!t->held && t->waiting) pthread_cond_signal(&t->cv);
-    rv_guard.hold--;
-    pthread_mutex_unlock(&t->mu);
 }
 static void sq_give(SqDb* d, int64_t id) {
     bool open = !sq.get_autocommit(d->db);

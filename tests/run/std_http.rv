@@ -59,6 +59,7 @@ fn main() -> Result[void] {
     print(http.request("GET X", url, {}, "", 1.0))
     print(http.request("GET", url, {}, "", 0.0))
     print(http.listen_on("127.0.0.1", srv.port()).is_err(), http.listen(70000))
+    print(http.listen_on("127.0.0.1\u{0}x", 0))
     print(http.parse_query("a=1&&b=%D1%9E&=x&%zz=%4"))
     return ok()
 }

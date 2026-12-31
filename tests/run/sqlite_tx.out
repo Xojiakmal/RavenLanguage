@@ -10,3 +10,4 @@ true
 3 3000
 3 3000
 false err(Error(message: "sqlite: baza yopilgan"))
+true

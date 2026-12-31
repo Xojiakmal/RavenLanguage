@@ -21,4 +21,5 @@ err(Error(message: "x'00': BLOB ustun qo'llanmaydi, `hex(...)` bilan o'qing"))
 err(Error(message: "sqlite: baza yopilgan"))
 [{"a":"[1,2]","b":"{\"k\":1}"}]
 true
+err(Error(message: "baza yo'li: ichida nol bayt bor"))
 tamom

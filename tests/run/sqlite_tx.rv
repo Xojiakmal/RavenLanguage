@@ -38,6 +38,11 @@ fn careless(db: sqlite.Db, done: Channel[int]) {
     done.send(0)
 }
 
+fn wait(db: sqlite.Db, done: Channel[int]) {
+    db.query("select 1", []).is_err()
+    done.send(0)
+}
+
 fn show(db: sqlite.Db) -> Result[void] {
     let xs: List[Acc] = db.select("select id, sum from acc order by id", [])?
     var total = 0
@@ -77,6 +82,16 @@ fn main() -> Result[void] {
     same.close()
     db.close()
     print(fs.exists("{path}-wal"), db.query("select 1", []))
+
+    // `close` navbatda kutayotganlarning hammasini darhol uyg'otadi.
+    let mem = sqlite.open(":memory:")?
+    mem.exec("begin", [])?
+    for _ in 0..4 { spawn wait(mem, done) }
+    os.sleep(0.3)
+    let from = os.clock()
+    mem.close()
+    for _ in 0..4 { done.recv() }
+    print(os.clock() - from < 3.0)
     fs.remove(path)?
     return ok()
 }

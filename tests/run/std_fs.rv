@@ -16,6 +16,7 @@ fn main() -> Result[void] {
     fs.remove(dir)?
     print(fs.exists(dir), fs.read("/yoq/a"))
     print(os.env("RAVEN_YOQ"), os.time() > 1.0)
+    print(os.env("PATH").is_some(), os.env("PATH\u{0}x"))
     os.exit(3)
     return ok()
 }

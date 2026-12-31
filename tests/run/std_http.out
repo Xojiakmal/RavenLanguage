@@ -13,4 +13,5 @@ true true
 err(Error(message: "http: usul nomi noto'g'ri"))
 err(Error(message: "http: `timeout` musbat bo'lishi kerak"))
 true err(Error(message: "http: port 0..65535 oralig'ida bo'lishi kerak"))
+err(Error(message: "http: manzilda nol bayt bor"))
 {"a": "1", "b": "ў", "": "x", "%zz": "%4"}

@@ -145,7 +145,8 @@ static void ws_put(Ws* w, int op, const char* p, size_t n, bool wait) {
         ht_room(&w->out, nh + n);
         ht_add(&w->out, h, nh);
         ht_add(&w->out, p, n);
-        if (!had) ws_flush(w);
+        // Navbat bor bo'lsa ham: handler band paytda uni boshqa hech kim bo'shatmaydi.
+        ws_flush(w);
         if (!wait && had && w->out.len - w->sent > WS_QUEUE) ws_kill(w);
         int64_t gone = w->gone, until = ht_now() + WS_STALL;
         while (wait && !w->dead && w->out.len - w->sent > WS_ROOM) {
