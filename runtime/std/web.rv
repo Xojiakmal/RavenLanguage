@@ -48,6 +48,7 @@ extern "Raven" "raven/web.h" {
     fn _open(path: str) -> bool
     fn _header(name: str, value: str) -> void
     fn _log_error(text: str) -> void
+    fn _log_at(method: str, path: str, text: str) -> void
     fn _send(status: int, body: str) -> void
     fn _send_file(status: int) -> void
     fn _send_preflight() -> void
@@ -61,6 +62,20 @@ extern "Raven" "raven/web.h" {
     fn _escape(s: str) -> str
     fn _token(s: str) -> bool
     fn _html(s: str) -> str
+}
+
+extern "Raven" "raven/socket.h" {
+    fn _ws_check() -> int
+    fn _ws_open(most: int, max: int) -> int
+    fn _ws_next(id: int) -> bool
+    fn _ws_text() -> str
+    fn _ws_send(id: int, text: str) -> void
+    fn _ws_is_open(id: int) -> bool
+    fn _ws_join(id: int, topic: str) -> void
+    fn _ws_leave(id: int, topic: str) -> void
+    fn _ws_publish(topic: str, text: str) -> void
+    fn _ws_close(id: int) -> void
+    fn _ws_end(id: int, code: int, why: str) -> void
 }
 
 fn _check[T](value: T) -> Result[T] {
@@ -349,9 +364,13 @@ struct App[S] {
     cors: List[str]
     // `X-Forwarded-*` sarlavhalariga ishoniladigan proksilar.
     proxies: List[str]
+    // Bir vaqtda ochiq WebSocket'lar soni va bitta xabarning eng katta hajmi, bayt.
+    max_sockets: int
+    max_message: int
     _state: S
     _id: int
     _handlers: List[fn(Req, S) -> Result[Reply]]
+    _sockets: List[fn(Req, S, Socket) -> Result[void]]
     _uses: List[Middleware[S]]
     _on_error: Option[fn(Req, S, int, str) -> Result[Reply]]
     // Yo'l qo'shishdagi birinchi xato: `start` qaytaradi.
@@ -367,9 +386,12 @@ fn app[S](state: S) -> App[S] {
         log: true,
         cors: [],
         proxies: ["127.0.0.1", "::1"],
+        max_sockets: 1000,
+        max_message: 65536,
         _state: state,
         _id: _new(),
         _handlers: [],
+        _sockets: [],
         _uses: [],
         _on_error: none,
         _wrong: ""
@@ -396,6 +418,12 @@ fn App[S].put(inout self, path: str, f: fn(Req, S) -> Result[Reply]) { self._add
 fn App[S].patch(inout self, path: str, f: fn(Req, S) -> Result[Reply]) { self._add("PATCH", path, f) }
 
 fn App[S].delete(inout self, path: str, f: fn(Req, S) -> Result[Reply]) { self._add("DELETE", path, f) }
+
+// Real vaqt: brauzer `new WebSocket("wss://sayt.uz/yo'l")` bilan ulanadi. `f` tugasa, ulanish yopiladi.
+fn App[S].ws(inout self, path: str, f: fn(Req, S, Socket) -> Result[void]) {
+    self._note(_route(self._id, "GET", path, 5, self._sockets.len))
+    self._sockets.push(f)
+}
 
 // Papkadagi fayllarni `prefix` ostida beradi. Nuqtali fayllar va symlink'lar berilmaydi.
 fn App[S].static(inout self, prefix: str, dir: str) -> Result[void] {
@@ -470,7 +498,7 @@ fn _serve[S](app: App[S], r: Req) {
         some(x) => {
             match x {
                 ok(rep) => {
-                    if not _finish(r, rep) { _fail(app, r, Error(message: "Topilmadi", code: 404)) }
+                    if rep._kind == 3 { _open_socket(app, r, rep) } else if not _finish(r, rep) { _fail(app, r, Error(message: "Topilmadi", code: 404)) }
                 }
                 err(e) => { _fail(app, r, e) }
             }
@@ -538,7 +566,7 @@ fn _chain[S](app: App[S]) -> Next[S] {
         if u.prefix == "/" or _under(u.prefix) { chain.push(u.run) }
     }
     let kind = _kind()
-    let last = if kind == 0 { app._handlers[_at()] } else if kind == 1 { _static } else { _no_route }
+    let last = if kind == 0 { app._handlers[_at()] } else if kind == 1 { _static } else if kind == 5 { _upgrade } else { _no_route }
     return Next(_chain: chain, _at: 0, _last: last)
 }
 
@@ -572,6 +600,95 @@ fn _finish(r: Req, rep: Reply) -> bool {
     if rep.status == 405 or _kind() == 4 { _header("Allow", _part(6)) }
     if rep._kind == 0 { _send(rep.status, rep.body) } else { _send_file(rep.status) }
     return true
+}
+
+// ---- WebSocket ----
+
+// Ochiq ulanish. Nusxalari ham shu ulanishning o'zi, boshqa oqimga berish mumkin.
+struct Socket { _id: int }
+
+// Navbatdagi xabarni kutadi. none: ulanish yopildi.
+fn Socket.recv(self) -> Option[str] { return if _ws_next(self._id) { some(_ws_text()) } else { none } }
+
+// Xabar yuboradi. Ulanish yopilgan bo'lsa, hech narsa qilmaydi.
+fn Socket.send(self, text: str) { _ws_send(self._id, text) }
+
+fn Socket.json(self, data: js.Json) { _ws_send(self._id, js.encode(data)) }
+
+// `recv` chaqirmaydigan sikl uchun: mijoz ketgan bo'lsa, false.
+fn Socket.is_open(self) -> bool { return _ws_is_open(self._id) }
+
+// Mavzuga qo'shiladi: `web.publish(topic, ...)` xabarlari shu ulanishga ham boradi.
+fn Socket.join(self, topic: str) { _ws_join(self._id, topic) }
+
+fn Socket.leave(self, topic: str) { _ws_leave(self._id, topic) }
+
+fn Socket.close(self) { _ws_close(self._id) }
+
+// Mavzudagi hamma ulanishga yuboradi. Kutmaydi: o'qib ulgurmayotgan mijoz uziladi.
+fn publish(topic: str, text: str) { _ws_publish(topic, text) }
+
+// Middleware'lardan keyingi oxirgi qadam: 101 belgisini qaytaradi, ulanishni `_open_socket` ochadi.
+fn _upgrade[S](r: Req, s: S) -> Result[Reply] {
+    let code = _ws_check()
+    if code == 426 {
+        var rep = text(426, "Bu manzil faqat WebSocket uchun")?
+        rep.headers["Upgrade"] = "websocket"
+        rep.headers["Sec-WebSocket-Version"] = "13"
+        return ok(rep)
+    }
+    if code == 403 { return fail(403, "So'rov boshqa saytdan yuborilgan") }
+    if code != 0 { return fail(code, "WebSocket so'rovi noto'g'ri") }
+    return ok(Reply(status: 101, headers: {}, body: "", _cookies: [], _kind: 3, _path: ""))
+}
+
+fn _open_socket[S](app: App[S], r: Req, rep: Reply) {
+    for k, v in rep.headers { _header(k, v) }
+    let secure = if r.https { "; Secure" } else { "" }
+    for c in rep._cookies { _header("Set-Cookie", "{c}{secure}") }
+    let id = _ws_open(app.max_sockets, app.max_message)
+    if id == -1 { _fail(app, r, Error(message: "Ulanishlar juda ko'p", code: 503)) }
+    if id >= 0 and not _start_socket(app, r, id) {
+        _log_error(_error())
+        _ws_end(id, 1011, "")
+    }
+}
+
+fn _start_socket[S](app: App[S], r: Req, id: int) -> bool {
+    if _guard() {
+        spawn _socket(app._sockets[_at()], r, app._state, Socket(_id: id))
+        _unguard()
+        return true
+    }
+    return false
+}
+
+fn _socket[S](f: fn(Req, S, Socket) -> Result[void], r: Req, s: S, ws: Socket) {
+    match _try_socket(f, r, s, ws) {
+        some(x) => {
+            match x {
+                ok() => { _ws_end(ws._id, 1000, "") }
+                err(e) => {
+                    let shown = e.code >= 400 and e.code <= 499
+                    if not shown { _log_at("WS", r.path, e.message) }
+                    _ws_end(ws._id, if shown { 1008 } else { 1011 }, if shown { e.message } else { "" })
+                }
+            }
+        }
+        none => {
+            _log_at("WS", r.path, _error())
+            _ws_end(ws._id, 1011, "")
+        }
+    }
+}
+
+fn _try_socket[S](f: fn(Req, S, Socket) -> Result[void], r: Req, s: S, ws: Socket) -> Option[Result[void]] {
+    if _guard() {
+        let x = f(r, s, ws)
+        _unguard()
+        return some(x)
+    }
+    return none
 }
 
 // ---- Kirish ----

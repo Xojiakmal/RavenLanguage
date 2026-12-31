@@ -494,6 +494,253 @@ fn site_exe(name: &str, out: &Path) -> PathBuf {
     exe
 }
 
+/// Oddiy WebSocket mijozi: baytlarni o'zi yig'adi, shuning uchun qoidabuzar kadrlarni ham yubora oladi.
+struct Sock(BufReader<TcpStream>);
+
+impl Sock {
+    /// RFC 6455 dagi namunaviy kalit bilan ulanadi. `extra`: qo'shimcha sarlavhalar, `after`: shu zahoti ketadigan kadrlar.
+    fn open(s: &Site, path: &str, extra: &str, after: &[u8]) -> (Sock, String) {
+        let mut c = TcpStream::connect(("127.0.0.1", s.port)).unwrap();
+        c.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+        let req = format!("GET {path} HTTP/1.1\r\nHost: x.uz\r\nUpgrade: WebSocket\r\nConnection: keep-alive, Upgrade\r\n\
+            Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n{extra}\r\n");
+        c.write_all(&[req.as_bytes(), after].concat()).unwrap();
+        let mut r = BufReader::new(c);
+        let mut head = String::new();
+        while !head.ends_with("\r\n\r\n") {
+            assert!(r.read_line(&mut head).unwrap() > 0, "{head}");
+        }
+        (Sock(r), head)
+    }
+
+    fn live(s: &Site, path: &str) -> Sock {
+        let (c, head) = Sock::open(s, path, "", b"");
+        assert!(head.starts_with("HTTP/1.1 101 "), "{head}");
+        c
+    }
+
+    fn frame(first: u8, body: &[u8]) -> Vec<u8> {
+        let mut f = vec![first];
+        match body.len() {
+            n @ 0..126 => f.push(0x80 | n as u8),
+            n @ 126..65536 => { f.push(0xFE); f.extend((n as u16).to_be_bytes()) }
+            n => { f.push(0xFF); f.extend((n as u64).to_be_bytes()) }
+        }
+        let key = [0x37, 0xFA, 0x21, 0x3D];
+        f.extend(key);
+        f.extend(body.iter().enumerate().map(|(i, b)| b ^ key[i % 4]));
+        f
+    }
+
+    fn raw(&mut self, bytes: &[u8]) { self.0.get_mut().write_all(bytes).unwrap(); }
+
+    fn say(&mut self, text: &str) { self.raw(&Sock::frame(0x81, text.as_bytes())); }
+
+    /// Navbatdagi kadr: birinchi bayti va tanasi. Ulanish uzilgan bo'lsa, None.
+    fn next(&mut self) -> Option<(u8, Vec<u8>)> {
+        let mut h = [0; 2];
+        self.0.read_exact(&mut h).ok()?;
+        let n = match h[1] {
+            126 => { let mut b = [0; 2]; self.0.read_exact(&mut b).ok()?; u16::from_be_bytes(b) as usize }
+            127 => { let mut b = [0; 8]; self.0.read_exact(&mut b).ok()?; u64::from_be_bytes(b) as usize }
+            n => n as usize,
+        };
+        assert!(n < 128 || h[1] >= 126, "server kadri niqoblangan");
+        let mut b = vec![0; n];
+        self.0.read_exact(&mut b).ok()?;
+        Some((h[0], b))
+    }
+
+    fn hear(&mut self, text: &str) {
+        let (op, b) = self.next().unwrap_or_else(|| panic!("`{text}` o'rniga ulanish uzildi"));
+        assert_eq!((op, String::from_utf8_lossy(&b).as_ref()), (0x81, text));
+    }
+
+    /// Close kadri keladi, keyin ulanish yopiladi. Kod 0: kodsiz.
+    fn closed(&mut self, code: u16, why: &str) {
+        let (op, b) = self.next().unwrap_or_else(|| panic!("Close {code} o'rniga ulanish uzildi"));
+        let want = if code == 0 { vec![] } else { [&code.to_be_bytes(), why.as_bytes()].concat() };
+        assert_eq!((op, &b), (0x88, &want), "{code}");
+        let _ = self.0.get_mut().write_all(&Sock::frame(0x88, &want));
+        assert!(self.next().is_none());
+    }
+}
+
+/// WebSocket: RFC 6455 qoidalari, mavzular, chegaralar, panic, to'xtash va buzilgan kadrlar.
+#[test]
+fn web_socket() {
+    let d = temp("socket");
+    for sub in ["public", "views"] {
+        std::fs::create_dir_all(d.join(sub)).unwrap();
+    }
+    let exe = site_exe("site.rv", &d);
+    let s = Site::start(&exe, &d, "detect_leaks=0");
+    let f = Sock::frame;
+
+    // Ulanish. So'rov bilan birga kelgan kadr yo'qolmaydi.
+    let (mut c, head) = Sock::open(&s, "/live/a", "Cookie: til=uz\r\nOrigin: http://x.uz\r\n", &f(0x81, b"salom"));
+    for h in ["HTTP/1.1 101 ", "\r\nSec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n", "\r\nX-Mid: bor"] {
+        assert!(head.contains(h), "{head}");
+    }
+    assert!(!head.contains("Content-Length"), "{head}");
+    c.hear("echo: salom");
+    c.say("json");
+    c.hear("{\"ip\":\"127.0.0.1\",\"til\":\"uz\"}");
+    c.hear("echo: json");
+    let up = "\nUpgrade: websocket\nConnection: Upgrade";
+    let key = "\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==";
+    s.expect("GET /live/a", "", 426, &["Upgrade: websocket", "Sec-WebSocket-Version: 13"]);
+    s.expect(&format!("GET /live/a{up}{key}\nSec-WebSocket-Version: 8"), "", 426, &["Sec-WebSocket-Version: 13"]);
+    s.expect(&format!("GET /live/a{up}\nSec-WebSocket-Version: 13"), "", 400, &[]);
+    s.expect(&format!("GET /live/a{up}\nSec-WebSocket-Key: qisqa\nSec-WebSocket-Version: 13"), "", 400, &[]);
+    s.expect("POST /live/a", "", 405, &[]);
+    for (path, extra, code) in [("/live/a", "Origin: https://yomon.uz\r\n", 403), ("/live/a", "Origin: null\r\n", 403),
+        ("/admin/live/a", "", 403), ("/live/a", "Origin: https://ok.uz\r\n", 101), ("/admin/live/a", "X-Key: kalit\r\n", 101)] {
+        let (_, head) = Sock::open(&s, path, extra, b"");
+        assert!(head.starts_with(&format!("HTTP/1.1 {code} ")), "{path} {extra} {head}");
+    }
+
+    // Uzunliklar, bo'laklar, orasidagi ping, baytma-bayt kelish.
+    for n in [0, 125, 126, 65535, 65536] {
+        let t = "z".repeat(n);
+        c.say(&t);
+        c.hear(&format!("echo: {t}"));
+    }
+    c.say("katta 5000000");
+    c.hear(&"x".repeat(5_000_000));
+    c.hear("echo: katta 5000000");
+    c.raw(&[f(0x01, b"o\xCA"), f(0x89, b"jon"), f(0x00, b""), f(0x8A, b"keraksiz"), f(0x80, b"\xBBz")].concat());
+    assert_eq!(c.next().unwrap(), (0x8A, b"jon".to_vec()));
+    c.hear("echo: o\u{2BB}z");
+    for b in f(0x81, b"sekin") {
+        c.raw(&[b]);
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    c.hear("echo: sekin");
+
+    // Mavzular.
+    let mut e = Sock::live(&s, "/live/a");
+    let mut other = Sock::live(&s, "/live/b");
+    e.say("tayyor");
+    e.hear("echo: tayyor");
+    c.say("hamma yangilik");
+    c.hear("yangilik");
+    e.hear("yangilik");
+    e.say("chiq");
+    e.hear("echo: chiq");
+    c.say("hamma ikki");
+    c.hear("ikki");
+    e.say("jim");
+    e.hear("echo: jim");
+    other.say("jim");
+    other.hear("echo: jim");
+
+    // Yopilish.
+    c.raw(&f(0x88, &[&1000u16.to_be_bytes()[..], b"xayr"].concat()));
+    c.closed(1000, "");
+    e.raw(&f(0x88, b""));
+    e.closed(0, "");
+    let code = |n: u16| n.to_be_bytes().to_vec();
+    let bad: Vec<(Vec<u8>, u16)> = vec![
+        (b"\x81\x02hi".to_vec(), 1002),
+        (f(0xC1, b"rsv"), 1002),
+        (f(0x83, b""), 1002),
+        (f(0x8B, b""), 1002),
+        (f(0x09, b""), 1002),
+        (f(0x89, &[0; 126]), 1002),
+        (f(0x80, b"boshsiz"), 1002),
+        ([f(0x01, b"a"), f(0x81, b"b")].concat(), 1002),
+        (b"\x81\xFE\x00\x05\0\0\0\0salom".to_vec(), 1002),
+        (b"\x81\xFF\x00\0\0\0\0\0\x01\0\0\0\0\0".to_vec(), 1002),
+        (b"\x81\xFF\xFF\0\0\0\0\0\x01\0\0\0\0\0".to_vec(), 1002),
+        (f(0x88, b"x"), 1002),
+        (f(0x88, &code(1005)), 1002),
+        (f(0x88, &code(999)), 1002),
+        (f(0x88, &[&code(1000)[..], b"\xFF"].concat()), 1007),
+        (f(0x88, &code(4001)), 4001),
+        (f(0x82, b"bin"), 1003),
+        (f(0x81, b"\xED\xA0\x80"), 1007),
+        (f(0x81, b"\xC0\xAF"), 1007),
+        (f(0x81, b"yarim \xE2\x82"), 1007),
+        (f(0x81, &[b'a'; 65537]), 1009),
+        ([f(0x01, &[b'a'; 65000]), f(0x80, &[b'a'; 1000])].concat(), 1009),
+    ];
+    for (bytes, code) in bad {
+        let mut c = Sock::live(&s, "/live/c");
+        c.raw(&bytes);
+        c.closed(code, "");
+    }
+    for (word, code, why) in [("fail", 1008, "Ruxsat yo'q"), ("ichki", 1011, ""), ("boom", 1011, ""), ("tamom", 1000, ""), ("yop", 1000, ""), ("tx", 1000, "")] {
+        let mut c = Sock::live(&s, "/live/c");
+        c.say(word);
+        c.closed(code, why);
+    }
+    // Yopilmagan tranzaksiya bekor bo'lgan: bazaga yozish ishlaydi.
+    s.expect("POST /notes\nContent-Type: application/json", "{\"text\":\"a\",\"done\":true,\"tags\":[]}", 201, &[]);
+
+    // `recv` siz sikl mijoz ketganini sezadi.
+    other.say("chiq");
+    other.hear("echo: chiq");
+    let mut t = Sock::live(&s, "/live/tiklar");
+    t.say("tayyor");
+    t.hear("echo: tayyor");
+    let mut k = Sock::live(&s, "/ticks");
+    k.hear("tik");
+    k.raw(&f(0x88, &code(1000)));
+    t.hear("tugadi");
+    drop(Sock::live(&s, "/ticks"));
+    t.hear("tugadi");
+
+    // O'qimayotgan mijoz uziladi, boshqalariga xalaqit bermaydi.
+    let lazy = Sock::live(&s, "/live/tiklar");
+    let big = "y".repeat(60_000);
+    for _ in 0..400 {
+        t.say(&format!("hamma {big}"));
+        t.hear(&big);
+    }
+    drop(lazy);
+
+    // Buzilgan kadrlar serverni yiqitmaydi.
+    let mut seed = 0x9E3779B97F4A7C15u64;
+    let mut rnd = |n: usize| { seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17; (seed % n as u64) as usize };
+    let good = [f(0x81, b"salom"), f(0x01, b"bir"), f(0x89, b"p"), f(0x80, b"ikki"), f(0x81, &[b'k'; 300]), f(0x88, &code(1000))].concat();
+    for _ in 0..500 {
+        let mut b = good.clone();
+        for _ in 0..1 + rnd(4) {
+            let i = rnd(b.len());
+            match rnd(3) { 0 => b[i] = rnd(256) as u8, 1 if b.len() > 1 => { b.remove(i); } _ => b.truncate(i + 1) }
+        }
+        let (mut c, head) = Sock::open(&s, "/live/fuzz", "", &b);
+        assert!(head.starts_with("HTTP/1.1 101 ") || head.starts_with("HTTP/1.1 503 "), "{head}");
+        let _ = c.0.get_mut().shutdown(std::net::Shutdown::Write);
+        while c.next().is_some() {}
+    }
+
+    // Chegara: 40 ta ulanish, ortig'iga 503. Joy bo'shagach, yana ulanadi.
+    let mut all = Vec::new();
+    let full = loop {
+        let (c, head) = Sock::open(&s, "/live/d", "", b"");
+        if !head.starts_with("HTTP/1.1 101 ") { break head; }
+        all.push(c);
+        assert!(all.len() <= 40);
+    };
+    assert!(full.starts_with("HTTP/1.1 503 "), "{full}");
+    assert!(all.len() >= 30, "{}", all.len());
+    s.expect("GET /", "", 200, &[]);
+    all.truncate(5);
+    std::thread::sleep(Duration::from_millis(200));
+    all.push(Sock::live(&s, "/live/d"));
+
+    // To'xtash: hammaga 1001.
+    let stop = std::thread::spawn(move || s.stop());
+    for c in all.iter_mut().chain([&mut t, &mut other]) {
+        c.closed(1001, "");
+    }
+    let log = stop.join().unwrap();
+    assert!(log.contains("xato: WS /live/c: maxfiy sabab") && log.contains("tranzaksiyani yopmadi"), "{log}");
+    assert!(!log.contains("Sanitizer") && !log.contains("runtime error"), "{log}");
+}
+
 /// `web` moduli: yo'llar, himoya, statik fayllar, formalar, yuklash, login, panic va buzilgan so'rovlar.
 #[test]
 fn web_wire() {

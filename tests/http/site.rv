@@ -1,3 +1,4 @@
+import os
 import sqlite
 import web
 
@@ -88,6 +89,39 @@ fn admin(r: web.Req, s: St, next: web.Next[St]) -> Result[web.Reply] {
     return next.run(r, s)
 }
 
+fn live(r: web.Req, s: St, ws: web.Socket) -> Result[void] {
+    ws.join(r.params["room"])
+    while true {
+        match ws.recv() {
+            some(text) => {
+                let xs = [1]
+                if text == "boom" { ws.send("{xs[text.len]}") }
+                if text == "fail" { return web.fail(403, "Ruxsat yo'q") }
+                if text == "ichki" { return err("maxfiy sabab") }
+                if text == "tamom" { return ok() }
+                if text == "yop" { ws.close() }
+                if text == "chiq" { ws.leave(r.params["room"]) }
+                if text == "json" { ws.json({"ip": r.ip, "til": r.cookie("til").or_else("-")}) }
+                if text == "tx" { s.db.exec("begin immediate", [])? }
+                if text == "tx" { return ok() }
+                if text.starts_with("katta ") { ws.send("x".repeat(text.slice(6, text.len).to_int().or_else(0))) }
+                if text.starts_with("hamma ") { web.publish(r.params["room"], text.slice(6, text.len)) } else { ws.send("echo: {text}") }
+            }
+            none => { return ok() }
+        }
+    }
+}
+
+// `recv` chaqirmaydi: mijoz ketganini `is_open` bildiradi.
+fn ticks(r: web.Req, s: St, ws: web.Socket) -> Result[void] {
+    while ws.is_open() {
+        ws.send("tik")
+        os.sleep(0.02)
+    }
+    web.publish("tiklar", "tugadi")
+    return ok()
+}
+
 fn main() -> Result[void] {
     let db = sqlite.open(":memory:")?
     db.exec("create table notes(id integer primary key, text text)", [])?
@@ -112,6 +146,10 @@ fn main() -> Result[void] {
     app.post("/logout", logout)
     app.get("/me", me)
     app.static("/s", "public")?
+    app.max_sockets = 40
+    app.ws("/live/:room", live)
+    app.ws("/admin/live/:room", live)
+    app.ws("/ticks", ticks)
     app.templates("views")?
     app.get("/page", page)
     return app.run(0)

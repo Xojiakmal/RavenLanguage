@@ -4,6 +4,7 @@
 #include <sched.h>
 #include <signal.h>
 #include <sys/random.h>
+#include <sys/resource.h>
 
 #define web_error rv_error
 #define web_guard() rv_enter()
@@ -46,7 +47,8 @@ typedef struct {
     bool cors_any, log, dev;
     int64_t srv;
     HtSrv* ht;
-    int workers;
+    int workers, sockets;
+    bool stopping;
 } WebApp;
 
 static WebApp** web_apps;
@@ -292,6 +294,12 @@ static bool web_start(int64_t id, RvStr* host, int64_t port, int64_t workers, in
         rv_fail("", "ilova allaqachon ishga tushgan");
         return false;
     }
+    // Har WebSocket ikkita deskriptor oladi, odatdagi chegara esa 1024.
+    struct rlimit lim;
+    if (getrlimit(RLIMIT_NOFILE, &lim) == 0 && lim.rlim_cur < 65536 && lim.rlim_cur < lim.rlim_max) {
+        lim.rlim_cur = lim.rlim_max < 65536 ? lim.rlim_max : 65536;
+        setrlimit(RLIMIT_NOFILE, &lim);
+    }
     int64_t srv = http_listen(host, port);
     if (rv_err[0]) return false;
     a->srv = srv;
@@ -322,14 +330,21 @@ static void web_worker_end(int64_t id) {
     pthread_cond_broadcast(&web_cv);
     web_unlock();
 }
-// Hamma ishchi tugashini kutadi. To'xtash signalidan keyin osilib qolgan so'rov uchun abadiy kutilmaydi.
+static void ws_stop_app(WebApp* a);
+// Hamma ishchi va WebSocket tugashini kutadi. To'xtash signalidan keyin osilib qolgan so'rov uchun abadiy kutilmaydi.
 static void web_wait(int64_t id) {
     rv_flush();
     WebApp* a = web_app_of(id);
     int64_t until = 0;
     web_lock();
-    while (a->workers > 0) {
-        if (ht_signal && !until) until = ht_now() + ht_signal_ms + 500;
+    while (a->workers > 0 || a->sockets > 0) {
+        if (ht_signal || a->stopping || a->workers == 0) {
+            if (!until) until = ht_now() + (ht_signal ? ht_signal_ms : WEB_GRACE) + 500;
+            web_unlock();
+            ws_stop_app(a);
+            web_lock();
+            if (a->workers == 0 && a->sockets == 0) break;
+        }
         if (until && ht_now() >= until) break;
         struct timespec ts;
         clock_gettime(CLOCK_REALTIME, &ts);
@@ -342,6 +357,9 @@ static void web_wait(int64_t id) {
 static void web_stop(int64_t id) {
     WebApp* a = web_app_of(id);
     if (!a->ht) return;
+    web_lock();
+    a->stopping = true;
+    web_unlock();
     ht_lock(a->ht);
     ht_stop(a->ht, WEB_GRACE);
     // Tarmoqni hech kim kuzatmayotgan bo'lsa ham kutayotganlar uyg'onadi.
@@ -1083,12 +1101,12 @@ static void web_log(int status) {
 }
 
 // Xatoni log'ga bitta qatorda yozadi.
-static void web_log_error(RvStr* text) {
+static void web_log_at(RvStr* method, RvStr* path, RvStr* text) {
     RvStr* b = retain_str(RV_EMPTY);
     rv_puts(&b, "xato: ");
-    rv_put(&b, web_cur.method->data, web_cur.method->len);
+    rv_put(&b, method->data, method->len);
     rv_putc(&b, ' ');
-    rv_put(&b, web_cur.path->data, web_cur.path->len);
+    rv_put(&b, path->data, path->len);
     rv_puts(&b, ": ");
     rv_put(&b, text->data, text->len);
     for (int64_t i = 0; i < b->len; i++) {
@@ -1100,6 +1118,8 @@ static void web_log_error(RvStr* text) {
     fprintf(stderr, "%s\n", b->data);
     release_str(b);
 }
+
+static void web_log_error(RvStr* text) { web_log_at(web_cur.method, web_cur.path, text); }
 
 static void web_common(bool json) {
     if (!(web_cur.set & WEB_S_SNIFF)) web_puts("X-Content-Type-Options: nosniff\r\n");

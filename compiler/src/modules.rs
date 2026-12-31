@@ -29,6 +29,7 @@ pub const STD_C: &[(&str, &str)] = &[
     ("raven/crypto.h", include_str!("../../runtime/std/crypto.h")),
     ("raven/template.h", include_str!("../../runtime/std/template.h")),
     ("raven/web.h", include_str!("../../runtime/std/web.h")),
+    ("raven/socket.h", include_str!("../../runtime/std/socket.h")),
 ];
 
 pub struct Source {
