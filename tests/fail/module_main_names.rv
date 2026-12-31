@@ -1,0 +1,9 @@
+// Modul asosiy fayldagi nomlarni ko'rmaydi; xatolar modules_lib/main_names.rv da.
+// xato@1: E0210 // xato@3: E0212 // xato@5: E0209
+import modules_lib/main_names
+
+struct Local { a: int }
+
+fn helper() {}
+
+fn main() {}

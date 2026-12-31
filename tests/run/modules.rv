@@ -2,6 +2,12 @@ import modules_lib/geo/shape
 import modules_lib/geo/shape as s2
 import modules_lib/text
 
+// `text.same[T]` dagi `T` bilan aralashmaydi.
+struct T { n: int }
+
+// Ichki tip nomli funksiya modullardagi `bool` ga tegmaydi.
+fn bool(x: int) -> bool { return x != 0 }
+
 fn area(x: int) -> int { return x }
 
 fn main() {
@@ -9,6 +15,7 @@ fn main() {
     let q: s2.Rect = r.grow(1)
     print(r.area(), q.area(), area(5), q)
     print(shape.default_size, text.title("raven"), text.box(shape.unit()))
+    print(text.same(T(n: 1)), bool(2), text.yes())
     match shape.kind(q) {
         square => print("kvadrat")
         wide(n) => print("cho'zilgan {n}")

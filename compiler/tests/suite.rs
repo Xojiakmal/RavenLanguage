@@ -295,6 +295,48 @@ fn command_line() {
         assert_eq!((code, out.as_str()), (2, ""), "{e}");
         assert!(e.contains(want), "{e}");
     }
+
+    // Natija manba faylni yoki papkani bosib ketmaydi.
+    std::fs::create_dir(d.join("a b")).unwrap();
+    std::fs::hard_link(d.join("skript"), d.join("havola")).unwrap();
+    for (args, want) in [
+        (&["build", "skript"][..], "`skript` manba faylning o'zi"),
+        (&["build", "skript", "-o", "./havola"], "`./havola` manba faylning o'zi"),
+        (&["build", "a b.rv"], "`a b` papka"),
+        (&["build", "a b.rv", "-o", "yoq/x"], "`yoq` papkasi yo'q"),
+        (&["build", "a b.rv", "-o", "/proc/x"], "`/proc/x` yozilmadi"),
+    ] {
+        let (code, out, e) = go(exe, args, &path);
+        assert_eq!((code, out.as_str()), (2, ""), "{e}");
+        assert!(e.contains(want) && !e.contains("nuqsoni"), "{e}");
+    }
+    assert_eq!(std::fs::read_to_string(&script).unwrap(), src);
+
+    // Yozib bo'lmagan stdout: panic emas, xato; yopilgan quvur esa xato ham emas.
+    for args in [&["help"][..], &["version"], &["emit", "a b.rv"], &["fmt", "--check", "xom.rv"]] {
+        std::fs::write(d.join("xom.rv"), "fn main() {print(1)}\n").unwrap();
+        let run = |out: Stdio| Command::new(exe).args(args).current_dir(&d).stdout(out).output().unwrap();
+        let o = run(std::fs::File::create("/dev/full").unwrap().into());
+        let e = String::from_utf8_lossy(&o.stderr);
+        assert!(o.status.code() == Some(2) && e.starts_with("raven: stdout: "), "{args:?}: {e}");
+        let (r, w) = std::io::pipe().unwrap();
+        drop(r);
+        let o = run(w.into());
+        assert_eq!((o.status.code(), o.stderr.len()), (Some((args[0] == "fmt") as i32), 0), "{args:?}");
+    }
+
+    // Nomida ASCII bo'lmagan papkadagi C sarlavha.
+    let sub = d.join("ғ o'z");
+    std::fs::create_dir(&sub).unwrap();
+    std::fs::write(sub.join("x.h"), "static int besh(void) { return 5; }\n").unwrap();
+    std::fs::write(sub.join("c.rv"), "extern \"C\" \"./x.h\" { fn besh() -> int }\nfn main() { print(besh()) }\n").unwrap();
+    assert_eq!(go(exe, &["ғ o'z/c.rv"], &path), (0, "5\n".into(), String::new()));
+
+    // BOM xalaqit bermaydi, formatter uni olib tashlaydi.
+    std::fs::write(d.join("bom.rv"), "\u{feff}fn main() { print(1) }\n").unwrap();
+    assert_eq!(go(exe, &["bom.rv"], &path), (0, "1\n".into(), String::new()));
+    assert_eq!(go(exe, &["fmt", "bom.rv"], &path).0, 0);
+    assert_eq!(std::fs::read_to_string(d.join("bom.rv")).unwrap(), "fn main() { print(1) }\n");
     std::fs::remove_dir_all(&d).unwrap();
 }
 
@@ -1076,6 +1118,8 @@ fn lsp_session() {
     let caps = s.ask("initialize", map([("capabilities", map([]))]));
     assert_eq!(caps.get("capabilities").get("hoverProvider"), &true.into());
     s.notify("initialized", map([]));
+    // UTF-8 bo'lmagan xabar serverni to'xtatmaydi.
+    s.p.stdin.as_mut().unwrap().write_all(b"Content-Length: 3\r\n\r\n\"\xff\"").unwrap();
 
     let head = "import http\nimport util\n\n// Vazifa.\nstruct Task {\n    id: int\n    title: str\n}\n\nenum Color {\n    red\n    rgb(int)\n}\n\n";
     let main = |body: &str| format!("{head}fn main() {{\n    let t = Task(id: 1, title: \"a\")\n    let c = Color.red\n    {body}\n}}\n");

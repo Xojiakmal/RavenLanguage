@@ -91,7 +91,8 @@ fn read_message(r: &mut impl BufRead) -> Result<Option<String>, String> {
     let len = len.filter(|n| *n <= MAX_MESSAGE).ok_or("Content-Length noto'g'ri")?;
     let mut b = vec![0; len];
     r.read_exact(&mut b).map_err(|e| e.to_string())?;
-    String::from_utf8(b).map(Some).map_err(|e| e.to_string())
+    // Bitta buzuq xabar serverni to'xtatmasin.
+    Ok(Some(String::from_utf8_lossy(&b).into_owned()))
 }
 
 fn capabilities() -> Json {

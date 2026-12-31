@@ -1,3 +1,5 @@
 fn f() { }
 fn f() { } // xato: E0203
 fn main() { }
+
+fn Error() {} // xato: E0203

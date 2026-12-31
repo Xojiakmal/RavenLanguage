@@ -14,6 +14,7 @@ struct Open {
 
 /// Natija dasturning ma'nosini o'zgartirmaydi: tokenlar qayta solishtiriladi.
 pub fn format(src: &str) -> Result<String, Vec<Diag>> {
+    let src = src.strip_prefix('\u{feff}').unwrap_or(src);
     // Oxirgi qator ham boshqalari kabi tugasin.
     let src = &if src.ends_with('\n') { src.to_string() } else { format!("{src}\n") };
     let (toks, raw) = lexer::scan(src, 0);

@@ -2,6 +2,7 @@
 //! Modul ichidagi `foo` nomi `modul.foo` bo'lib qoladi, shuning uchun tekshiruvchi modullarni bilmaydi.
 
 use crate::ast::*;
+use crate::check::{BUILTIN_FNS, BUILTIN_TYPES};
 use crate::diag::{Diag, MAX_FILES, Span, err};
 use crate::{lexer, parser};
 use std::collections::{HashMap, HashSet};
@@ -267,6 +268,8 @@ impl Resolver<'_> {
                     Some(o) => {
                         if self.names.contains(&o.s) {
                             self.own(o);
+                        } else if self.of_main(&o.s) {
+                            self.diags.push(err("E0209", o.span, format!("`{}` tipiga metod qo'shib bo'lmaydi", o.s)));
                         }
                     }
                     None => self.own(&mut f.name),
@@ -306,9 +309,17 @@ impl Resolver<'_> {
                     }
                 } else if self.names.contains(n) && !self.tparams.contains(n) {
                     n.insert_str(0, self.prefix);
+                } else if self.of_main(n) && !self.tparams.contains(n) {
+                    self.diags.push(err("E0210", t.span, format!("`{n}` tipi topilmadi")));
                 }
             }
         }
+    }
+
+    /// Asosiy fayl nomlari prefikssiz: modul ularni bilmasdan ishlatib qo'ymasin.
+    fn of_main(&self, n: &str) -> bool {
+        let builtin = matches!(n, "bool" | "void") || BUILTIN_FNS.contains(&n) || BUILTIN_TYPES.contains(&n);
+        !self.prefix.is_empty() && !builtin && self.all[0].1.contains(n)
     }
 
     fn no_module(&mut self, m: &str, span: Span) {
@@ -396,6 +407,8 @@ impl Resolver<'_> {
                 } else if self.imports.contains_key(n) && !self.local(n) {
                     let msg = format!("`{n}` modul, undan keyin `.nom` yozing");
                     self.diags.push(err("E0215", e.span, msg));
+                } else if self.of_main(n) && !self.local(n) {
+                    self.diags.push(err("E0212", e.span, format!("`{n}` topilmadi")));
                 }
             }
             ExprKind::Field(b, f) => {

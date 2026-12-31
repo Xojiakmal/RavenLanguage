@@ -5,6 +5,7 @@
 # sudo ishlatmaydi: yetishmagan narsani aytadi va to'xtaydi.
 set -eu
 [ -n "${PREFIX:-}" ] || PREFIX=${HOME:?HOME berilmagan}/.local
+case $PREFIX in /*) ;; *) PREFIX=$PWD/$PREFIX ;; esac
 bin=$PREFIX/bin
 root=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 

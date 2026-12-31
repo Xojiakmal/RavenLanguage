@@ -62,12 +62,12 @@ struct Checker {
     ide: Option<ide::Ide>,
 }
 
-const BUILTIN_FNS: &[&str] = &[
+pub const BUILTIN_FNS: &[&str] = &[
     "print", "input", "args", "panic", "assert", "abs", "min", "max", "sqrt", "pow", "floor", "ceil", "sin", "cos",
     "wrap_add", "wrap_mul", "int", "float", "str", "some", "none", "ok", "err",
     "channel", "_unjson",
 ];
-const BUILTIN_TYPES: &[&str] = &["List", "Map", "Option", "Result", "Error", "Channel", "Ptr"];
+pub const BUILTIN_TYPES: &[&str] = &["List", "Map", "Option", "Result", "Error", "Channel", "Ptr"];
 
 pub fn check(decls: &[Decl]) -> Result<Program, Vec<Diag>> {
     let (p, ds, _) = run(decls, None);
@@ -273,7 +273,9 @@ impl Checker {
     fn tparam_infos(&mut self, tps: &[TParam]) -> Vec<TParamInfo> {
         let mut out: Vec<TParamInfo> = Vec::new();
         for tp in tps {
-            if out.iter().any(|o| o.name == tp.name.s) || self.types.contains_key(&tp.name.s) {
+            // Asosiy fayl tiplari prefikssiz turadi, boshqa moduldagi `T` ga xalaqit bermasin.
+            let own = tp.name.span.file == 0 || BUILTIN_TYPES.contains(&tp.name.s.as_str());
+            if out.iter().any(|o| o.name == tp.name.s) || own && self.types.contains_key(&tp.name.s) {
                 self.error("E0203", tp.name.span, format!("`{}` nomi band", tp.name.s));
             }
             let bound = match tp.bound.as_ref().map(|b| (b.s.as_str(), b.span)) {
@@ -318,7 +320,7 @@ impl Checker {
     }
 
     fn global_taken(&self, n: &str) -> bool {
-        self.consts.contains_key(n) || self.fns.contains_key(n) || BUILTIN_FNS.contains(&n)
+        self.consts.contains_key(n) || self.fns.contains_key(n) || BUILTIN_FNS.contains(&n) || n == "Error"
     }
 
     fn signature(&mut self, f: &FnDecl) {

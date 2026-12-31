@@ -66,6 +66,46 @@ fn fail(msg: impl std::fmt::Display) -> i32 {
     2
 }
 
+/// `println!` yopilgan quvurda (`| head`) va to'lgan diskda panic beradi.
+fn say(text: &str) -> i32 {
+    use std::io::Write;
+    let mut o = std::io::stdout().lock();
+    match o.write_all(text.as_bytes()).and_then(|()| o.flush()) {
+        Err(e) if e.kind() != std::io::ErrorKind::BrokenPipe => fail(format!("stdout: {e}")),
+        _ => 0,
+    }
+}
+
+/// `build` natijasi shu joyga yozilmasligining sababi.
+fn bad_output(file: &str, out: &Path) -> Option<String> {
+    use std::os::unix::fs::MetadataExt;
+    let id = |p: &Path| p.metadata().ok().map(|m| (m.dev(), m.ino()));
+    let name = out.display();
+    if out.as_os_str().is_empty() || out.extension().is_some_and(|e| e == "rv") {
+        Some("natija nomi noto'g'ri: `-o NOM` bering".to_string())
+    } else if out.is_dir() {
+        Some(format!("`{name}` papka, natija uchun boshqa nom bering: `-o NOM`"))
+    } else if id(out).is_some_and(|i| Some(i) == id(Path::new(file))) {
+        Some(format!("`{name}` manba faylning o'zi, natija uchun boshqa nom bering: `-o NOM`"))
+    } else {
+        let p = out.parent().filter(|p| !p.as_os_str().is_empty() && !p.is_dir())?;
+        Some(format!("`{}` papkasi yo'q", p.display()))
+    }
+}
+
+/// Kompilyator yiqilgach: balki aybdor kod emas, natija yoziladigan joydir.
+fn unwritable(out: &Path) -> Option<std::io::Error> {
+    if out.exists() {
+        let e = std::fs::OpenOptions::new().append(true).open(out).err()?;
+        return (e.kind() != std::io::ErrorKind::ExecutableFileBusy).then_some(e);
+    }
+    let e = std::fs::File::create_new(out).err();
+    if e.is_none() {
+        let _ = std::fs::remove_file(out);
+    }
+    e
+}
+
 struct Temp(PathBuf);
 
 impl Drop for Temp {
@@ -175,10 +215,7 @@ fn fmt_cmd(args: &[String]) -> i32 {
         };
         return match fmt::format(&src) {
             Ok(out) if check => (out != src) as i32,
-            Ok(out) => {
-                use std::io::Write;
-                std::io::stdout().write_all(out.as_bytes()).map_or_else(|e| fail(format!("stdout: {e}")), |_| 0)
-            }
+            Ok(out) => say(&out),
             Err(ds) => {
                 show("<stdin>", &src, &ds);
                 1
@@ -208,11 +245,10 @@ fn fmt_cmd(args: &[String]) -> i32 {
         match fmt::format(&src) {
             Ok(out) if out == src => {}
             Ok(_) if check => {
-                println!("{name}");
-                code = code.max(1);
+                code = code.max(1).max(say(&format!("{name}\n")));
             }
             Ok(out) => match std::fs::write(f, out) {
-                Ok(()) => println!("{name}"),
+                Ok(()) => code = code.max(say(&format!("{name}\n"))),
                 Err(e) => code = fail(format!("{name}: {e}")),
             },
             Err(ds) => {
@@ -234,8 +270,7 @@ fn real_main() -> i32 {
     }
     let (mut debug, mut sanitize, mut watch) = (false, false, false);
     let Some(mut cmd) = args.first().cloned() else {
-        println!("{HELP}");
-        return 0;
+        return say(&format!("{HELP}\n"));
     };
     // `python fayl.py` kabi: `raven fayl.rv`. Skript nomi (`#!` bilan) `.rv` siz ham bo'lishi mumkin.
     let known = ["run", "build", "check", "emit", "lsp", "fmt", "help", "version"].contains(&cmd.as_str());
@@ -247,14 +282,8 @@ fn real_main() -> i32 {
         "run" | "build" | "check" | "emit" => {}
         "lsp" => return lsp::serve(),
         "fmt" => return fmt_cmd(&args[1..]),
-        "help" | "--help" | "-h" => {
-            println!("{HELP}");
-            return 0;
-        }
-        "version" | "--version" | "-V" | "-v" => {
-            println!("raven {}", env!("CARGO_PKG_VERSION"));
-            return 0;
-        }
+        "help" | "--help" | "-h" => return say(&format!("{HELP}\n")),
+        "version" | "--version" | "-V" | "-v" => return say(&format!("raven {}\n", env!("CARGO_PKG_VERSION"))),
         _ => return fail(format!("noma'lum buyruq `{cmd}`. Dasturni ishga tushirish: `raven fayl.rv`, yordam: `raven help`")),
     }
     let mut i = 1;
@@ -287,11 +316,7 @@ fn real_main() -> i32 {
     let Some((code, links)) = translate(&loaded, debug || sanitize) else { return 1 };
     match cmd.as_str() {
         "check" => return 0,
-        "emit" => {
-            use std::io::Write;
-            let _ = std::io::stdout().write_all(code.as_bytes());
-            return 0;
-        }
+        "emit" => return say(&code),
         _ => {}
     }
     let tmp = match temp_dir() {
@@ -300,12 +325,11 @@ fn real_main() -> i32 {
     };
     if cmd == "run" {
         out = tmp.0.join("main");
-    }
-    if out.extension().is_some_and(|e| e == "rv") || out.as_os_str().is_empty() {
-        return fail("natija nomi noto'g'ri: `-o NOM` bering");
+    } else if let Some(e) = bad_output(file, &out) {
+        return fail(e);
     }
     if let Err(e) = compile_c(&code, &links, &tmp.0, &out, debug, sanitize) {
-        return fail(e);
+        return fail(unwritable(&out).map_or(e, |w| format!("`{}` yozilmadi: {w}", out.display())));
     }
     if cmd == "build" {
         return 0;

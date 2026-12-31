@@ -70,6 +70,8 @@ pub fn lex(src: &str, file: u32) -> Result<Vec<Token>, Diag> {
 
 /// Tokenlar, ularning xom ko'rinishi (xatogacha bo'lgani) va izohlar.
 pub fn scan(src: &str, file: u32) -> (Result<Vec<Token>, Diag>, Vec<Raw>) {
+    // Windows muharrirlari fayl boshiga BOM qo'yadi.
+    let src = src.strip_prefix('\u{feff}').unwrap_or(src);
     let mut lx = Lexer { s: src.chars().collect(), i: 0, file, line: 1, col: 1, nest: 0, raw: Vec::new() };
     let r = lx.run(false);
     (r, lx.raw)

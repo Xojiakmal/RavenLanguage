@@ -927,7 +927,8 @@ impl<'a> Gen<'a> {
             if l.abi == Abi::Raven {
                 continue;
             } else if h.starts_with('/') {
-                w!(top, "#include {}", c_str(h.as_bytes()));
+                // `#include` da `\ooo` ochilmaydi, yo'l o'z holicha yoziladi.
+                w!(top, "#include \"{h}\"");
             } else {
                 w!(top, "#include <{h}>");
             }
