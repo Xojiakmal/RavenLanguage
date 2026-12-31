@@ -14,6 +14,7 @@ mod modules;
 mod parser;
 mod tir;
 mod types;
+mod watch;
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, exit};
@@ -30,6 +31,7 @@ const HELP: &str = "Raven dasturlash tili
 Tanlovlar (fayl nomidan oldin):
   --debug      -O0 va debugger ma'lumoti
   --sanitize   ASan va UBSan bilan
+  --watch      fayl o'zgarsa dasturni qayta ishga tushirish (faqat run)
 
 Muhit: RAVEN_CC (C kompilyatori), RAVEN_CFLAGS (qo'shimcha bayroqlar)";
 
@@ -40,6 +42,23 @@ fn frontend(l: &modules::Loaded) -> Result<tir::Program, Vec<diag::Diag>> {
     let mut p = check::check(&l.decls)?;
     p.files = l.sources.iter().map(|s| s.name.clone()).collect();
     Ok(p)
+}
+
+/// Tayyor C kod va kutubxonalar. Xatolarni o'zi ko'rsatadi.
+fn translate(l: &modules::Loaded, debug: bool) -> Option<(String, Vec<tir::Link>)> {
+    let built = frontend(l).and_then(|p| match emit_c::emit(&p, debug) {
+        Ok(c) => Ok((c, p.links)),
+        Err(d) => Err(vec![d]),
+    });
+    built
+        .map_err(|ds| {
+            for d in &ds {
+                let s = &l.sources[d.span.file as usize];
+                eprintln!("{}", d.render(&s.name, &s.text));
+            }
+            eprintln!("{} ta xato topildi", ds.len());
+        })
+        .ok()
 }
 
 fn fail(msg: impl std::fmt::Display) -> i32 {
@@ -83,7 +102,8 @@ fn compile_c(code: &str, links: &[tir::Link], dir: &Path, out: &Path, debug: boo
             cmd.args(["-fsanitize=address,undefined", "-fno-sanitize-recover=all", "-DRV_SAN"]);
         }
         cmd.args(std::env::var("RAVEN_CFLAGS").unwrap_or_default().split_whitespace());
-        cmd.arg("-o").arg(out).arg(&c);
+        // Ctrl+C bosilsa clang oraliq fayllarini tashlab ketadi, ular ham shu papka bilan o'chsin.
+        cmd.env("TMPDIR", dir).arg("-o").arg(out).arg(&c);
         for l in links.iter().flat_map(|l| &l.libs) {
             // Yo'l bo'lsa fayl, aks holda `-lnom`.
             cmd.arg(if l.contains('/') { l.clone() } else { format!("-l{l}") });
@@ -212,14 +232,14 @@ fn real_main() -> i32 {
             Err(_) => return fail("argument UTF-8 emas"),
         }
     }
-    let (mut debug, mut sanitize) = (false, false);
+    let (mut debug, mut sanitize, mut watch) = (false, false, false);
     let Some(mut cmd) = args.first().cloned() else {
         println!("{HELP}");
         return 0;
     };
     // `python fayl.py` kabi: `raven fayl.rv`. Skript nomi (`#!` bilan) `.rv` siz ham bo'lishi mumkin.
     let known = ["run", "build", "check", "emit", "lsp", "fmt", "help", "version"].contains(&cmd.as_str());
-    if !known && (cmd == "--debug" || cmd == "--sanitize" || cmd.ends_with(".rv") || Path::new(&cmd).is_file()) {
+    if !known && (["--debug", "--sanitize", "--watch"].contains(&cmd.as_str()) || cmd.ends_with(".rv") || Path::new(&cmd).is_file()) {
         cmd = "run".to_string();
         args.insert(0, cmd.clone());
     }
@@ -242,6 +262,8 @@ fn real_main() -> i32 {
         match a.as_str() {
             "--debug" => debug = true,
             "--sanitize" => sanitize = true,
+            "--watch" if cmd != "run" => return fail("`--watch` faqat `raven run` bilan ishlaydi"),
+            "--watch" => watch = true,
             _ => return fail(format!("noma'lum tanlov `{a}`")),
         }
         i += 1;
@@ -254,29 +276,15 @@ fn real_main() -> i32 {
         ("build", [o, name]) if o == "-o" => out = PathBuf::from(name),
         _ => return fail(format!("ortiqcha argument: {}", rest.join(" "))),
     }
+    if watch {
+        return watch::run(file, rest, sanitize);
+    }
     let src = match read_source(file) {
         Ok(s) => s,
         Err(e) => return fail(e),
     };
     let loaded = modules::load(file, src, None);
-    let report = |ds: Vec<diag::Diag>| {
-        for d in &ds {
-            eprintln!("{}", {
-                let s = &loaded.sources[d.span.file as usize];
-                d.render(&s.name, &s.text)
-            });
-        }
-        eprintln!("{} ta xato topildi", ds.len());
-        1
-    };
-    let built = frontend(&loaded).and_then(|p| match emit_c::emit(&p, debug || sanitize) {
-        Ok(c) => Ok((c, p.links)),
-        Err(d) => Err(vec![d]),
-    });
-    let (code, links) = match built {
-        Ok(c) => c,
-        Err(ds) => return report(ds),
-    };
+    let Some((code, links)) = translate(&loaded, debug || sanitize) else { return 1 };
     match cmd.as_str() {
         "check" => return 0,
         "emit" => {

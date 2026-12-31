@@ -9,8 +9,8 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 fn dir(name: &str) -> PathBuf {
@@ -853,6 +853,170 @@ fn reminder_bot() {
     let out = stop(bot);
     assert!(out.contains("Bot ishga tushdi: @sinov_bot") && out.contains("uzilish: "), "{out}");
     std::fs::remove_dir_all(&tmp).unwrap();
+}
+
+/// `raven run --watch`: chiqishlari alohida oqimlarda yig'iladi.
+struct Watched {
+    raven: std::process::Child,
+    /// stdout va stderr: yig'ilgan matn, ko'rilgan joyi, o'quvchi oqim.
+    io: [(Arc<Mutex<String>>, usize, std::thread::JoinHandle<()>); 2],
+}
+
+const OUT: usize = 0;
+const ERR: usize = 1;
+
+impl Watched {
+    fn start(d: &Path, args: &[&str]) -> Watched {
+        std::fs::create_dir_all(d.join("tmp")).unwrap();
+        let mut c = Command::new(env!("CARGO_BIN_EXE_raven"));
+        c.args(args).current_dir(d).env("TMPDIR", d.join("tmp"));
+        let mut raven = c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+        let pipes: [Box<dyn Read + Send>; 2] = [Box::new(raven.stdout.take().unwrap()), Box::new(raven.stderr.take().unwrap())];
+        let io = pipes.map(|p| {
+            let text = Arc::new(Mutex::new(String::new()));
+            let to = text.clone();
+            let read = move || {
+                for l in BufReader::new(p).lines() {
+                    *to.lock().unwrap() += &(l.unwrap() + "\n");
+                }
+            };
+            (text, 0, std::thread::spawn(read))
+        });
+        Watched { raven, io }
+    }
+
+    fn wait(&self, what: &str, done: impl Fn(&Self) -> bool) {
+        let end = Instant::now() + Duration::from_secs(60);
+        while !done(self) {
+            let all = || self.io.each_ref().map(|t| t.0.lock().unwrap().clone()).join("\n---\n");
+            assert!(Instant::now() < end, "{what} kutilgan edi:\n{}", all());
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// Shu matn oxirgi ko'rilgan joydan keyin chiqishini kutadi.
+    fn expect(&mut self, io: usize, want: &str) {
+        let from = self.io[io].1;
+        let find = |w: &Self| w.io[io].0.lock().unwrap()[from..].find(want);
+        self.wait(want, |w| find(w).is_some());
+        self.io[io].1 += find(self).unwrap() + want.len();
+    }
+
+    /// Shu paytgacha chiqqanlari hisobga olinmaydi.
+    fn skip(&mut self, io: usize) {
+        self.io[io].1 = self.io[io].0.lock().unwrap().len();
+    }
+
+    fn input(&mut self, s: &str) {
+        self.raven.stdin.as_mut().unwrap().write_all(s.as_bytes()).unwrap();
+    }
+
+    fn signal(&self, sig: &str) {
+        assert!(Command::new("kill").args([sig, &self.raven.id().to_string()]).status().unwrap().success());
+    }
+
+    /// `raven` ham, dastur ham tugashini kutadi: dastur tirik bo'lsa chiqish quvuri yopilmaydi.
+    fn end(mut self) -> (Option<i32>, String) {
+        self.wait("tugash", |w| w.io.iter().all(|t| t.2.is_finished()));
+        (self.raven.wait().unwrap().code(), self.io[ERR].0.lock().unwrap().clone())
+    }
+}
+
+impl Drop for Watched {
+    fn drop(&mut self) {
+        let _ = self.raven.kill();
+        let _ = self.raven.wait();
+    }
+}
+
+/// Fayl o'zgarsa dastur qayta ishga tushadi, xato bo'lsa eskisi ishlab turadi, ortida hech narsa qolmaydi.
+#[test]
+fn watch() {
+    let root = temp("watch");
+    let (d, stuck) = (root.join("a"), root.join("b"));
+    let left = |d: &Path| std::fs::read_dir(d.join("tmp")).unwrap().map(|e| e.unwrap().path()).collect::<Vec<_>>();
+    let tick = |head: &str, what: &str| {
+        format!("import os\n{head}\nfn main() {{\n    while true {{\n        print({what})\n        os.sleep(0.02)\n    }}\n}}\n")
+    };
+
+    // SIGTERM ni eshitmaydigan dastur: kutish vaqti (5 soniya) qolgan sinov bilan yonma-yon o'tadi.
+    std::fs::create_dir_all(&stuck).unwrap();
+    let deaf = tick("extern \"C\" \"signal.h\" { fn sigignore(sig: int) -> int }", "\"kar\", sigignore(15)");
+    std::fs::write(stuck.join("app.rv"), deaf).unwrap();
+    let mut s = Watched::start(&stuck, &["--watch", "app.rv"]);
+    s.expect(OUT, "kar 0");
+    let asked = Instant::now();
+    std::fs::write(stuck.join("app.rv"), tick("", "\"eshitadi\"")).unwrap();
+
+    std::fs::create_dir_all(&d).unwrap();
+    let app = |text: &str| std::fs::write(d.join("app.rv"), text).unwrap();
+    app("import os\nfn main() {\n    print(args(), input(), os.env(\"RAVEN_WATCH\"))\n    os.sleep(100.0)\n}\n");
+    let mut w = Watched::start(&d, &["run", "--watch", "app.rv", "x y", "--watch"]);
+    w.input("bir\n");
+    w.expect(ERR, "raven: kuzatilmoqda: app.rv\n");
+    w.expect(OUT, "[\"x y\", \"--watch\"] some(\"bir\") some(\"1\")");
+
+    // Dastur o'zi tugaydi, keyingi o'zgarishda yana ishga tushadi. stdin davom etadi.
+    app("import os\nfn main() {\n    print(\"ikkinchi\", input())\n    os.exit(3)\n}\n");
+    w.expect(ERR, "raven: qayta ishga tushdi");
+    w.input("ikki\n");
+    w.expect(OUT, "ikkinchi some(\"ikki\")");
+    w.expect(ERR, "raven: dastur tugadi (kod 3), o'zgarish kutilmoqda");
+    app(&tick("", "\"v1\""));
+    w.expect(OUT, "v1");
+
+    // Xato: eski dastur ishlayveradi. Yetishmagan modul keyin paydo bo'ladi.
+    app(&tick("import util", "util.name()"));
+    w.expect(ERR, "util.rv` topilmadi");
+    w.expect(ERR, "raven: xato tuzatilishi kutilmoqda, eski dastur ishlayapti");
+    w.skip(OUT);
+    w.expect(OUT, "v1");
+    let util = |v: &str| format!("fn name() -> str {{ return \"{v}\" }}\n");
+    std::fs::write(d.join("util.rv"), util("v2")).unwrap();
+    w.expect(OUT, "v2");
+    std::fs::write(d.join("util.rv"), "fn name( {").unwrap();
+    w.expect(ERR, "eski dastur ishlayapti");
+    w.skip(OUT);
+    w.expect(OUT, "v2");
+    std::fs::write(d.join("util.rv"), util("v3")).unwrap();
+    w.expect(OUT, "v3");
+
+    // Muharrirlar faylni nom almashtirib saqlaydi.
+    std::fs::write(d.join("yangi"), util("v4")).unwrap();
+    std::fs::rename(d.join("yangi"), d.join("util.rv")).unwrap();
+    w.expect(OUT, "v4");
+    // Matn o'sha-o'sha: qayta ishga tushirilmaydi.
+    w.expect(ERR, "qayta ishga tushdi");
+    w.expect(ERR, "qayta ishga tushdi");
+    std::fs::write(d.join("util.rv"), util("v4")).unwrap();
+    w.expect(ERR, "\nraven: dastur o'zgarmadi");
+    let err = w.io[ERR].0.lock().unwrap().clone();
+    assert!(err.ends_with("raven: qayta ishga tushdi\nraven: dastur o'zgarmadi\n"), "{err}");
+    // Eski dasturlarning fayllari o'chirilgan: `main.c` va ishlab turgani qoladi.
+    assert_eq!(std::fs::read_dir(&left(&d)[0]).unwrap().count(), 2);
+
+    w.signal("-TERM");
+    let (code, err) = w.end();
+    assert_eq!((code, left(&d)), (Some(143), vec![]), "{err}");
+
+    // `raven` ning o'zi o'ldirilsa ham dastur qolmaydi.
+    let mut w = Watched::start(&d, &["run", "--watch", "app.rv"]);
+    w.expect(ERR, "raven: kuzatilmoqda: app.rv va yana 1 fayl\n");
+    w.expect(OUT, "v4");
+    w.signal("-KILL");
+    assert_eq!(w.end().0, None);
+
+    s.expect(ERR, "raven: dastur to'xtamadi, majburan tugatildi");
+    assert!(asked.elapsed() >= Duration::from_secs(5));
+    s.expect(OUT, "eshitadi");
+    s.signal("-TERM");
+    let (code, err) = s.end();
+    assert_eq!((code, left(&stuck)), (Some(143), vec![]), "{err}");
+
+    let o = raven(&["check", "--watch"], &d.join("app.rv"), b"", &[]);
+    assert_eq!(o.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&o.stderr).contains("`--watch` faqat `raven run` bilan"));
+    std::fs::remove_dir_all(&root).unwrap();
 }
 
 /// `docs/DARS.md`: har kod ishlaydi va ostidagi natija haqiqiy.

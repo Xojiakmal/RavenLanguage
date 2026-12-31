@@ -5,6 +5,7 @@ use crate::ast::*;
 use crate::diag::{Diag, MAX_FILES, Span, err};
 use crate::{lexer, parser};
 use std::collections::{HashMap, HashSet};
+use std::fs::Metadata;
 use std::path::{Path, PathBuf};
 
 /// Standart modullar: nomi va Raven manbasi.
@@ -52,6 +53,7 @@ struct Loader<'a> {
     prefixes: HashSet<String>,
     diags: Vec<Diag>,
     mentions: Vec<(Span, usize)>,
+    failed: Vec<(PathBuf, Option<Metadata>)>,
     ide: Option<&'a Overlay>,
 }
 
@@ -67,6 +69,8 @@ pub struct Loaded {
     pub imports: Vec<HashMap<String, usize>>,
     /// Modul nomi uchragan joylar.
     pub mentions: Vec<(Span, usize)>,
+    /// Import qilib bo'lmagan fayllar va ularning o'sha paytdagi holati, `--watch` uchun.
+    pub failed: Vec<(PathBuf, Option<Metadata>)>,
 }
 
 /// `ide`: tahrirdagi fayl istalgan modul bo'lishi mumkin, uni boshqalar import qilsa ham xato emas.
@@ -96,7 +100,7 @@ pub fn load(file: &str, src: String, ide: Option<&Overlay>) -> Loaded {
     }
     let (decls, imports): (Vec<_>, Vec<_>) = l.modules.into_iter().map(|m| (m.decls, m.imports)).unzip();
     let decls = decls.into_iter().flatten().collect();
-    Loaded { sources: l.sources, decls, diags: l.diags, imports, mentions: l.mentions }
+    Loaded { sources: l.sources, decls, diags: l.diags, imports, mentions: l.mentions, failed: l.failed }
 }
 
 fn decl_name(d: &Decl) -> Option<&Name> {
@@ -169,6 +173,7 @@ impl Loader<'_> {
         let local = dir.as_ref().map(|d| d.join(&rel));
         if let ([_], Some((_, text))) = (path, STD.iter().find(|s| s.0 == last)) {
             if let Some(f) = local.filter(|f| f.exists()) {
+                self.failed.push((f.clone(), f.metadata().ok()));
                 return Err(format!("`{last}` standart modul nomi, `{}` faylini boshqacha nomlang", f.display()));
             }
             let key = PathBuf::from(format!("<std>/{last}.rv"));
@@ -181,6 +186,7 @@ impl Loader<'_> {
         }
         let file = local.ok_or("standart modul topilmadi")?;
         let key = file.canonicalize().map_err(|_| {
+            self.failed.push((file.clone(), None));
             let std: Vec<&str> = STD.iter().map(|s| s.0).collect();
             format!("`{}` topilmadi (standart modullar: {})", file.display(), std.join(", "))
         })?;
@@ -193,8 +199,10 @@ impl Loader<'_> {
             self.seen.insert(key, m);
             return Ok(m);
         }
-        let bytes = std::fs::read(&key).map_err(|e| format!("{}: {e}", file.display()))?;
-        let text = String::from_utf8(bytes).map_err(|_| format!("{}: fayl UTF-8 emas", file.display()))?;
+        let meta = key.metadata().ok();
+        let read = std::fs::read(&key).map_err(|e| format!("{}: {e}", file.display()));
+        let text = read.and_then(|b| String::from_utf8(b).map_err(|_| format!("{}: fayl UTF-8 emas", file.display())));
+        let text = text.inspect_err(|_| self.failed.push((file.clone(), meta)))?;
         let m = self.new_module(file.display().to_string(), text, &last, Some(dir))?;
         self.seen.insert(key, m);
         Ok(m)
