@@ -3,6 +3,7 @@
 #include <errno.h>
 #include <math.h>
 #include <pthread.h>
+#include <setjmp.h>
 #include <signal.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -99,9 +100,29 @@ static void rv_put_out(const char* p, size_t n) {
     rv_out_len += n;
 }
 
+// Standart modulning C funksiyasi xatoni shu yerga yozadi, Raven tomoni `_error()` bilan oladi.
+static _Thread_local char rv_err[512];
+
+// Panic chegarasi. Odatda panic dasturni tugatadi, `web` esa so'rovni shu chegara ichida bajaradi:
+// panic o'sha joyga sakrab qaytadi, xabari `rv_err` da qoladi, so'rovning xotirasi ozod bo'lmaydi.
+// `_setjmp` turgan funksiya chaqiruvchisiga qo'shilib ketmaydi: kompilyator buni taqiqlaydi.
+static _Thread_local struct {
+    jmp_buf at;
+    bool on;
+    // C kodi qulf ushlab turganda yoki umumiy jadvalni o'zgartirayotganda 0 dan katta: u yerda
+    // xotira yetmasa sakrab bo'lmaydi, dastur tugaydi.
+    int hold;
+} rv_guard;
+#define rv_enter() (_setjmp(rv_guard.at) == 0 && (rv_guard.on = true))
+static void rv_leave(void) { rv_guard.on = false; }
+static RV_COLD _Noreturn void rv_escape(void) {
+    rv_guard.on = false;
+    _longjmp(rv_guard.at, 1);
+}
+
 static RV_COLD _Noreturn void rv_die(const char* msg, size_t n, int line) {
     static const char* const files[] = RV_FILES;
-    // Qulf ochilmaydi: boshqa oqim xabarni aralashtirib yubormaydi.
+    // Dastur tugasa qulf ochilmaydi: boshqa oqim xabarni aralashtirib yubormaydi.
     rv_out_lock();
     rv_flush_out();
     char at[4200];
@@ -109,7 +130,10 @@ static RV_COLD _Noreturn void rv_die(const char* msg, size_t n, int line) {
     rv_write_all(2, "panic: ", 7);
     rv_write_all(2, msg, n);
     rv_write_all(2, at, (size_t)k);
-    _exit(101);
+    if (!rv_guard.on || rv_guard.hold) _exit(101);
+    rv_out_unlock();
+    snprintf(rv_err, sizeof rv_err, "%.*s\n%.*s", n < 300 ? (int)n : 300, msg, k < 200 ? k - 2 : 200, at + 1);
+    rv_escape();
 }
 
 static RV_COLD _Noreturn void rv_panic_c(const char* msg, int line) { rv_die(msg, strlen(msg), line); }
@@ -123,7 +147,9 @@ static RV_COLD _Noreturn void rv_panic_idx(int64_t i, int64_t len, int line) {
 static RV_COLD _Noreturn void rv_oom(void) {
     rv_flush();
     rv_write_all(2, "panic: xotira yetmadi\n", 22);
-    _exit(101);
+    if (!rv_guard.on || rv_guard.hold) _exit(101);
+    snprintf(rv_err, sizeof rv_err, "xotira yetmadi");
+    rv_escape();
 }
 
 static inline void* rv_alloc(size_t n) {
@@ -615,8 +641,6 @@ static inline bool eq_ptr(void* a, void* b) { return a == b; }
 static inline uint64_t hash_ptr(void* v) { return hash_int((int64_t)(uintptr_t)v); }
 static void show_ptr(RvStr** b, void* v, bool quoted) { rv_puts(b, v ? "Ptr" : "Ptr(null)"); }
 
-// Standart modulning C funksiyasi xatoni shu yerga yozadi, Raven tomoni `_error()` bilan oladi.
-static _Thread_local char rv_err[512];
 static RV_COLD void rv_fail(const char* what, const char* why) {
     snprintf(rv_err, sizeof rv_err, "%.300s%s%.200s", what, *what ? ": " : "", why);
 }
@@ -674,6 +698,11 @@ static void rv_wait(pthread_cond_t* cv, pthread_mutex_t* mu) {
     pthread_cond_timedwait(cv, mu, &t);
 }
 
+static RV_COLD _Noreturn void rv_panic_in(pthread_mutex_t* mu, const char* msg, int line) {
+    pthread_mutex_unlock(mu);
+    rv_panic_c(msg, line);
+}
+
 static void* rv_thread(void* p) {
     RvStart s = *(RvStart*)p;
     free(p);
@@ -714,6 +743,8 @@ static void rv_spawn(void (*fn)(void*), void* arg, int line) {
     int e = pthread_create(&t, &at, rv_thread, s);
     pthread_attr_destroy(&at);
     if (e) {
+        __atomic_sub_fetch(&rv_live, 1, __ATOMIC_RELAXED);
+        free(s);
         char b[200];
         snprintf(b, sizeof b, "oqim ochilmadi: %s", strerror(e));
         rv_panic_c(b, line);

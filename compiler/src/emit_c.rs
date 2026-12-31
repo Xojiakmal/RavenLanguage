@@ -156,6 +156,10 @@ fn c_name(n: &str) -> String {
     n.replace('.', "_")
 }
 
+fn is_err(t: &Type, variant: usize) -> bool {
+    variant == 1 && matches!(t, Type::Enum(RESULT, _))
+}
+
 fn has_ref(e: &TExpr) -> bool {
     e.any(&|e| matches!(e.kind, TKind::Ref(_)))
 }
@@ -267,7 +271,11 @@ impl<'a> Gen<'a> {
     }
 
     /// Enum maydoni shu enumni qiymat sifatida o'z ichiga olsa, u heap'da turadi.
+    /// `Result` xatosi ham: xato kam bo'ladi, `Result[int]` esa ikki registrga sig'ishi kerak.
     fn is_boxed(&mut self, t: &Type, variant: usize, k: usize) -> bool {
+        if is_err(t, variant) {
+            return true;
+        }
         let key = (t.clone(), variant, k);
         if let Some(b) = self.boxed.get(&key) {
             return *b;
@@ -277,6 +285,11 @@ impl<'a> Gen<'a> {
         let b = self.by_value(&f, t, &mut vec![]);
         self.boxed.insert(key, b);
         b
+    }
+
+    /// Xato hamma `Result` da bitta tipda turadi: `?` uni nusxalamay uzatadi.
+    fn box_name(&self, t: &Type, variant: usize, k: usize) -> String {
+        if is_err(t, variant) { "Box_err".into() } else { format!("Box_{}_{variant}_{k}", self.mangled[t]) }
     }
 
     fn by_value(&self, from: &Type, target: &Type, seen: &mut Vec<Type>) -> bool {
@@ -328,7 +341,7 @@ impl<'a> Gen<'a> {
             let m = self.mangle(&main_ret);
             entry = format!(
                 "static void rv_main(void) {{\n    {m} r = {main}();\n    if (r.tag == 1) {{\n        rv_flush();\n        \
-                 RvStr* s = r.u.v1.f0.f0;\n        rv_write_all(2, \"xato: \", 6);\n        \
+                 RvStr* s = r.u.v1.f0->v.f0;\n        rv_write_all(2, \"xato: \", 6);\n        \
                  rv_write_all(2, s->data, (size_t)s->len);\n        rv_write_all(2, \"\\n\", 1);\n        \
                  _exit(1);\n    }}\n}}\n"
             );
@@ -370,13 +383,13 @@ impl<'a> Gen<'a> {
         for t in &types {
             self.value_def(t, &mut done, &mut out);
         }
+        let mut err_box = false;
         for t in &types {
             if let Type::Enum(i, a) = t {
-                let m = self.mangle(t);
                 for v in 0..self.p.defs.enums[*i].variants.len() {
                     for (k, f) in self.p.defs.payload(*i, a, v).iter().enumerate() {
-                        if self.is_boxed(t, v, k) {
-                            w!(out, "struct Box_{m}_{v}_{k} {{ int64_t rc; {} v; }};", self.cty(f));
+                        if self.is_boxed(t, v, k) && !(is_err(t, v) && std::mem::replace(&mut err_box, true)) {
+                            w!(out, "struct {} {{ int64_t rc; {} v; }};", self.box_name(t, v, k), self.cty(f));
                         }
                     }
                 }
@@ -415,7 +428,7 @@ impl<'a> Gen<'a> {
                         let mut fs = String::new();
                         for (k, f) in p.iter().enumerate() {
                             if self.is_boxed(t, v, k) {
-                                let _ = write!(fs, "struct Box_{m}_{v}_{k}* f{k}; ");
+                                let _ = write!(fs, "struct {}* f{k}; ", self.box_name(t, v, k));
                             } else {
                                 self.value_def(f, done, out);
                                 let _ = write!(fs, "{} f{k}; ", self.cty(f));
@@ -430,7 +443,7 @@ impl<'a> Gen<'a> {
                 for (v, p) in payloads.iter().enumerate() {
                     for k in 0..p.len() {
                         if self.is_boxed(t, v, k) {
-                            w!(out, "struct Box_{m}_{v}_{k};");
+                            w!(out, "struct {};", self.box_name(t, v, k));
                         }
                     }
                 }
@@ -550,8 +563,9 @@ impl<'a> Gen<'a> {
                         w!(s, "    rv_puts(b, \"{}(\");", info.name.rsplit('.').next().unwrap());
                         for (k, f) in fs.iter().enumerate() {
                             let sep = if k > 0 { ", " } else { "" };
-                            w!(s, "    rv_puts(b, \"{sep}{}: \");", info.fields[k].0);
-                            w!(s, "    {}(b, x.f{k}, true);", self.op("show", f));
+                            let when = if (*i, k) == (ERROR, ERROR_CODE) { format!("if (x.f{k}) ") } else { String::new() };
+                            w!(s, "    {when}rv_puts(b, \"{sep}{}: \");", info.fields[k].0);
+                            w!(s, "    {when}{}(b, x.f{k}, true);", self.op("show", f));
                         }
                         w!(s, "    rv_putc(b, ')');\n}}");
                     }
@@ -606,11 +620,9 @@ impl<'a> Gen<'a> {
                     });
                     w!(s, "    }}");
                 }
-                let inline = if payloads.iter().enumerate().any(|(v, p)| (0..p.len()).any(|k| self.is_boxed(t, v, k))) {
-                    ""
-                } else {
-                    "inline "
-                };
+                let deep = |g: &mut Self, v, k| g.is_boxed(t, v, k) && !is_err(t, v);
+                let deep = payloads.iter().enumerate().any(|(v, p)| (0..p.len()).any(|k| deep(self, v, k)));
+                let inline = if deep { "" } else { "inline " };
                 w!(s, "    return x;\n}}\nstatic {inline}void release_{m}({m} x) {{");
                 if rc {
                     w!(s, "    switch (x.tag) {{");
@@ -763,13 +775,17 @@ impl<'a> Gen<'a> {
                 }
                 for (k, f) in fs.iter().enumerate() {
                     let (key, g) = (self.lit(&info.fields[k].0), self.op(op, f));
+                    let code = (*i, k) == (ERROR, ERROR_CODE);
                     if to {
-                        w!(s, "    set_{jm}(&r, {key}, {g}(x.f{k}));");
+                        let when = if code { format!("if (x.f{k}) ") } else { String::new() };
+                        w!(s, "    {when}set_{jm}(&r, {key}, {g}(x.f{k}));");
                         continue;
                     }
                     w!(s, "    v = json_field(a, {key});");
                     if let Type::Enum(OPTION, _) = f {
                         w!(s, "    if (!v) out->f{k} = mk_{}_1();\n    else", self.mangle(f));
+                    } else if code {
+                        w!(s, "    if (!v) out->f{k} = 0;\n    else");
                     } else {
                         w!(s, "    if (!v) {{\n        rv_json_missing(e);\n        goto bad;\n    }}");
                     }
@@ -1218,7 +1234,7 @@ impl<'a> Gen<'a> {
                 w!(self.out, "if ({}.tag == 1) {{", v.c);
                 let r = self.fresh();
                 if matches!(v.ty, Type::Enum(RESULT, _)) {
-                    w!(self.out, "{rm} {r} = mk_{rm}_1(retain_S0Error({}.u.v1.f0));", v.c);
+                    w!(self.out, "{rm} {r} = {{.tag = 1, .u.v1.f0 = {}.u.v1.f0}};\n{r}.u.v1.f0->rc++;", v.c);
                 } else {
                     w!(self.out, "{rm} {r} = mk_{rm}_1();");
                 }
@@ -1518,7 +1534,7 @@ impl<'a> Gen<'a> {
                 if name == "unwrap" {
                     w!(self.out, "rv_panic_c(\"`none` ustida `unwrap()`\", {line});\n}}");
                 } else {
-                    w!(self.out, "rv_panic({}.u.v1.f0.f0, {line});\n}}", c[0]);
+                    w!(self.out, "rv_panic({}.u.v1.f0->v.f0, {line});\n}}", c[0]);
                 }
                 if ty == Type::Void {
                     return self.void();

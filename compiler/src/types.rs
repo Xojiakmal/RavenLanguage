@@ -29,6 +29,8 @@ pub enum Type {
 pub const OPTION: usize = 0;
 pub const RESULT: usize = 1;
 pub const ERROR: usize = 0;
+/// `Error.code`: berilmasa 0, 0 bo'lsa `print` va JSON'da ko'rinmaydi.
+pub const ERROR_CODE: usize = 1;
 
 pub fn option(t: Type) -> Type {
     Type::Enum(OPTION, vec![t])
@@ -145,7 +147,7 @@ impl Defs {
             structs: vec![StructInfo {
                 name: "Error".into(),
                 tparams: vec![],
-                fields: vec![("message".into(), Type::Str)],
+                fields: vec![("message".into(), Type::Str), ("code".into(), Type::Int)],
                 file: 0,
             }],
             enums: vec![

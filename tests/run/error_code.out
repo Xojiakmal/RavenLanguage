@@ -1,0 +1,8 @@
+err(Error(message: "topilmadi", code: 404)) err(Error(message: "oddiy")) Error(message: "a")
+403 topilmadi
+{"message":"b","code":7} {"message":"c"}
+Error(message: "b") true err(Error(message: "b", code: 7)) true false
+Wrap(e: Error(message: "m"), n: 3) 0
+Error(message: "m", code: 12)
+err(Error(message: "message: maydon yo'q")) err(Error(message: "code: int kutilgan, bu yerda satr"))
+some(err(Error(message: "topilmadi", code: 500)))

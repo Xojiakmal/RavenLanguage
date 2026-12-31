@@ -1,0 +1,43 @@
+// `Error.code`: berilmasa 0, 0 bo'lsa chop etilganda va JSON'da ko'rinmaydi.
+import json
+
+struct Wrap { e: Error, n: int }
+
+fn fail(code: int) -> Result[int] { return err(Error(message: "topilmadi", code: code)) }
+
+fn plain() -> Result[str] { return err("oddiy") }
+
+// Xato `?` orqali boshqa `Result` tipiga o'tganda ham kodi saqlanadi.
+fn pass(code: int) -> Result[List[str]] {
+    let n = fail(code)?
+    return ok(["{n}"])
+}
+
+fn main() -> Result[void] {
+    print(pass(404), plain(), Error(message: "a"))
+    match pass(403) {
+        ok(v) => print(v)
+        err(e) => print(e.code, e.message)
+    }
+    var e = Error(message: "b", code: 7)
+    let old: Result[int] = err(e)
+    print(json.encode(e), json.encode(Error(message: "c")))
+    e.code = 0
+    print(e, e == Error(message: "b"), old, old == err(Error(message: "b", code: 7)), old == err("b"))
+
+    let w: Wrap = json.decode("\{\"e\": \{\"message\": \"m\"\}, \"n\": 3\}")?
+    print(w, w.e.code)
+    let z: Error = json.decode("\{\"message\": \"m\", \"code\": 12\}")?
+    print(z)
+    let no: Result[Error] = json.decode("\{\"code\": 12\}")
+    let bad: Result[Error] = json.decode("\{\"message\": \"q\", \"code\": \"x\"\}")
+    print(no, bad)
+
+    // Kanal orqali boshqa oqimga to'liq nusxa o'tadi.
+    let ch: Channel[Result[int]] = channel(1)
+    spawn send(ch, 500)
+    print(ch.recv())
+    return ok()
+}
+
+fn send(ch: Channel[Result[int]], code: int) { ch.send(fail(code)) }

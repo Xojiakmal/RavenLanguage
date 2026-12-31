@@ -22,7 +22,7 @@ Til qoidalarining yagona manbai. Kompilyator va hujjat farq qilsa, avval shu fay
 | `List[T]` | O'suvchi, xotirada ketma-ket massiv |
 | `Map[K, V]` | Hash jadval, qo'shilish tartibini saqlaydi |
 | `Option[T]` | `some(x)` yoki `none` |
-| `Result[T]` | `ok(x)` yoki `err("xabar")`; xato tipi `Error`, maydoni `message: str` |
+| `Result[T]` | `ok(x)` yoki `err("xabar")`; xato tipi `Error`, maydonlari `message: str` va `code: int` |
 | `fn(A, B) -> R` | Nomli funksiyaga havola |
 | `Channel[T]` | Oqimlar orasidagi navbat (9.3) |
 | `Ptr` | C kutubxonasidan kelgan ko'rsatkich (9.2) |

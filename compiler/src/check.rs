@@ -1523,8 +1523,10 @@ impl Checker {
             let v = self.value_for(&a.expr, &ty);
             out.push((k, v));
         }
-        let missing: Vec<_> =
-            (0..s.fields.len()).filter(|k| !out.iter().any(|o| o.0 == *k)).map(|k| format!("`{}`", s.fields[k].0)).collect();
+        let missing: Vec<_> = (0..s.fields.len())
+            .filter(|&k| !out.iter().any(|o| o.0 == k) && (id, k) != (ERROR, ERROR_CODE))
+            .map(|k| format!("`{}`", s.fields[k].0))
+            .collect();
         if !missing.is_empty() && args.iter().all(|a| a.name.is_some()) {
             self.error("E0315", sp, format!("`{}` uchun maydon yetishmaydi: {}", s.name, missing.join(", ")));
         }

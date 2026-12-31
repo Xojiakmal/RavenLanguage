@@ -45,11 +45,11 @@ static void show_@C(RvStr** b, @C* c, bool quoted) { rv_puts(b, "Channel"); }
 static void send_@C(@C* c, @T v, int line) {
     pthread_mutex_lock(&c->mu);
     while (c->len == c->cap && !c->closed) {
-        if (__atomic_load_n(&rv_live, __ATOMIC_RELAXED) == 1) rv_panic_c("kanal to'la, oluvchi oqim yo'q: `send` abadiy kutadi", line);
+        if (__atomic_load_n(&rv_live, __ATOMIC_RELAXED) == 1) rv_panic_in(&c->mu, "kanal to'la, oluvchi oqim yo'q: `send` abadiy kutadi", line);
         rv_flush();
         rv_wait(&c->can_send, &c->mu);
     }
-    if (c->closed) rv_panic_c("yopilgan kanalga `send`", line);
+    if (c->closed) rv_panic_in(&c->mu, "yopilgan kanalga `send`", line);
     c->buf[(c->head + c->len++) % c->cap] = v;
     pthread_cond_signal(&c->can_recv);
     pthread_mutex_unlock(&c->mu);
@@ -58,7 +58,7 @@ static void send_@C(@C* c, @T v, int line) {
 static @O take_@C(@C* c, bool wait, int line) {
     pthread_mutex_lock(&c->mu);
     while (wait && c->len == 0 && !c->closed) {
-        if (__atomic_load_n(&rv_live, __ATOMIC_RELAXED) == 1) rv_panic_c("kanal bo'sh, yuboruvchi oqim yo'q: `recv` abadiy kutadi", line);
+        if (__atomic_load_n(&rv_live, __ATOMIC_RELAXED) == 1) rv_panic_in(&c->mu, "kanal bo'sh, yuboruvchi oqim yo'q: `recv` abadiy kutadi", line);
         rv_flush();
         rv_wait(&c->can_recv, &c->mu);
     }
