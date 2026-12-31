@@ -7,6 +7,7 @@
 #include <sys/epoll.h>
 #include <sys/eventfd.h>
 #include <sys/resource.h>
+#include <sys/sendfile.h>
 #include <sys/socket.h>
 #include <sys/uio.h>
 #include <time.h>
@@ -16,6 +17,10 @@
 #define HT_MAX_HEAD (64 << 10)
 #define HT_MAX_BODY (10 << 20)
 #define HT_MAX_CONNS 10000
+// Barcha so'rov buferlari uchun umumiy xotira.
+#define HT_MAX_MEM ((int64_t)256 << 20)
+// `sendfile` server qulfi ostida ishlaydi, shuning uchun bir martada shuncha bayt ketadi.
+#define HT_FILE_STEP (256 << 10)
 // Millisekundda.
 #define HT_IDLE 75000
 #define HT_HEAD 30000
@@ -111,7 +116,20 @@ typedef struct {
     int64_t start, deadline;
     // `in` ichidagi joylar.
     size_t method_len, target, target_len, lines;
+    // Javob tanasi fayl bo'lsa: deskriptor + 1 (0: fayl yo'q), joriy o'rin va qolgan baytlar.
+    int file;
+    off_t off;
+    int64_t file_left;
+    char ip[INET6_ADDRSTRLEN];
 } HtConn;
+
+// Ulanishdan ajratib olingan so'rov: tana nusxalanmaydi. Joylar `HtConn` dagidek, `ht_done` bilan bo'shatiladi.
+typedef struct {
+    int64_t id;
+    char* in;
+    size_t cap, method_len, target, target_len, lines, head, body;
+    char ip[INET6_ADDRSTRLEN];
+} HtReq;
 
 typedef struct {
     int64_t* p;
@@ -122,8 +140,9 @@ typedef struct {
     pthread_mutex_t mu;
     pthread_cond_t cv;
     int fd, ep, ev, port;
-    bool closed, polling, paused;
+    bool closed, polling, paused, stopping;
     int waiting, live;
+    int64_t max_body, mem, stop_at;
     int64_t swept;
     HtConn** conns;
     int64_t len;
@@ -141,6 +160,15 @@ static HtSrv* ht_srv(int64_t id) {
     HtSrv* s = id > 0 && id <= ht_nsrv ? ht_srvs[id - 1] : NULL;
     pthread_mutex_unlock(&ht_mu);
     return s;
+}
+
+static void ht_lock(HtSrv* s) {
+    pthread_mutex_lock(&s->mu);
+    rv_guard.hold++;
+}
+static void ht_unlock(HtSrv* s) {
+    rv_guard.hold--;
+    pthread_mutex_unlock(&s->mu);
 }
 
 #define HT_LISTEN UINT64_MAX
@@ -185,8 +213,10 @@ static int64_t http_listen(RvStr* host, int64_t port) {
         rl.rlim_cur = rl.rlim_max < HT_MAX_CONNS + 100 ? rl.rlim_max : HT_MAX_CONNS + 100;
         setrlimit(RLIMIT_NOFILE, &rl);
     }
+    // `sendfile` uzilgan ulanishda SIGPIPE yuboradi.
+    signal(SIGPIPE, SIG_IGN);
     HtSrv* s = rv_alloc(sizeof *s);
-    *s = (HtSrv){.fd = fd, .ep = epoll_create1(EPOLL_CLOEXEC), .ev = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC)};
+    *s = (HtSrv){.max_body = HT_MAX_BODY, .fd = fd, .ep = epoll_create1(EPOLL_CLOEXEC), .ev = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC)};
     struct epoll_event el = {EPOLLIN, {.u64 = HT_LISTEN}}, ew = {EPOLLIN, {.u64 = HT_WAKE}};
     if (s->ep < 0 || s->ev < 0 || epoll_ctl(s->ep, EPOLL_CTL_ADD, fd, &el) != 0 || epoll_ctl(s->ep, EPOLL_CTL_ADD, s->ev, &ew) != 0) {
         rv_fail(where, strerror(errno));
@@ -202,11 +232,13 @@ static int64_t http_listen(RvStr* host, int64_t port) {
     s->port = ntohs(sa.ss_family == AF_INET6 ? ((struct sockaddr_in6*)&sa)->sin6_port : ((struct sockaddr_in*)&sa)->sin_port);
     pthread_mutex_init(&s->mu, NULL);
     pthread_cond_init(&s->cv, NULL);
+    rv_guard.hold++;
     pthread_mutex_lock(&ht_mu);
     ht_srvs = rv_realloc(ht_srvs, (size_t)(ht_nsrv + 1) * sizeof *ht_srvs);
     ht_srvs[ht_nsrv++] = s;
     int64_t id = ht_nsrv;
     pthread_mutex_unlock(&ht_mu);
+    rv_guard.hold--;
     return id;
 }
 
@@ -223,9 +255,18 @@ static void ht_want(HtSrv* s, int64_t i, uint32_t events) {
     c->events = events;
 }
 
+static void ht_mem(HtSrv* s, int64_t n) { __atomic_add_fetch(&s->mem, n, __ATOMIC_RELAXED); }
+
+static void ht_file(HtConn* c, int file) {
+    if (c->file) close(c->file - 1);
+    c->file = file;
+}
+
 static void ht_drop(HtSrv* s, int64_t i) {
     HtConn* c = s->conns[i];
-    close(c->fd);
+    if (c->fd >= 0) close(c->fd);
+    ht_file(c, 0);
+    ht_mem(s, -(int64_t)c->in.cap);
     free(c->in.p);
     free(c->out.p);
     *c = (HtConn){.fd = -1, .gen = c->gen + 1};
@@ -266,7 +307,9 @@ static const char* ht_reason(int64_t st) {
     case 410: return "Gone";
     case 413: return "Content Too Large";
     case 415: return "Unsupported Media Type";
+    case 416: return "Range Not Satisfiable";
     case 422: return "Unprocessable Content";
+    case 426: return "Upgrade Required";
     case 429: return "Too Many Requests";
     case 431: return "Request Header Fields Too Large";
     case 500: return "Internal Server Error";
@@ -301,6 +344,7 @@ static void ht_sent(HtSrv* s, int64_t i) {
     if (rest) memmove(c->in.p, c->in.p + c->raw, rest);
     c->in.len = rest;
     if (c->in.cap > HT_MAX_HEAD && rest < HT_MAX_HEAD / 2) {
+        ht_mem(s, (int64_t)(rest + 4096) - (int64_t)c->in.cap);
         c->in.cap = rest + 4096;
         c->in.p = rv_realloc(c->in.p, c->in.cap);
     }
@@ -331,11 +375,33 @@ static void ht_flush(HtSrv* s, int64_t i) {
         c->sent += (size_t)n;
         c->deadline = ht_now() + HT_STALL;
     }
+    int64_t step = HT_FILE_STEP;
+    while (c->file && c->file_left > 0) {
+        ssize_t n = step ? sendfile(c->fd, c->file - 1, &c->off, (size_t)(c->file_left < step ? c->file_left : step)) : -1;
+        if (n < 0 && step && errno == EINTR) continue;
+        if (!step || (n < 0 && errno == EAGAIN)) {
+            c->state = HT_WRITE;
+            ht_want(s, i, EPOLLOUT);
+            return;
+        }
+        // 0: fayl javob o'rtasida qisqargan, va'da qilingan uzunlik chiqmaydi.
+        if (n <= 0) {
+            ht_drop(s, i);
+            return;
+        }
+        step -= n;
+        c->file_left -= n;
+        c->deadline = ht_now() + HT_STALL;
+    }
+    ht_file(c, 0);
     ht_sent(s, i);
 }
 
-static void ht_respond(HtSrv* s, int64_t i, int64_t status, const char* lines, size_t nlines, const char* body, size_t nbody) {
+// `file` berilsa (deskriptor + 1), tana shu faylning `off` dan boshlab `nbody` bayti. Deskriptor bu yerda yopiladi.
+static void ht_respond(HtSrv* s, int64_t i, int64_t status, const char* lines, size_t nlines, const char* body, size_t nbody,
+                       int file, off_t off) {
     HtConn* c = s->conns[i];
+    if (s->stopping) c->close = true;
     HtBuf h = c->out;
     char b[200], date[64];
     time_t t = time(NULL);
@@ -360,6 +426,10 @@ static void ht_respond(HtSrv* s, int64_t i, int64_t status, const char* lines, s
     else if (c->http10) ht_add(&h, "Connection: keep-alive\r\n", 24);
     ht_add(&h, "\r\n", 2);
     if (bare || c->is_head) nbody = 0;
+    ht_file(c, file);
+    c->off = off;
+    c->file_left = (int64_t)nbody;
+    if (file) nbody = 0;
     c->state = HT_WRITE;
     c->deadline = ht_now() + HT_STALL;
     c->sent = 0;
@@ -367,7 +437,7 @@ static void ht_respond(HtSrv* s, int64_t i, int64_t status, const char* lines, s
     struct iovec v[2] = {{h.p, h.len}, {(void*)body, nbody}};
     struct msghdr m = {.msg_iov = v, .msg_iovlen = nbody ? 2 : 1};
     ssize_t n;
-    do n = sendmsg(c->fd, &m, MSG_NOSIGNAL);
+    do n = sendmsg(c->fd, &m, MSG_NOSIGNAL | (file && c->file_left ? MSG_MORE : 0));
     while (n < 0 && errno == EINTR);
     c->out = h;
     if (n < 0 && errno != EAGAIN) {
@@ -390,11 +460,11 @@ static void ht_bad(HtSrv* s, int64_t i, int status) {
     s->conns[i]->close = true;
     const char* why = ht_reason(status);
     static const char type[] = "Content-Type: text/plain\r\n";
-    ht_respond(s, i, status, type, sizeof type - 1, why, strlen(why));
+    ht_respond(s, i, status, type, sizeof type - 1, why, strlen(why), 0, 0);
 }
 
 // Sarlavhani tekshiradi. 0: joyida, aks holda xato kodi.
-static int ht_head(HtConn* c, char* p, size_t n) {
+static int ht_head(HtConn* c, char* p, size_t n, int64_t max) {
     char *end = p + n, *q = memmem(p, n, "\r\n", 2);
     if (memchr(p, 0, n)) return 400;
     char* a = memchr(p, ' ', (size_t)(q - p));
@@ -464,7 +534,7 @@ static int ht_head(HtConn* c, char* p, size_t n) {
     }
     if (hosts > 1 || (hosts == 0 && !c->http10)) return 400;
     if (c->chunked && has_len) return 400;
-    if (len > HT_MAX_BODY) return 413;
+    if (len > (uint64_t)max) return 413;
     c->left = len;
     if (expect && !c->http10 && (c->chunked || len > 0) && c->in.len == c->head) {
         static const char go[] = "HTTP/1.1 100 Continue\r\n\r\n";
@@ -474,7 +544,7 @@ static int ht_head(HtConn* c, char* p, size_t n) {
 }
 
 // Tana bo'laklarini joyida yig'adi. 1: tugadi, 0: yana bayt kerak, aks holda xato kodi.
-static int ht_chunks(HtConn* c) {
+static int ht_chunks(HtConn* c, uint64_t max) {
     int r = 0;
     while (!r) {
         char* p = c->in.p + c->raw;
@@ -513,10 +583,10 @@ static int ht_chunks(HtConn* c) {
         char* d = p;
         for (; d < q && ht_hex(*d) >= 0; d++) {
             x = x << 4 | (uint64_t)ht_hex(*d);
-            if (x > HT_MAX_BODY) return 413;
+            if (x > max) return 413;
         }
         if (d == p || (d < q && *d != ';' && *d != ' ' && *d != '\t') || memchr(p, '\n', (size_t)(q - p))) return 400;
-        if (c->body - c->head + x > HT_MAX_BODY) return 413;
+        if (c->body - c->head + x > max) return 413;
         c->left = x;
         c->chunk = x ? 1 : 3;
     }
@@ -551,14 +621,14 @@ static void ht_parse(HtSrv* s, int64_t i) {
             return;
         }
         c->head = c->body = c->raw = n + 2;
-        int st = ht_head(c, c->in.p, n);
+        int st = ht_head(c, c->in.p, n, s->max_body);
         if (st) {
             ht_bad(s, i, st);
             return;
         }
     }
     if (c->chunked) {
-        int r = ht_chunks(c);
+        int r = ht_chunks(c, (uint64_t)s->max_body);
         if (r > 1) ht_bad(s, i, r);
         if (r != 1) return;
     } else {
@@ -595,7 +665,14 @@ static void ht_read(HtSrv* s, int64_t i) {
         return;
     }
     if (c->state != HT_READ) return;
+    size_t cap = c->in.cap;
     ht_room(&c->in, 4096);
+    if (c->in.cap != cap) ht_mem(s, (int64_t)(c->in.cap - cap));
+    int64_t most = s->max_body * 2 > HT_MAX_MEM ? s->max_body * 2 : HT_MAX_MEM;
+    if (c->in.cap > HT_MAX_HEAD * 2 && __atomic_load_n(&s->mem, __ATOMIC_RELAXED) > most) {
+        ht_bad(s, i, 503);
+        return;
+    }
     // Ortiqcha o'qilgan qism keyingi so'rovlarniki va har javobda suriladi, shuning uchun u kichik bo'lishi kerak.
     size_t room = c->in.cap - c->in.len;
     ssize_t n = recv(c->fd, c->in.p + c->in.len, room < HT_RECV ? room : HT_RECV, 0);
@@ -613,9 +690,20 @@ static void ht_read(HtSrv* s, int64_t i) {
     if (c->head) c->deadline = now + HT_STALL < c->start + HT_BODY ? now + HT_STALL : c->start + HT_BODY;
 }
 
+static void ht_ip(const struct sockaddr_storage* sa, char* out) {
+    const struct in6_addr* six = &((const struct sockaddr_in6*)sa)->sin6_addr;
+    out[0] = 0;
+    if (sa->ss_family == AF_INET) inet_ntop(AF_INET, &((const struct sockaddr_in*)sa)->sin_addr, out, INET6_ADDRSTRLEN);
+    else if (sa->ss_family == AF_INET6 && IN6_IS_ADDR_V4MAPPED(six)) inet_ntop(AF_INET, six->s6_addr + 12, out, INET6_ADDRSTRLEN);
+    else if (sa->ss_family == AF_INET6) inet_ntop(AF_INET6, six, out, INET6_ADDRSTRLEN);
+}
+
 static void ht_accept(HtSrv* s) {
+    if (s->fd < 0) return;
     for (int k = 0; k < 64; k++) {
-        int fd = s->live < HT_MAX_CONNS ? accept4(s->fd, NULL, NULL, SOCK_NONBLOCK | SOCK_CLOEXEC) : -2;
+        struct sockaddr_storage sa;
+        socklen_t sl = sizeof sa;
+        int fd = s->live < HT_MAX_CONNS ? accept4(s->fd, (struct sockaddr*)&sa, &sl, SOCK_NONBLOCK | SOCK_CLOEXEC) : -2;
         if (fd == -1 && (errno == EINTR || errno == ECONNABORTED)) continue;
         if (fd == -1 && errno == EAGAIN) return;
         if (fd < 0) {
@@ -636,6 +724,7 @@ static void ht_accept(HtSrv* s) {
         int64_t i = s->free[--s->nfree];
         HtConn* c = s->conns[i];
         c->fd = fd;
+        ht_ip(&sa, c->ip);
         c->state = HT_READ;
         c->events = EPOLLIN;
         c->start = ht_now();
@@ -657,7 +746,7 @@ static void ht_sweep(HtSrv* s) {
         else if (c->state == HT_READ && c->in.len) ht_bad(s, i, 408);
         else ht_drop(s, i);
     }
-    if (s->paused && s->live < HT_MAX_CONNS) {
+    if (s->paused && s->fd >= 0 && s->live < HT_MAX_CONNS) {
         struct epoll_event e = {EPOLLIN, {.u64 = HT_LISTEN}};
         s->paused = epoll_ctl(s->ep, EPOLL_CTL_ADD, s->fd, &e) != 0;
     }
@@ -666,10 +755,10 @@ static void ht_sweep(HtSrv* s) {
 static void ht_poll(HtSrv* s) {
     struct epoll_event es[128];
     s->polling = true;
-    int wait = s->live || s->paused ? 1000 : -1;
-    pthread_mutex_unlock(&s->mu);
+    int wait = s->stopping ? 100 : s->live || s->paused ? 1000 : -1;
+    ht_unlock(s);
     int n = epoll_wait(s->ep, es, 128, wait);
-    pthread_mutex_lock(&s->mu);
+    ht_lock(s);
     s->polling = false;
     if (s->closed) return;
     bool fresh = false;
@@ -705,26 +794,78 @@ static void ht_free_fds(HtSrv* s) {
     s->ep = s->ev = -1;
 }
 
-// Tayyor so'rovni kutadi. Bir vaqtda bitta oqim tarmoqni kuzatadi, qolganlari navbatda turadi.
-static int64_t http_next(int64_t id) {
+// Barcha ulanishlarni uzadi. Qulf ostida chaqiriladi.
+static void ht_shut(HtSrv* s) {
+    if (s->closed) return;
+    s->closed = true;
+    if (s->fd >= 0) close(s->fd);
+    s->fd = -1;
+    for (int64_t i = 0; i < s->len; i++) {
+        if (s->conns[i]->state != HT_FREE) ht_drop(s, i);
+        free(s->conns[i]);
+    }
+    free(s->conns);
+    free(s->free);
+    free(s->ready.p);
+    s->conns = NULL;
+    s->free = NULL;
+    s->ready = (HtReady){0};
+    s->len = 0;
+    uint64_t one = 1;
+    if (!s->polling) ht_free_fds(s);
+    else if (write(s->ev, &one, sizeof one) < 0) {}
+    pthread_cond_broadcast(&s->cv);
+}
+
+// Yangi ulanish qabul qilinmaydi, boshlangan so'rovlarga `ms` gacha vaqt beriladi. Qulf ostida chaqiriladi.
+static void ht_stop(HtSrv* s, int64_t ms) {
+    if (s->stopping || s->closed) return;
+    s->stopping = true;
+    s->stop_at = ht_now() + ms;
+    // Boshqa oqim shu paytda epoll'da bo'lishi mumkin: yopilgan deskriptor undan o'zi chiqadi.
+    close(s->fd);
+    s->fd = -1;
+    for (int64_t i = 0; i < s->len; i++) {
+        HtConn* c = s->conns[i];
+        if (c->state == HT_READ && !c->in.len) ht_drop(s, i);
+        else c->close = true;
+    }
+    uint64_t one = 1;
+    if (s->polling && write(s->ev, &one, sizeof one) < 0) {}
+}
+static bool ht_stopped(HtSrv* s) {
+    if (ht_now() >= s->stop_at) return true;
+    for (int64_t i = 0; i < s->len; i++) {
+        if (s->conns[i]->state != HT_FREE) return false;
+    }
+    return true;
+}
+
+// Dasturni to'xtatish signali kelganmi: `web` qo'yadi, tarmoqni kuzatayotgan oqim tekshiradi.
+static volatile sig_atomic_t ht_signal;
+static int64_t ht_signal_ms;
+
+// Tayyor so'rovni kutadi va ulanishdan ajratib oladi. Bir vaqtda bitta oqim tarmoqni kuzatadi, qolganlari
+// navbatda turadi. Server yopilgan bo'lsa, false.
+static bool ht_take(HtSrv* s, HtReq* t) {
     rv_flush();
-    HtSrv* s = ht_srv(id);
-    if (!s) return 0;
-    pthread_mutex_lock(&s->mu);
-    int64_t got = 0;
+    ht_lock(s);
+    HtConn* c = NULL;
     while (!s->closed) {
+        if (ht_signal && ht_signal_ms) ht_stop(s, ht_signal_ms);
         if (s->ready.len) {
             HtReady* q = &s->ready;
-            int64_t r = q->p[q->head];
+            t->id = q->p[q->head];
             q->head = (q->head + 1) % q->cap;
             q->len--;
-            HtConn* c = s->conns[r & UINT32_MAX];
+            c = s->conns[t->id & UINT32_MAX];
             // Mijoz kutmay ketib qolgan bo'lishi mumkin.
-            if (c->state != HT_WORK || (c->gen & 0x7FFFFFFF) != (uint32_t)(r >> 32)) continue;
-            got = r;
-            break;
+            if (c->state == HT_WORK && (c->gen & 0x7FFFFFFF) == (uint32_t)(t->id >> 32)) break;
+            continue;
         }
-        if (s->polling) {
+        if (s->stopping && ht_stopped(s)) {
+            ht_shut(s);
+        } else if (s->polling) {
             s->waiting++;
             pthread_cond_wait(&s->cv, &s->mu);
             s->waiting--;
@@ -734,16 +875,38 @@ static int64_t http_next(int64_t id) {
     }
     if (s->closed) {
         if (!s->polling) ht_free_fds(s);
-        pthread_mutex_unlock(&s->mu);
-        return 0;
+        ht_unlock(s);
+        return false;
     }
     if (s->waiting) pthread_cond_signal(&s->cv);
-    HtConn* c = s->conns[got & UINT32_MAX];
-    char* in = c->in.p;
-    ht_part(0, rv_from_bytes(in, (int64_t)c->method_len));
-    ht_part(1, rv_from_bytes(in + c->target, (int64_t)c->target_len));
-    // `nom:qiymat\n` qatorlari. Sarlavhalar tekshirilgan, joyida ixchamlash mumkin.
-    char *w = in + c->lines, *from = w, *end = in + c->head - 2;
+    // Navbatdagi so'rovning erta kelgan baytlari ulanishda qoladi.
+    HtBuf rest = {0};
+    if (c->in.len > c->raw) ht_add(&rest, c->in.p + c->raw, c->in.len - c->raw);
+    ht_mem(s, (int64_t)rest.cap);
+    t->in = c->in.p;
+    t->cap = c->in.cap;
+    t->method_len = c->method_len;
+    t->target = c->target;
+    t->target_len = c->target_len;
+    t->lines = c->lines;
+    t->head = c->head;
+    t->body = c->body;
+    memcpy(t->ip, c->ip, sizeof t->ip);
+    c->in = rest;
+    c->raw = c->head = c->body = 0;
+    ht_unlock(s);
+    return true;
+}
+static void ht_done(HtSrv* s, HtReq* t) {
+    ht_mem(s, -(int64_t)t->cap);
+    free(t->in);
+    t->in = NULL;
+    t->cap = 0;
+}
+
+// Sarlavhalarni joyida `nom:qiymat\n` qatorlariga ixchamlaydi. Uzunligini qaytaradi.
+static size_t ht_lines(HtReq* t) {
+    char *w = t->in + t->lines, *from = w, *end = t->in + t->head - 2;
     for (char *p = w, *q; p < end; p = q + 2) {
         q = memmem(p, (size_t)(end - p), "\r\n", 2);
         while (*p != ':') {
@@ -758,50 +921,67 @@ static int64_t http_next(int64_t id) {
         w += e - p;
         *w++ = '\n';
     }
-    ht_part(2, rv_from_bytes(from, w - from));
-    ht_part(3, rv_from_bytes(in + c->head, (int64_t)(c->body - c->head)));
-    pthread_mutex_unlock(&s->mu);
-    return got;
+    return (size_t)(w - from);
 }
 
-// Eskirgan raqam (ikkinchi javob yoki ketib qolgan mijoz) e'tiborsiz qoladi.
-static void http_reply(int64_t srv, int64_t id, int64_t status, RvStr* lines, RvStr* body) {
-    HtSrv* s = ht_srv(srv);
-    if (!s) return;
-    pthread_mutex_lock(&s->mu);
+static int64_t http_next(int64_t id) {
+    HtSrv* s = ht_srv(id);
+    HtReq t;
+    if (!s || !ht_take(s, &t)) return 0;
+    ht_part(0, rv_from_bytes(t.in, (int64_t)t.method_len));
+    ht_part(1, rv_from_bytes(t.in + t.target, (int64_t)t.target_len));
+    ht_part(3, rv_from_bytes(t.in + t.head, (int64_t)(t.body - t.head)));
+    ht_part(2, rv_from_bytes(t.in + t.lines, (int64_t)ht_lines(&t)));
+    ht_done(s, &t);
+    return t.id;
+}
+
+// So'rov kutib turgan ulanish yoki NULL: eskirgan raqam (ikkinchi javob yoki ketib qolgan mijoz) e'tiborsiz qoladi.
+static HtConn* ht_waiting(HtSrv* s, int64_t id) {
     int64_t i = id & UINT32_MAX;
     HtConn* c = !s->closed && i < s->len ? s->conns[i] : NULL;
-    if (c && c->state == HT_WORK && (c->gen & 0x7FFFFFFF) == (uint32_t)(id >> 32)) {
-        ht_respond(s, i, status, lines->data, (size_t)lines->len, body->data, (size_t)body->len);
+    return c && c->state == HT_WORK && (c->gen & 0x7FFFFFFF) == (uint32_t)(id >> 32) ? c : NULL;
+}
+
+static void ht_reply(HtSrv* s, int64_t id, int64_t status, const char* lines, size_t nlines, const char* body, size_t nbody,
+                     int file, off_t off) {
+    ht_lock(s);
+    if (ht_waiting(s, id)) {
+        ht_respond(s, id & UINT32_MAX, status, lines, nlines, body, nbody, file, off);
         if (s->ready.len) ht_wake(s);
+    } else if (file) {
+        close(file - 1);
     }
-    pthread_mutex_unlock(&s->mu);
+    ht_unlock(s);
+}
+static void http_reply(int64_t srv, int64_t id, int64_t status, RvStr* lines, RvStr* body) {
+    HtSrv* s = ht_srv(srv);
+    if (s) ht_reply(s, id, status, lines->data, (size_t)lines->len, body->data, (size_t)body->len, 0, 0);
+}
+
+// Ulanishni serverdan butunlay ajratadi (WebSocket). `rest`: o'qilgan, lekin ishlatilmagan baytlar. -1: mijoz ketgan.
+static int ht_detach(HtSrv* s, int64_t id, HtBuf* rest) {
+    ht_lock(s);
+    HtConn* c = ht_waiting(s, id);
+    int fd = c ? c->fd : -1;
+    if (c) {
+        epoll_ctl(s->ep, EPOLL_CTL_DEL, fd, NULL);
+        *rest = c->in;
+        ht_mem(s, -(int64_t)rest->cap);
+        c->in = (HtBuf){0};
+        c->fd = -1;
+        ht_drop(s, id & UINT32_MAX);
+    }
+    ht_unlock(s);
+    return fd;
 }
 
 static void http_close(int64_t id) {
     HtSrv* s = ht_srv(id);
     if (!s) return;
-    pthread_mutex_lock(&s->mu);
-    if (!s->closed) {
-        s->closed = true;
-        close(s->fd);
-        for (int64_t i = 0; i < s->len; i++) {
-            if (s->conns[i]->state != HT_FREE) ht_drop(s, i);
-            free(s->conns[i]);
-        }
-        free(s->conns);
-        free(s->free);
-        free(s->ready.p);
-        s->conns = NULL;
-        s->free = NULL;
-        s->ready = (HtReady){0};
-        s->len = 0;
-        uint64_t one = 1;
-        if (!s->polling) ht_free_fds(s);
-        else if (write(s->ev, &one, sizeof one) < 0) {}
-        pthread_cond_broadcast(&s->cv);
-    }
-    pthread_mutex_unlock(&s->mu);
+    ht_lock(s);
+    ht_shut(s);
+    ht_unlock(s);
 }
 
 // ---- Mijoz (libcurl) ----
@@ -826,6 +1006,14 @@ static char cu_why[200];
 static bool cu_obey;
 static pthread_once_t cu_once = PTHREAD_ONCE_INIT;
 static pthread_key_t cu_key;
+
+// curl ichidan panic sakrab chiqmasin: uning holati yarim yo'lda qoladi.
+static int cu_perform(void* h) {
+    rv_guard.hold++;
+    int e = cu.easy_perform(h);
+    rv_guard.hold--;
+    return e;
+}
 
 static void cu_load(void) {
     void* h = dlopen("libcurl.so.4", RTLD_NOW);
@@ -962,7 +1150,7 @@ static int64_t http_fetch(RvStr* method, RvStr* url, RvStr* lines, RvStr* body, 
     // FOLLOWLOCATION. 2: 303 dan keyin DELETE emas, GET ketadi. 8.13 dan eski libcurl buni bilmaydi.
     cu.easy_setopt(h, 52, !custom ? 1L : cu_obey ? 2L : 0L);
     double until = cu_now() + (double)ms;
-    if (!e) e = cu.easy_perform(h);
+    if (!e) e = cu_perform(h);
     long status = 0;
     cu.easy_getinfo(h, 0x200002, &status);  // RESPONSE_CODE
     // Eski libcurl'da shu ish qo'lda. Faqat o'sha serverda: `Authorization` begonaga ketmasin.
@@ -989,7 +1177,7 @@ static int64_t http_fetch(RvStr* method, RvStr* url, RvStr* lines, RvStr* body, 
         cu.easy_setopt(h, 155, left > 1 ? (long)left : 1L);  // TIMEOUT_MS
         cu.easy_setopt(h, 10002, at);                        // URL
         out.len = 0;
-        e = cu.easy_perform(h);
+        e = cu_perform(h);
         cu.easy_getinfo(h, 0x200002, &status);
     }
     free(at);

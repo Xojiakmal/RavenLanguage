@@ -695,13 +695,6 @@ static void rv_on_segv(int sig, siginfo_t* info, void* ctx) {
 
 // ---- Oqimlar ----
 
-#ifdef RV_THREADS
-#define RV_THREAD_STACK ((size_t)1 << 28)
-typedef struct {
-    void (*fn)(void*);
-    void* arg;
-} RvStart;
-
 // Kutayotganda qolgan oqimlar tugashi mumkin, shuning uchun `rv_live` har soniyada qayta tekshiriladi.
 static void rv_wait(pthread_cond_t* cv, pthread_mutex_t* mu) {
     struct timespec t;
@@ -714,6 +707,13 @@ static RV_COLD _Noreturn void rv_panic_in(pthread_mutex_t* mu, const char* msg, 
     pthread_mutex_unlock(mu);
     rv_panic_c(msg, line);
 }
+
+#ifdef RV_THREADS
+#define RV_THREAD_STACK ((size_t)1 << 28)
+typedef struct {
+    void (*fn)(void*);
+    void* arg;
+} RvStart;
 
 static void* rv_thread(void* p) {
     RvStart s = *(RvStart*)p;

@@ -724,6 +724,9 @@ impl<'a> Gen<'a> {
                     w!(s, "    for (int64_t i = 0; i < x->len; i++) r->data[r->len++] = {f}(x->data[i]);");
                     w!(s, "    return mk_{j}_5(r);");
                 } else {
+                    // Formada bitta belgilangan qiymat ro'yxat emas, oddiy matn bo'lib keladi.
+                    w!(s, "    if (j.tag != 5 && json_soft && j.tag == 4) {{\n        {ec} v;\n        if (!{f}(j, &v, e)) return false;");
+                    w!(s, "        *out = new_{m}(1);\n        (*out)->data[(*out)->len++] = v;\n        return true;\n    }}");
                     w!(s, "    if (j.tag != 5) return rv_json_want(e, j, \"ro'yxat\");\n    {jl}* a = j.u.v5.f0;");
                     w!(s, "    {m}* r = new_{m}(a->len);\n    for (int64_t i = 0; i < a->len; i++) {{\n        {ec} v;");
                     w!(s, "        if (!{f}(a->data[i], &v, e)) {{\n            release_{m}(r);");
@@ -750,7 +753,8 @@ impl<'a> Gen<'a> {
                     let p = self.payload_path("x", t, 0, 0);
                     w!(s, "    return x.tag == 0 ? {f}({p}) : mk_{j}_0();");
                 } else {
-                    w!(s, "    if (j.tag == 0) {{\n        *out = mk_{m}_1();\n        return true;\n    }}\n    {vc} v;");
+                    let blank = if a[0] == Type::Str { "" } else { " || (json_soft && j.tag == 4 && j.u.v4.f0->len == 0)" };
+                    w!(s, "    if (j.tag == 0{blank}) {{\n        *out = mk_{m}_1();\n        return true;\n    }}\n    {vc} v;");
                     w!(s, "    if (!{f}(j, &v, e)) return false;\n    *out = mk_{m}_0(v);\n    return true;");
                 }
             }
@@ -787,7 +791,18 @@ impl<'a> Gen<'a> {
                     } else if code {
                         w!(s, "    if (!v) out->f{k} = 0;\n    else");
                     } else {
+                        let soft = match f {
+                            Type::Bool => Some("false".to_string()),
+                            Type::List(_) => Some(format!("new_{}(0)", self.mangle(f))),
+                            _ => None,
+                        };
+                        if let Some(v) = &soft {
+                            w!(s, "    if (!v && json_soft) out->f{k} = {v};\n    else");
+                        }
                         w!(s, "    if (!v) {{\n        rv_json_missing(e);\n        goto bad;\n    }}");
+                        if soft.is_some() {
+                            w!(s, "    else");
+                        }
                     }
                     w!(s, "    if (!{g}(*v, &out->f{k}, e)) goto bad;\n    n++;");
                 }

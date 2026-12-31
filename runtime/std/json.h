@@ -58,17 +58,49 @@ static inline @J json_int(int64_t v) { return mk_@J_2(v); }
 static inline @J json_float(double v) { return mk_@J_3(v); }
 static inline @J json_str(RvStr* v) { return mk_@J_4(retain_str(v)); }
 
+// Forma qiymatlari: hammasi matn. Yoqilganda `"25"` int, belgilanmagan katak `false` bo'ladi.
+// Faqat tip mos kelmaganda tekshiriladi, oddiy JSON sekinlashmaydi.
+static _Thread_local bool json_soft;
+
+static RV_COLD bool json_soft_bool(@J j, bool* out) {
+    if (!json_soft || j.tag != 4) return false;
+    const char* s = j.u.v4.f0->data;
+    *out = !strcmp(s, "on") || !strcmp(s, "true") || !strcmp(s, "1");
+    return *out || !strcmp(s, "") || !strcmp(s, "off") || !strcmp(s, "false") || !strcmp(s, "0");
+}
+static RV_COLD bool json_soft_int(@J j, int64_t* out) {
+    if (!json_soft || j.tag != 4) return false;
+    const char *s = j.u.v4.f0->data, *d = s + (*s == '-');
+    size_t n = strspn(d, "0123456789");
+    if (n == 0 || (int64_t)n + (d - s) != j.u.v4.f0->len) return false;
+    errno = 0;
+    *out = strtoll(s, NULL, 10);
+    return errno == 0;
+}
+static RV_COLD bool json_soft_float(@J j, double* out) {
+    if (!json_soft || j.tag != 4) return false;
+    const char* s = j.u.v4.f0->data;
+    size_t n = strspn(s, "0123456789+-.eE");
+    char* end;
+    if (n == 0 || (int64_t)n != j.u.v4.f0->len) return false;
+    *out = strtod(s, &end);
+    return end == s + n && isfinite(*out);
+}
+
 static bool unjson_bool(@J j, bool* out, RvJsonErr* e) {
+    if (j.tag != 1 && json_soft_bool(j, out)) return true;
     if (j.tag != 1) return rv_json_want(e, j, "bool");
     *out = j.u.v1.f0;
     return true;
 }
 static bool unjson_int(@J j, int64_t* out, RvJsonErr* e) {
+    if (j.tag != 2 && json_soft_int(j, out)) return true;
     if (j.tag != 2) return rv_json_want(e, j, "int");
     *out = j.u.v2.f0;
     return true;
 }
 static bool unjson_float(@J j, double* out, RvJsonErr* e) {
+    if (j.tag != 2 && j.tag != 3 && json_soft_float(j, out)) return true;
     if (j.tag != 2 && j.tag != 3) return rv_json_want(e, j, "float");
     *out = j.tag == 2 ? (double)j.u.v2.f0 : j.u.v3.f0;
     return true;
