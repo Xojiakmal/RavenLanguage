@@ -5,6 +5,7 @@ mod check;
 mod diag;
 mod emit_c;
 mod exhaust;
+mod hoist;
 mod lexer;
 mod parser;
 mod tir;
@@ -68,7 +69,7 @@ fn compile_c(code: &str, dir: &Path, out: &Path, debug: bool, sanitize: bool) ->
     let ccs = set.map_or(vec!["clang".to_string(), "gcc".to_string()], |c| vec![c]);
     for cc in &ccs {
         let mut cmd = Command::new(cc);
-        cmd.args([if debug { "-O0" } else { "-O2" }, "-std=gnu11", "-fno-strict-aliasing", "-fno-math-errno", "-w"]);
+        cmd.args([if debug { "-O0" } else { "-O2" }, "-std=gnu11", "-fno-math-errno", "-w"]);
         if debug || sanitize {
             cmd.arg("-g");
         }

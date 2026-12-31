@@ -6,6 +6,7 @@
 //! - `frames` hozir tirik egalik qiymatlarini saqlaydi: `return`, `break`, `?` ularni bo'shatadi.
 
 use crate::diag::{Diag, Span, err};
+use crate::hoist::{Scan, key};
 use crate::tir::*;
 use crate::types::*;
 use std::collections::{HashMap, HashSet};
@@ -39,7 +40,19 @@ struct Val {
 enum Place {
     Var(String),
     Field(Box<Place>, usize),
-    Index(Box<Place>, Type, Val, u32),
+    /// Oxirgisi: sikl oldidan tekshirilgan ro'yxat.
+    Index(Box<Place>, Type, Val, u32, Option<Fast>),
+}
+
+/// Sikl oldidan tekshirilgan ro'yxat ko'rsatkichi: siklning tez nusxasida ishlatiladi.
+#[derive(Clone)]
+struct Fast {
+    key: String,
+    c: String,
+    /// Shu sikl o'zgaruvchisi bo'yicha indeks doim chegarada.
+    range: Option<usize>,
+    /// Yozish mumkin: ro'yxat va unga olib boruvchilar yagona egali.
+    uniq: bool,
 }
 
 struct Loop {
@@ -70,6 +83,7 @@ struct Gen<'a> {
     frames: Vec<Vec<(String, Type)>>,
     owned_locals: HashSet<usize>,
     loops: Vec<Loop>,
+    fast: Vec<Fast>,
     tmp: usize,
     line: u32,
 }
@@ -96,6 +110,7 @@ pub fn emit(p: &Program, file: &str, debug: bool) -> Result<String, Diag> {
         frames: vec![],
         owned_locals: HashSet::new(),
         loops: vec![],
+        fast: vec![],
         tmp: 0,
         line: 1,
     };
@@ -878,6 +893,10 @@ impl<'a> Gen<'a> {
                 let b = self.ex(b);
                 self.temp(&format!("{}->len", b.c), ty)
             }
+            TKind::Index(b, i) if let Some(f) = self.fast_for(b, i, false) => {
+                let i = self.ex(i);
+                self.load(&format!("&{}->data[{}]", f.c, i.c), ty, false, false)
+            }
             TKind::Index(b, i) => {
                 let vs = self.exs(&[&**b, &**i]);
                 let m = self.mangle(&vs[0].ty);
@@ -1077,7 +1096,8 @@ impl<'a> Gen<'a> {
                 let v = self.ex(i);
                 let v = if stable { self.stabilize(v) } else { v };
                 let t = self.ty(&b.ty);
-                Place::Index(Box::new(p), t, v, e.line)
+                let fast = self.fast_for(b, i, true);
+                Place::Index(Box::new(p), t, v, e.line, fast)
             }
             _ => unreachable!("joy emas"),
         }
@@ -1088,8 +1108,7 @@ impl<'a> Gen<'a> {
         match p {
             Place::Var(c) => c.clone(),
             Place::Field(b, k) => format!("{}.f{k}", self.lvalue(b)),
-            Place::Index(b, t, i, line) => {
-                let b = self.lvalue(b);
+            Place::Index(b, t, i, line, fast) => {
                 let m = self.mangle(t);
                 let elem = match t {
                     Type::List(e) => (**e).clone(),
@@ -1097,7 +1116,15 @@ impl<'a> Gen<'a> {
                     _ => unreachable!(),
                 };
                 let r = self.fresh();
-                w!(self.out, "{}* {r} = mat_{m}(&{b}, {}, {line});", self.cty(&elem), i.c);
+                let at = match fast {
+                    Some(f) if f.range.is_some() => format!("&{}->data[{}]", f.c, i.c),
+                    Some(f) => format!("at_{m}({}, {}, {line})", f.c, i.c),
+                    None => {
+                        let b = self.lvalue(b);
+                        format!("mat_{m}(&{b}, {}, {line})", i.c)
+                    }
+                };
+                w!(self.out, "{}* {r} = {at};", self.cty(&elem));
                 format!("(*{r})")
             }
         }
@@ -1360,6 +1387,116 @@ impl<'a> Gen<'a> {
         id
     }
 
+    /// Eng ichki siklni kerak bo'lsa ikki nusxada chiqaradi: ro'yxatlar sikldan oldin bir marta
+    /// tekshirilgan tez nusxa va odatdagi nusxa (`hoist.rs`). `own`: siklning o'z o'zgaruvchilari.
+    fn versioned(&mut self, own: &[usize], cond: Option<&'a TExpr>, body: &'a [TStmt], range: Option<(usize, &str, &str, bool)>, emit: impl Fn(&mut Self)) {
+        let fast = self.hoist(own, cond, body, range);
+        if fast.is_empty() {
+            return emit(self);
+        }
+        let all: Vec<_> = fast.iter().map(|f| f.c.clone()).collect();
+        w!(self.out, "if ({}) {{", all.join(" && "));
+        self.fast = fast;
+        emit(self);
+        self.fast.clear();
+        w!(self.out, "}} else {{");
+        emit(self);
+        w!(self.out, "}}");
+    }
+
+    fn hoist(&mut self, own: &[usize], cond: Option<&'a TExpr>, body: &'a [TStmt], range: Option<(usize, &str, &str, bool)>) -> Vec<Fast> {
+        let mut s = Scan::default();
+        s.bound.extend(own);
+        let mut rc = |t: &Type| {
+            let t = self.ty(t);
+            self.rc(&t)
+        };
+        if let Some(c) = cond {
+            s.expr(c, &mut rc);
+        }
+        s.stmts(body, &mut rc);
+        let mut out: Vec<Fast> = Vec::new();
+        if s.nested {
+            return out;
+        }
+        for chain in std::mem::take(&mut s.chains) {
+            // Eng uzun o'zgarmas yo'l: undan keyingi indeks har qadamda o'zgarishi mumkin.
+            let mut e = chain;
+            let (list, idx) = loop {
+                match &e.kind {
+                    TKind::Index(b, i) if matches!(b.ty, Type::List(_)) && s.fixed(b) => break (&**b, &**i),
+                    TKind::Index(b, _) | TKind::Field(b, _) => e = b,
+                    _ => break (e, e),
+                }
+            };
+            let (Some(root), Some(key)) = (list.root(), key(list)) else { continue };
+            let l = &self.f.locals[root];
+            if std::ptr::eq(list, idx) || ((l.mutable || l.inout) && s.bare.contains(&root)) {
+                continue;
+            }
+            let uniq = s.written.contains(&root);
+            let by = range.filter(|r| matches!(idx.kind, TKind::Local(l) if l == r.0) && !s.written.contains(&r.0));
+            // Diapazonsiz faqat yozish foyda beradi: o'qishni C kompilyatori o'zi sikldan chiqaradi.
+            let known = out.iter().any(|f| f.key == key && f.range == by.map(|r| r.0));
+            if known || (by.is_none() && !uniq) || out.len() >= 8 {
+                continue;
+            }
+            let mut tests = Vec::new();
+            let path = self.fast_path(list, uniq, &mut tests);
+            if let Some((_, from, to, inclusive)) = by {
+                tests.push(format!("{from} >= 0 && {to} {} {path}->len", if inclusive { "<" } else { "<=" }));
+            }
+            let c = self.fresh();
+            let t = self.ty(&list.ty);
+            w!(self.out, "{} {c} = {} ? {path} : NULL;", self.cty(&t), tests.join(" && "));
+            out.push(Fast { key, c, range: by.map(|r| r.0), uniq });
+        }
+        out
+    }
+
+    /// Tekshirilgan yo'lning C ifodasi. Shartlar tartib bilan `tests` ga tushadi.
+    fn fast_path(&mut self, e: &TExpr, uniq: bool, tests: &mut Vec<String>) -> String {
+        let c = match &e.kind {
+            TKind::Local(l) if self.f.locals[*l].inout => format!("(*{})", self.local(*l)),
+            TKind::Local(l) => self.local(*l),
+            TKind::Field(b, k) => format!("{}.f{k}", self.fast_path(b, uniq, tests)),
+            TKind::Index(b, i) => {
+                let b = self.fast_path(b, uniq, tests);
+                let i = self.ex_simple(i);
+                tests.push(format!("(uint64_t){i} < (uint64_t){b}->len"));
+                format!("{b}->data[{i}]")
+            }
+            _ => unreachable!(),
+        };
+        if uniq && matches!(self.ty(&e.ty), Type::List(_)) {
+            tests.push(format!("{c}->rc == 1"));
+        }
+        c
+    }
+
+    fn ex_simple(&self, i: &TExpr) -> String {
+        match &i.kind {
+            TKind::Local(l) if self.f.locals[*l].inout => format!("(*{})", self.local(*l)),
+            TKind::Local(l) => self.local(*l),
+            TKind::Int(n) => format!("INT64_C({n})"),
+            _ => unreachable!(),
+        }
+    }
+
+    fn fast_for(&self, base: &TExpr, idx: &TExpr, write: bool) -> Option<Fast> {
+        if self.fast.is_empty() {
+            return None;
+        }
+        let k = key(base)?;
+        let ranged = |f: &&Fast| f.range.is_some_and(|r| matches!(idx.kind, TKind::Local(l) if l == r));
+        let ok = |f: &&Fast| f.key == k && (f.uniq || !write);
+        let mut found = self.fast.iter().rev().filter(ok).find(ranged);
+        if found.is_none() && write {
+            found = self.fast.iter().rev().filter(ok).find(|f| f.range.is_none());
+        }
+        found.cloned()
+    }
+
     fn stmt(&mut self, s: &'a TStmt) {
         self.line = s.line;
         if self.debug {
@@ -1398,56 +1535,61 @@ impl<'a> Gen<'a> {
                 }
                 w!(self.out, "}}");
             }
-            TStmtKind::While(c, b) => {
-                w!(self.out, "for (;;) {{");
-                let c = self.cond(c);
-                w!(self.out, "if (!{c}) break;");
-                let id = self.loop_body(b);
-                w!(self.out, "}}\nbrk_{id}:;");
-            }
+            TStmtKind::While(c, b) => self.versioned(&[], Some(c), b, None, |g| {
+                w!(g.out, "for (;;) {{");
+                let c = g.cond(c);
+                w!(g.out, "if (!{c}) break;");
+                let id = g.loop_body(b);
+                w!(g.out, "}}\nbrk_{id}:;");
+            }),
             TStmtKind::ForRange(l, a, b, inclusive, body) => {
                 let vs = self.exs(&[a, b]);
                 let (x, y) = (self.fresh(), self.fresh());
                 w!(self.out, "int64_t {x} = {}, {y} = {};", vs[0].c, vs[1].c);
-                let l = self.local(*l);
-                if *inclusive {
-                    // Hisoblagich ishorasiz: 0..=INT64_MAX ham to'lib ketmaydi.
-                    let n = self.fresh();
-                    w!(self.out, "uint64_t {n} = {x} <= {y} ? (uint64_t){y} - (uint64_t){x} + 1 : 0;");
-                    w!(self.out, "for (int64_t {l} = {x}; {n} > 0; {n}--, {l} = (int64_t)((uint64_t){l} + 1)) {{");
-                } else {
-                    w!(self.out, "for (int64_t {l} = {x}; {l} < {y}; {l}++) {{");
-                }
-                let id = self.loop_body(body);
-                w!(self.out, "}}\nbrk_{id}:;");
+                self.versioned(&[*l], None, body, Some((*l, &x, &y, *inclusive)), |g| {
+                    let l = g.local(*l);
+                    if *inclusive {
+                        // Hisoblagich ishorasiz: 0..=INT64_MAX ham to'lib ketmaydi.
+                        let n = g.fresh();
+                        w!(g.out, "uint64_t {n} = {x} <= {y} ? (uint64_t){y} - (uint64_t){x} + 1 : 0;");
+                        w!(g.out, "for (int64_t {l} = {x}; {n} > 0; {n}--, {l} = (int64_t)((uint64_t){l} + 1)) {{");
+                    } else {
+                        w!(g.out, "for (int64_t {l} = {x}; {l} < {y}; {l}++) {{");
+                    }
+                    let id = g.loop_body(body);
+                    w!(g.out, "}}\nbrk_{id}:;");
+                });
             }
             TStmtKind::ForIn(first, second, it, body) => {
                 let v = self.ex(it);
                 // Sikl davomida asl ro'yxat o'zgarsa ham aylanayotgan nusxa o'zgarmaydi.
                 let v = if v.owned || v.long { v } else { let t = v.ty.clone(); let c = self.take(v); self.temp(&c, t) };
-                let i = self.fresh();
-                let (a, b) = (self.local(*first), second.map(|l| self.local(l)));
-                match v.ty.clone() {
-                    Type::List(e) => {
-                        w!(self.out, "for (int64_t {i} = 0; {i} < {}->len; {i}++) {{", v.c);
-                        let e = self.cty(&e);
-                        match b {
-                            None => w!(self.out, "{e} {a} = {}->data[{i}];", v.c),
-                            Some(b) => w!(self.out, "int64_t {a} = {i};\n{e} {b} = {}->data[{i}];", v.c),
+                let own: Vec<_> = [*first].into_iter().chain(*second).collect();
+                self.versioned(&own, None, body, None, |g| {
+                    let i = g.fresh();
+                    let (a, b) = (g.local(*first), second.map(|l| g.local(l)));
+                    match v.ty.clone() {
+                        Type::List(e) => {
+                            w!(g.out, "for (int64_t {i} = 0; {i} < {}->len; {i}++) {{", v.c);
+                            let e = g.cty(&e);
+                            match b {
+                                None => w!(g.out, "{e} {a} = {}->data[{i}];", v.c),
+                                Some(b) => w!(g.out, "int64_t {a} = {i};\n{e} {b} = {}->data[{i}];", v.c),
+                            }
                         }
-                    }
-                    Type::Map(k, e) => {
-                        w!(self.out, "for (int64_t {i} = 0; {i} < {}->used; {i}++) {{", v.c);
-                        w!(self.out, "if (!{}->ents[{i}].h) continue;", v.c);
-                        w!(self.out, "{} {a} = {}->ents[{i}].k;", self.cty(&k), v.c);
-                        if let Some(b) = b {
-                            w!(self.out, "{} {b} = {}->ents[{i}].v;", self.cty(&e), v.c);
+                        Type::Map(k, e) => {
+                            w!(g.out, "for (int64_t {i} = 0; {i} < {}->used; {i}++) {{", v.c);
+                            w!(g.out, "if (!{}->ents[{i}].h) continue;", v.c);
+                            w!(g.out, "{} {a} = {}->ents[{i}].k;", g.cty(&k), v.c);
+                            if let Some(b) = b {
+                                w!(g.out, "{} {b} = {}->ents[{i}].v;", g.cty(&e), v.c);
+                            }
                         }
+                        _ => unreachable!(),
                     }
-                    _ => unreachable!(),
-                }
-                let id = self.loop_body(body);
-                w!(self.out, "}}\nbrk_{id}:;");
+                    let id = g.loop_body(body);
+                    w!(g.out, "}}\nbrk_{id}:;");
+                });
             }
             TStmtKind::Match(e, arms) => {
                 let v = self.scrutinee(e);
@@ -1513,7 +1655,7 @@ impl<'a> Gen<'a> {
         let own = self.take(v);
         let x = self.fresh();
         w!(self.out, "{} {x} = {own};", self.cty(&ty));
-        if let Place::Index(b, t @ Type::Map(..), k, _) = &p {
+        if let Place::Index(b, t @ Type::Map(..), k, ..) = &p {
             // m[k] = v: kalit bo'lmasa qo'shiladi.
             let b = self.lvalue(b);
             w!(self.out, "set_{}(&{b}, {}, {x});", self.mangle(t), k.c);

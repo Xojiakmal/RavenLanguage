@@ -18,7 +18,8 @@
 // Statik qiymatlar hisoblagichi: hech qachon 0 yoki 1 ga tushmaydi.
 #define RV_IMM ((int64_t)1 << 62)
 
-typedef struct {
+// may_alias: satr konstantalari o'z o'lchamidagi alohida struct sifatida e'lon qilinadi.
+typedef struct __attribute__((may_alias)) {
     int64_t rc, len, cap;
     char data[];
 } RvStr;

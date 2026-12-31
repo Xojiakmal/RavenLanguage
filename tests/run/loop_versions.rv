@@ -1,0 +1,62 @@
+// Sikl oldidan tekshiriladigan ro'yxatlar: umumiy nusxa, sikl ichida almashtirish, inout.
+struct S { v: List[int], n: int }
+
+fn fill(inout g: List[List[int]], old: List[List[int]]) {
+    for i in 0..g.len {
+        for j in 0..g[i].len { g[i][j] += old[i][j] * 10 + j }
+    }
+}
+
+fn main() {
+    // Uch qator bitta ro'yxatni bo'lishadi.
+    var g = List.filled(3, [1, 2, 3])
+    let before = g
+    for j in 0..3 { g[1][j] = 0 }
+    print(g, before)
+    fill(&g, g)
+    print(g, before)
+
+    // Sikl o'rtasida ikkinchi ega paydo bo'ladi.
+    var a = [1, 2, 3, 4]
+    var b = a
+    for i in 0..4 {
+        a[i] = a[i] * 2
+        if i == 1 { b = a }
+    }
+    print(a, b)
+
+    // Sikl ichida ro'yxat o'sadi va qator almashadi.
+    var i = 0
+    while i < 4 {
+        a[i] += 1
+        a.push(i)
+        i += 1
+    }
+    print(a)
+    for k in 0..3 {
+        g[k][0] = 9
+        g[2] = g[0]
+    }
+    print(g)
+
+    // Struct ichidagi ro'yxat, teskari va bo'sh diapazonlar.
+    var s = S(v: a, n: 0)
+    for k in 2..=5 {
+        s.v[k] = s.n
+        s.n += s.v[k - 1]
+    }
+    for k in 5..2 { s.v[k + 100] = 1 }
+    print(s, a)
+
+    // Diapazon uzunroq, lekin shart chegaradan chiqarmaydi.
+    for k in 0..100 {
+        if k < b.len { b[k] = k }
+    }
+    print(b)
+    var last = 0
+    for k in 0..=4 {
+        last = k
+        if last == 4 { print("oxirgi", last) }
+        b[k] = 7
+    }
+}

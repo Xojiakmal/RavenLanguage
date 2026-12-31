@@ -35,15 +35,35 @@ cd compiler && cargo build --release
 | 0 | Spetsifikatsiya va namunalar | 30 namuna, kutilgan natijasi bilan | tayyor |
 | 1 | Lexer, parser, tip tekshirish | 30 namuna o'tadi, 50 xato dastur to'g'ri xato va qatorni beradi | tayyor |
 | 2 | C chiqarish va runtime | Namunalar kutilgan natijani beradi, ASan/UBSan toza | tayyor |
-| 3 | Tezlik darvozasi | 6 testda mediana C `-O2` dan ko'pi bilan 1.5 marta sekin | navbatda |
-| 4 | HTTP, JSON, SQLite, C kutubxonalari | Telegram echo-bot va JSON API ishlaydi | |
+| 3 | Tezlik darvozasi | 6 testda mediana C `-O2` dan ko'pi bilan 1.5 marta sekin | tayyor (1.08) |
+| 4 | HTTP, JSON, SQLite, C kutubxonalari | Telegram echo-bot va JSON API ishlaydi | navbatda |
 | 5 | Formatter, VS Code, LSP | Bitta haqiqiy bot Raven'da ishlaydi | |
+
+## Tezlik
+
+`bench/run.sh` natijasi (2026-12-31, Ryzen 7 PRO 5850U, clang 23 `-O2`, 7 martadan eng yaxshisi, protsessor vaqti):
+
+| Test | C, ms | Raven, ms | Raven/C | Python'dan necha marta tez |
+|---|---|---|---|---|
+| fib | 207 | 418 | 2.02 | 23 |
+| nbody | 275 | 270 | 0.98 | 64 |
+| matrix | 94 | 117 | 1.24 | 111 |
+| sort | 751 | 839 | 1.12 | 21 |
+| map | 505 | 466 | 0.92 | 11 |
+| strings | 331 | 343 | 1.04 | 9 |
+| **mediana** | | | **1.08** | |
+
+- C variantlarida chegara va to'lib ketish tekshiruvi yo'q, Raven'da bor. `fib` dagi farq asosan shu tekshiruvdan.
+- gcc bilan mediana 1.06, lekin `fib` 3.03 (`CC=gcc bench/run.sh`, 3 martadan).
+- Raven kodi `-fno-math-errno` bilan yig'iladi, C variantlari usiz.
+- Python kichikroq hajmda o'lchangan, Raven bilan bir xil hajmda solishtirilgan.
 
 ## Hujjatlar
 
 - [docs/SPEC.md](docs/SPEC.md): til qoidalari
 - [docs/RESEARCH.md](docs/RESEARCH.md): qarorlar asosidagi tadqiqot
 - [tests/README.md](tests/README.md): testlar qanday ishlaydi
+- [bench](bench): Raven, C va Python'dagi bir xil 6 dastur
 - [tests/run](tests/run): namuna dasturlar (`.rv`) va kutilgan natijalar (`.out`)
 
 Litsenziya: MIT

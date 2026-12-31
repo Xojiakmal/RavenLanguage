@@ -1,5 +1,7 @@
 //# type
-struct @L { int64_t rc, len, cap; @T data[]; };
+// Sarlavha ataylab `long long`: C uni `int64_t` (long) elementlardan boshqa tur deb biladi,
+// shuning uchun element yozuvi uzunlikni o'zgartirmasligi kompilyatorga ma'lum.
+struct @L { long long rc, len, cap; @T data[]; };
 static @L empty_@L = {RV_IMM, 0, 0};
 //# core @E.core
 static inline @L* retain_@L(@L* x) {

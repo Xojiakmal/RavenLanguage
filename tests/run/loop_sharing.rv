@@ -1,0 +1,38 @@
+// Eng ichki sikl tez nusxada ishlaganda ham umumiy ro'yxatlar bir-biriga ta'sir qilmasligi kerak.
+struct Row { cells: List[int], hits: int }
+
+fn add(inout g: List[List[int]], by: List[int]) {
+    for i in 0..g.len {
+        for j in 0..by.len { g[i][j] += by[j] }
+    }
+}
+
+fn main() {
+    var g = List.filled(3, [1, 2, 3])
+    let before = g
+    add(&g, g[0])
+    print(before, g)
+    g[1][0] = 100
+    print(g)
+
+    var a = [5, 6, 7]
+    var kept: List[List[int]] = []
+    for i in 0..a.len {
+        a[i] = 0
+        kept.push(a)
+    }
+    print(kept)
+
+    var rows = [Row(cells: a, hits: 0), Row(cells: a, hits: 0)]
+    for j in 0..=2 {
+        rows[1].cells[j] = j * j
+        rows[1].hits += 1
+    }
+    print(rows, a)
+
+    // Sikl tugamasdan chegaradan chiqish: yozilganlari qoladi, keyin to'xtaydi.
+    for j in 0..4 {
+        print(j)
+        a[j] = j
+    }
+}

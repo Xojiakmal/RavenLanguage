@@ -6,5 +6,6 @@
 - `fail/NOM.rv`: xato dastur. `// xato: E0301` shu qatorda, `// xato@3: E0102` 3-qatorda xato kutadi. Topilgan xatolar ro'yxati aynan teng bo'lishi kerak.
 - Buzilgan matn: shu fayllarning 6000 ta tasodifiy buzilgan nusxasi kompilyatorni qulatmasligi, tekshiruvdan o'tgani esa C da ham kompilyatsiya bo'lishi kerak.
 - `fuzz/diff.py [nechta] [urug']`: tasodifiy dasturlarni Python nusxasi bilan solishtiradi, sanitizer ostida. Kod generatori yoki runtime o'zgarganda ishga tushiring.
+- `fuzz/loops.py [nechta] [urug']`: xuddi shunday, lekin ro'yxatli sikllar uchun: umumiy nusxalar, chegaradan chiqish, `inout`. `SAN=0` sanitizersiz `-O2` da ishlatadi. `hoist.rs` yoki sikl kodi o'zgarganda ishga tushiring.
 
-`run/*.out` fayllari har dasturning Python'dagi alohida nusxasi bilan hisoblangan; `semantics.out` qo'lda tekshirilgan.
+`run/*.out` fayllari har dasturning Python'dagi alohida nusxasi bilan hisoblangan; `semantics.out` va `loop_*.out` qo'lda tekshirilgan.

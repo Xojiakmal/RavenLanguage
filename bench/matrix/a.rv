@@ -1,0 +1,26 @@
+fn make(n: int, k: int) -> List[List[float]] {
+    var m = List.filled(n, List.filled(n, 0.0))
+    for i in 0..n {
+        for j in 0..n { m[i][j] = float((i * k + j) % 10) }
+    }
+    return m
+}
+fn mul(a: List[List[float]], b: List[List[float]], n: int) -> List[List[float]] {
+    var c = List.filled(n, List.filled(n, 0.0))
+    for i in 0..n {
+        for k in 0..n {
+            let x = a[i][k]
+            for j in 0..n { c[i][j] += x * b[k][j] }
+        }
+    }
+    return c
+}
+fn main() {
+    let n = args().get(0).unwrap().to_int().unwrap()
+    let c = mul(make(n, 3), make(n, 7), n)
+    var sum = 0.0
+    for row in c {
+        for x in row { sum += x }
+    }
+    print(sum)
+}

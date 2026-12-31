@@ -1,0 +1,24 @@
+fn main() {
+    let n = args().get(0).unwrap().to_int().unwrap()
+    var text = ""
+    var x = 42
+    for i in 0..n {
+        x = (x * 1103515245 + 12345) % 2147483648
+        text += "w{x / 65536 % 5000}"
+        text += if i % 10 == 9 { "\n" } else { " " }
+    }
+    var count: Map[str, int] = {}
+    var total = 0
+    for line in text.split("\n") {
+        for w in line.split(" ") {
+            if w.len == 0 { continue }
+            count[w] = count.get_or(w, 0) + 1
+            total += w.len
+        }
+    }
+    var keys = count.keys()
+    keys.sort()
+    var out = ""
+    for k in keys { out += k.upper() + ":" + str(count[k]) + ";" }
+    print(total, keys.len, out.len, out.slice(0, 20))
+}
