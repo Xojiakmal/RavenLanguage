@@ -8,7 +8,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 /// Standart modullar: nomi va Raven manbasi.
-const STD: &[(&str, &str)] = &[
+pub const STD: &[(&str, &str)] = &[
     ("fs", include_str!("../../runtime/std/fs.rv")),
     ("os", include_str!("../../runtime/std/os.rv")),
     ("json", include_str!("../../runtime/std/json.rv")),
@@ -42,22 +42,34 @@ struct Module {
 }
 
 #[derive(Default)]
-struct Loader {
+struct Loader<'a> {
     sources: Vec<Source>,
     modules: Vec<Module>,
     /// Fayl yo'li yoki `<std>/nom` -> modul raqami.
     seen: HashMap<PathBuf, usize>,
     prefixes: HashSet<String>,
     diags: Vec<Diag>,
+    mentions: Vec<(Span, usize)>,
+    ide: Option<&'a Overlay>,
 }
+
+/// Muharrirda ochiq, hali saqlanmagan fayllar: haqiqiy yo'li va matni.
+pub type Overlay = HashMap<PathBuf, String>;
 
 pub struct Loaded {
     pub sources: Vec<Source>,
-    pub decls: Result<Vec<Decl>, Vec<Diag>>,
+    /// Xato bo'lsa ham o'qilgan e'lonlar, muharrir uchun.
+    pub decls: Vec<Decl>,
+    pub diags: Vec<Diag>,
+    /// Har faylning importlari: nomi va modul raqami.
+    pub imports: Vec<HashMap<String, usize>>,
+    /// Modul nomi uchragan joylar.
+    pub mentions: Vec<(Span, usize)>,
 }
 
-pub fn load(file: &str, src: String) -> Loaded {
-    let mut l = Loader::default();
+/// `ide`: tahrirdagi fayl istalgan modul bo'lishi mumkin, uni boshqalar import qilsa ham xato emas.
+pub fn load(file: &str, src: String, ide: Option<&Overlay>) -> Loaded {
+    let mut l = Loader { ide, ..Default::default() };
     let path = Path::new(file);
     let dir = path.parent().map(Path::to_path_buf).unwrap_or_default();
     l.seen.insert(path.canonicalize().unwrap_or_else(|_| path.to_path_buf()), 0);
@@ -68,23 +80,21 @@ pub fn load(file: &str, src: String) -> Loaded {
         l.imports(i);
         i += 1;
     }
-    if l.diags.is_empty() {
+    if l.diags.is_empty() || ide.is_some() {
         let all: Vec<(String, HashSet<String>)> =
             l.modules.iter().map(|m| (m.prefix.clone(), m.names.clone())).collect();
         for m in &mut l.modules {
-            let mut r = Resolver { all: &all, prefix: &m.prefix, names: &m.names, imports: &m.imports, scopes: vec![], tparams: vec![], diags: vec![] };
+            let mut r = Resolver { all: &all, prefix: &m.prefix, names: &m.names, imports: &m.imports, scopes: vec![], tparams: vec![], diags: vec![], mentions: vec![] };
             for d in &mut m.decls {
                 r.decl(d);
             }
             l.diags.append(&mut r.diags);
+            l.mentions.append(&mut r.mentions);
         }
     }
-    let decls = if l.diags.is_empty() {
-        Ok(l.modules.into_iter().flat_map(|m| m.decls).collect())
-    } else {
-        Err(l.diags)
-    };
-    Loaded { sources: l.sources, decls }
+    let (decls, imports): (Vec<_>, Vec<_>) = l.modules.into_iter().map(|m| (m.decls, m.imports)).unzip();
+    let decls = decls.into_iter().flatten().collect();
+    Loaded { sources: l.sources, decls, diags: l.diags, imports, mentions: l.mentions }
 }
 
 fn decl_name(d: &Decl) -> Option<&Name> {
@@ -97,7 +107,7 @@ fn decl_name(d: &Decl) -> Option<&Name> {
     }
 }
 
-impl Loader {
+impl Loader<'_> {
     fn add(&mut self, name: String, text: String, prefix: String, dir: Option<PathBuf>) -> usize {
         let id = self.sources.len();
         let mut decls = Vec::new();
@@ -141,6 +151,7 @@ impl Loader {
             }
             match self.find(i, path) {
                 Ok(m) => {
+                    self.mentions.extend(path.iter().chain([&*name]).map(|n| (n.span, m)));
                     self.modules[i].imports.insert(name.s.clone(), m);
                 }
                 Err(msg) => self.diags.push(err("E0113", path[0].span, msg)),
@@ -172,11 +183,16 @@ impl Loader {
             format!("`{}` topilmadi (standart modullar: {})", file.display(), std.join(", "))
         })?;
         if let Some(&m) = self.seen.get(&key) {
-            return if m == 0 { Err("asosiy faylni import qilib bo'lmaydi".into()) } else { Ok(m) };
+            return if m == 0 && self.ide.is_none() { Err("asosiy faylni import qilib bo'lmaydi".into()) } else { Ok(m) };
+        }
+        let dir = file.parent().map(Path::to_path_buf).unwrap_or_default();
+        if let Some(text) = self.ide.and_then(|o| o.get(&key)) {
+            let m = self.new_module(file.display().to_string(), text.clone(), &last, Some(dir))?;
+            self.seen.insert(key, m);
+            return Ok(m);
         }
         let bytes = std::fs::read(&key).map_err(|e| format!("{}: {e}", file.display()))?;
         let text = String::from_utf8(bytes).map_err(|_| format!("{}: fayl UTF-8 emas", file.display()))?;
-        let dir = file.parent().map(Path::to_path_buf).unwrap_or_default();
         let m = self.new_module(file.display().to_string(), text, &last, Some(dir))?;
         self.seen.insert(key, m);
         Ok(m)
@@ -205,6 +221,7 @@ struct Resolver<'a> {
     scopes: Vec<HashSet<String>>,
     tparams: Vec<String>,
     diags: Vec<Diag>,
+    mentions: Vec<(Span, usize)>,
 }
 
 impl Resolver<'_> {
@@ -372,6 +389,7 @@ impl Resolver<'_> {
                     && !self.local(m)
                     && let Some(&id) = self.imports.get(m)
                 {
+                    self.mentions.push((b.span, id));
                     let full = self.member(&m.clone(), id, &f.s, f.span);
                     e.kind = ExprKind::Name(full);
                 } else {

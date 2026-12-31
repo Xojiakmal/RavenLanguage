@@ -5,8 +5,11 @@ mod check;
 mod diag;
 mod emit_c;
 mod exhaust;
+mod fmt;
 mod hoist;
+mod json;
 mod lexer;
+mod lsp;
 mod modules;
 mod parser;
 mod tir;
@@ -21,6 +24,8 @@ const HELP: &str = "Raven dasturlash tili
   raven build FAYL.rv [-o NOM]      bitta native fayl yasash
   raven check FAYL.rv               faqat xatolarni tekshirish
   raven emit FAYL.rv                C kodni ko'rsatish
+  raven fmt [--check] FAYL|PAPKA..  kodni bir xil ko'rinishga keltirish (`-`: stdin)
+  raven lsp                         muharrirlar uchun til serveri (stdio)
 
 Tanlovlar (fayl nomidan oldin):
   --debug      -O0 va debugger ma'lumoti
@@ -29,7 +34,10 @@ Tanlovlar (fayl nomidan oldin):
 Muhit: RAVEN_CC (C kompilyatori), RAVEN_CFLAGS (qo'shimcha bayroqlar)";
 
 fn frontend(l: &modules::Loaded) -> Result<tir::Program, Vec<diag::Diag>> {
-    let mut p = check::check(l.decls.as_ref().map_err(Clone::clone)?)?;
+    if !l.diags.is_empty() {
+        return Err(l.diags.clone());
+    }
+    let mut p = check::check(&l.decls)?;
     p.files = l.sources.iter().map(|s| s.name.clone()).collect();
     Ok(p)
 }
@@ -96,6 +104,91 @@ fn compile_c(code: &str, links: &[tir::Link], dir: &Path, out: &Path, debug: boo
     Err(format!("C kompilyatori topilmadi: {}", ccs.join(", ")))
 }
 
+fn read_source(file: &str) -> Result<String, String> {
+    let b = std::fs::read(file).map_err(|e| format!("{file}: {e}"))?;
+    String::from_utf8(b).map_err(|_| format!("{file}: fayl UTF-8 emas"))
+}
+
+/// Papka ichidagi `.rv` fayllar. Yashirin papkalarga va havolalarga kirmaydi.
+fn collect(p: &Path, out: &mut Vec<PathBuf>) -> std::io::Result<()> {
+    for e in std::fs::read_dir(p)? {
+        let e = e?;
+        let (path, kind) = (e.path(), e.file_type()?);
+        if kind.is_dir() && !e.file_name().to_string_lossy().starts_with('.') {
+            collect(&path, out)?;
+        } else if kind.is_file() && path.extension().is_some_and(|e| e == "rv") {
+            out.push(path);
+        }
+    }
+    Ok(())
+}
+
+fn fmt_cmd(args: &[String]) -> i32 {
+    let check = args.first().is_some_and(|a| a == "--check");
+    let names = &args[check as usize..];
+    if let Some(a) = names.iter().find(|a| a.starts_with("--")) {
+        return fail(format!("noma'lum tanlov `{a}`"));
+    }
+    if names.is_empty() {
+        return fail("fayl yoki papka nomi berilmadi");
+    }
+    let show = |name: &str, src: &str, ds: &[diag::Diag]| ds.iter().for_each(|d| eprintln!("{}", d.render(name, src)));
+    if names == ["-"] {
+        let src = match std::io::read_to_string(std::io::stdin()) {
+            Ok(s) => s,
+            Err(e) => return fail(format!("stdin: {e}")),
+        };
+        return match fmt::format(&src) {
+            Ok(out) if check => (out != src) as i32,
+            Ok(out) => {
+                use std::io::Write;
+                std::io::stdout().write_all(out.as_bytes()).map_or_else(|e| fail(format!("stdout: {e}")), |_| 0)
+            }
+            Err(ds) => {
+                show("<stdin>", &src, &ds);
+                1
+            }
+        };
+    }
+    let mut files = Vec::new();
+    for n in names {
+        let p = Path::new(n);
+        if !p.is_dir() {
+            files.push(p.to_path_buf());
+        } else if let Err(e) = collect(p, &mut files) {
+            return fail(format!("{n}: {e}"));
+        }
+    }
+    files.sort();
+    let mut code = 0;
+    for f in &files {
+        let name = f.display().to_string();
+        let src = match read_source(&name) {
+            Ok(s) => s,
+            Err(e) => {
+                code = fail(e);
+                continue;
+            }
+        };
+        match fmt::format(&src) {
+            Ok(out) if out == src => {}
+            Ok(_) if check => {
+                println!("{name}");
+                code = code.max(1);
+            }
+            Ok(out) => match std::fs::write(f, out) {
+                Ok(()) => println!("{name}"),
+                Err(e) => code = fail(format!("{name}: {e}")),
+            },
+            Err(ds) => {
+                show(&name, &src, &ds);
+                code = code.max(1);
+            }
+        }
+    }
+    code
+}
+
 fn real_main() -> i32 {
     let mut args: Vec<String> = Vec::new();
     for a in std::env::args_os().skip(1) {
@@ -111,6 +204,8 @@ fn real_main() -> i32 {
     };
     match cmd.as_str() {
         "run" | "build" | "check" | "emit" => {}
+        "lsp" => return lsp::serve(),
+        "fmt" => return fmt_cmd(&args[1..]),
         "help" | "--help" | "-h" => {
             println!("{HELP}");
             return 0;
@@ -138,14 +233,11 @@ fn real_main() -> i32 {
         ("build", [o, name]) if o == "-o" => out = PathBuf::from(name),
         _ => return fail(format!("ortiqcha argument: {}", rest.join(" "))),
     }
-    let src = match std::fs::read(file) {
-        Ok(b) => match String::from_utf8(b) {
-            Ok(s) => s,
-            Err(_) => return fail(format!("{file}: fayl UTF-8 emas")),
-        },
-        Err(e) => return fail(format!("{file}: {e}")),
+    let src = match read_source(file) {
+        Ok(s) => s,
+        Err(e) => return fail(e),
     };
-    let loaded = modules::load(file, src);
+    let loaded = modules::load(file, src, None);
     let report = |ds: Vec<diag::Diag>| {
         for d in &ds {
             eprintln!("{}", {

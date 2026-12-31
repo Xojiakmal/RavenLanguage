@@ -354,7 +354,7 @@ impl Parser {
 
     fn type_expr(&mut self) -> R<TypeExpr> {
         self.deeper(|p| {
-            let span = p.span();
+            let mut span = p.span();
             if p.eat("fn") {
                 p.expect("(")?;
                 let ps = p.comma_list(")", |p| p.type_expr())?;
@@ -369,6 +369,9 @@ impl Parser {
             if p.eat(".") {
                 let t = p.ident("tip nomi")?;
                 n.s = format!("{}.{}", n.s, t.s);
+                if t.span.line == span.line {
+                    span.len = t.span.col + t.span.len - span.col;
+                }
             }
             let args = if p.eat("[") { p.comma_list("]", |p| p.type_expr())? } else { Vec::new() };
             Ok(TypeExpr { kind: TypeKind::Name(n.s, args), span })

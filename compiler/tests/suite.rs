@@ -1,9 +1,17 @@
 //! `tests/run`, `tests/fail` va buzilgan matn sinovlari. Tayyor `raven` buyrug'i orqali ishlaydi.
 
-use std::io::Write;
+#[allow(dead_code)]
+#[path = "../src/json.rs"]
+mod json;
+
+use json::{Json, map};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+use std::time::{Duration, Instant};
 
 fn dir(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests").join(name)
@@ -145,29 +153,34 @@ impl Rng {
     }
 }
 
-/// Buzilgan matn kompilyatorni qulatmasligi kerak: chiqish kodi faqat 0 yoki 1.
-#[test]
-fn malformed() {
-    let srcs: Vec<Vec<char>> = ["run", "fail"]
+/// Testlardagi dasturlarning tasodifiy buzilgan nusxalari.
+struct Mutants {
+    srcs: Vec<Vec<char>>,
+    bits: Vec<Vec<char>>,
+}
+
+impl Mutants {
+    fn new() -> Mutants {
+        let srcs: Vec<Vec<char>> = ["run", "fail"]
+            .iter()
+            .flat_map(|d| files(d))
+            .map(|f| std::fs::read_to_string(f).unwrap().chars().collect())
+            .collect();
+        let bits: Vec<Vec<char>> = [
+            "{", "}", "(", ")", "[", "]", "\"", "\\", "&", "?", ".", ",", ":", "=>", "->", "..=", "0x", "1e", "\u{0}", "ў",
+            "fn ", "match ", "if ", "return ", "none", "self", "inout ", "\n", "9223372036854775808", "-", "List[", "{x",
+        ]
         .iter()
-        .flat_map(|d| files(d))
-        .map(|f| std::fs::read_to_string(f).unwrap().chars().collect())
+        .map(|s| s.chars().collect())
         .collect();
-    let bits: Vec<Vec<char>> = [
-        "{", "}", "(", ")", "[", "]", "\"", "\\", "&", "?", ".", ",", ":", "=>", "->", "..=", "0x", "1e", "\u{0}", "ў",
-        "fn ", "match ", "if ", "return ", "none", "self", "inout ", "\n", "9223372036854775808", "-", "List[", "{x",
-    ]
-    .iter()
-    .map(|s| s.chars().collect())
-    .collect();
-    let tmp = std::env::temp_dir().join(format!("raven-malformed-{}", std::process::id()));
-    std::fs::create_dir_all(&tmp).unwrap();
-    let built = AtomicUsize::new(0);
-    let jobs: Vec<usize> = (0..6000).collect();
-    parallel(&jobs, |&j| {
+        Mutants { srcs, bits }
+    }
+
+    /// Yarmi "yumshoq": bitta so'z shu fayldagi boshqa so'zga almashadi, ko'pi parser'dan o'tadi.
+    fn get(&self, j: usize) -> (Rng, String) {
+        let (srcs, bits) = (&self.srcs, &self.bits);
         let mut r = Rng(0x9E37_79B9_7F4A_7C15 ^ (j as u64 + 1).wrapping_mul(0x2545_F491_4F6C_DD1D));
         let mut s = srcs[r.below(srcs.len())].clone();
-        // Yarmi: bitta so'z shu fayldagi boshqa so'zga almashadi, ko'pi parser'dan o'tadi.
         let gentle = j % 2 == 0;
         if gentle {
             let word = |s: &[char], at: usize| {
@@ -200,8 +213,22 @@ fn malformed() {
                 _ => drop(s.splice(a..a, bits[r.below(bits.len())].iter().copied())),
             }
         }
+        (r, s.iter().collect())
+    }
+}
+
+/// Buzilgan matn kompilyatorni qulatmasligi kerak: chiqish kodi faqat 0 yoki 1.
+#[test]
+fn malformed() {
+    let mutants = Mutants::new();
+    let tmp = std::env::temp_dir().join(format!("raven-malformed-{}", std::process::id()));
+    std::fs::create_dir_all(&tmp).unwrap();
+    let built = AtomicUsize::new(0);
+    let jobs: Vec<usize> = (0..6000).collect();
+    parallel(&jobs, |&j| {
+        let (_, s) = mutants.get(j);
         let f = tmp.join(format!("{j}.rv"));
-        std::fs::write(&f, s.iter().collect::<String>()).unwrap();
+        std::fs::write(&f, s).unwrap();
         let o = raven(&["check"], &f, b"", &[]);
         if !matches!(o.status.code(), Some(0 | 1)) {
             let err = String::from_utf8_lossy(&o.stderr);
@@ -254,7 +281,7 @@ fn deep_nesting() {
 #[test]
 fn examples() {
     let fs = files("../examples");
-    assert!(fs.len() >= 2);
+    assert!(fs.len() >= 3);
     parallel(&fs, |f| {
         let o = Command::new(env!("CARGO_BIN_EXE_raven"))
             .arg("build")
@@ -270,10 +297,6 @@ fn examples() {
 /// Server xom baytlar bilan: to'g'ri, buzilgan va bo'lib yuborilgan so'rovlar.
 #[test]
 fn http_wire() {
-    use std::io::{BufRead, BufReader, Read};
-    use std::net::TcpStream;
-    use std::time::Duration;
-
     let exe = std::env::temp_dir().join(format!("raven-http-{}", std::process::id()));
     let mut o = Command::new(env!("CARGO_BIN_EXE_raven"));
     let o = o.args(["build", "--sanitize"]).arg(dir("http/server.rv")).arg("-o").arg(&exe).output().unwrap();
@@ -365,4 +388,428 @@ fn http_wire() {
     let mut err = String::new();
     srv.stderr.take().unwrap().read_to_string(&mut err).unwrap();
     assert_eq!((srv.wait().unwrap().code(), err.as_str()), (Some(0), ""));
+}
+
+/// Formatter: repodagi kod allaqachon tartibli, buzilgan bo'sh joylar esa tiklanadi.
+#[test]
+fn format() {
+    let std: Vec<_> = ["run", "../examples", "../runtime/std", "../bench", "http"].iter().flat_map(|d| files(d)).collect();
+    assert!(std.len() > 40);
+    let fmt = |src: &str| raven(&["fmt"], Path::new("-"), src.as_bytes(), &[]);
+    let text = |o: &Output| String::from_utf8(o.stdout.clone()).unwrap();
+    parallel(&std, |f| {
+        let o = raven(&["fmt", "--check"], f, b"", &[]);
+        if !o.status.success() {
+            return Err(format!("{} formatlanmagan: raven fmt", f.display()));
+        }
+        // Qator boshidagi bo'sh joy ma'noga ta'sir qilmaydi.
+        let src = std::fs::read_to_string(f).unwrap();
+        let mut r = Rng(src.len() as u64 + 1);
+        let messy: String = src.lines().map(|l| format!("{}{}  \n", " ".repeat(r.below(9)), l.trim())).collect();
+        if text(&fmt(&messy)) != src { Err(format!("{}: buzilgan bo'sh joy tiklanmadi", f.display())) } else { Ok(()) }
+    });
+    let mutants = Mutants::new();
+    let (jobs, done): (Vec<usize>, _) = ((0..3000).collect(), AtomicUsize::new(0));
+    parallel(&jobs, |&j| {
+        let (_, src) = mutants.get(j);
+        let o = fmt(&src);
+        let err = String::from_utf8_lossy(&o.stderr);
+        if !matches!(o.status.code(), Some(0 | 1)) || err.contains("E0115") {
+            return Err(format!("{j}: {:?}\n{err}\n{src}<<<", o.status));
+        }
+        if o.status.success() {
+            done.fetch_add(1, Relaxed);
+            if fmt(&text(&o)).stdout != o.stdout {
+                return Err(format!("{j}: ikkinchi formatlash boshqa natija berdi\n{}", text(&o)));
+            }
+        }
+        Ok(())
+    });
+    assert!(done.load(Relaxed) > 500, "{}", done.load(Relaxed));
+}
+
+struct Lsp {
+    p: std::process::Child,
+    out: BufReader<std::process::ChildStdout>,
+    id: usize,
+    /// Oxirgi diagnostikalar: URI va xatolar.
+    diags: std::collections::HashMap<String, Vec<Json>>,
+}
+
+impl Lsp {
+    fn start(cache: &Path) -> Lsp {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_raven"));
+        c.arg("lsp").env("XDG_CACHE_HOME", cache).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        let mut p = c.spawn().unwrap();
+        let out = BufReader::new(p.stdout.take().unwrap());
+        Lsp { p, out, id: 0, diags: Default::default() }
+    }
+
+    fn send(&mut self, id: Json, method: &str, params: Json) {
+        let mut m = vec![("jsonrpc".to_string(), "2.0".into()), ("method".into(), method.into()), ("params".into(), params)];
+        if id != Json::Null {
+            m.push(("id".into(), id));
+        }
+        let s = Json::Map(m).to_string();
+        write!(self.p.stdin.as_mut().unwrap(), "Content-Length: {}\r\n\r\n{s}", s.len()).unwrap();
+    }
+
+    fn notify(&mut self, method: &str, params: Json) {
+        self.send(Json::Null, method, params);
+    }
+
+    /// Javobning o'zi: `result` yoki `error`.
+    fn ask(&mut self, method: &str, params: Json) -> Json {
+        self.id += 1;
+        let id: Json = if self.id.is_multiple_of(2) { self.id.into() } else { format!("s{}", self.id).into() };
+        self.send(id.clone(), method, params);
+        loop {
+            let mut len = 0;
+            loop {
+                let mut l = String::new();
+                assert!(self.out.read_line(&mut l).unwrap() > 0, "server o'chdi: {method}");
+                match l.trim_end().split_once(": ") {
+                    Some((_, n)) => len = n.parse().unwrap(),
+                    None => break,
+                }
+            }
+            let mut b = vec![0; len];
+            self.out.read_exact(&mut b).unwrap();
+            let m = Json::parse(std::str::from_utf8(&b).unwrap()).unwrap();
+            if m.get("method").str().is_some() {
+                let p = m.get("params");
+                self.diags.insert(p.get("uri").str().unwrap().into(), p.get("diagnostics").list().to_vec());
+            } else {
+                assert_eq!(*m.get("id"), id);
+                return if *m.get("error") == Json::Null { m.get("result").clone() } else { m.get("error").clone() };
+            }
+        }
+    }
+
+    fn open(&mut self, uri: &str, text: &str) {
+        self.notify("textDocument/didOpen", map([("textDocument", map([("uri", uri.into()), ("text", text.into())]))]));
+    }
+
+    /// `text` dagi `|` kursor o'rni.
+    fn at(&mut self, method: &str, uri: &str, text: &str) -> Json {
+        let (a, b) = text.split_once('|').unwrap();
+        self.open(uri, &format!("{a}{b}"));
+        let ch = a.rsplit('\n').next().unwrap().encode_utf16().count();
+        self.ask(&format!("textDocument/{method}"), at(uri, a.matches('\n').count(), ch))
+    }
+
+    fn stop(mut self) -> (Option<i32>, String) {
+        self.notify("exit", Json::Null);
+        let mut err = String::new();
+        self.p.stderr.take().unwrap().read_to_string(&mut err).unwrap();
+        (self.p.wait().unwrap().code(), err)
+    }
+}
+
+fn at(uri: &str, line: usize, ch: usize) -> Json {
+    let pos = map([("line", line.into()), ("character", ch.into())]);
+    map([("textDocument", map([("uri", uri.into())])), ("position", pos)])
+}
+
+fn temp(name: &str) -> PathBuf {
+    let d = std::env::temp_dir().join(format!("raven-{name}-{}", std::process::id()));
+    std::fs::create_dir_all(&d).unwrap();
+    d
+}
+
+#[test]
+fn lsp_session() {
+    let tmp = temp("lsp");
+    std::fs::write(tmp.join("util.rv"), "// Ikki barobar.\nfn twice(n: int) -> int { return n * 2 }\n").unwrap();
+    let mut s = Lsp::start(&tmp);
+    let uri = &format!("file://{}/a%20b.rv", tmp.display());
+    assert_eq!(s.ask("textDocument/hover", at(uri, 0, 0)).get("code"), &Json::Num(-32002.0));
+    let caps = s.ask("initialize", map([("capabilities", map([]))]));
+    assert_eq!(caps.get("capabilities").get("hoverProvider"), &true.into());
+    s.notify("initialized", map([]));
+
+    let head = "import http\nimport util\n\n// Vazifa.\nstruct Task {\n    id: int\n    title: str\n}\n\nenum Color {\n    red\n    rgb(int)\n}\n\n";
+    let main = |body: &str| format!("{head}fn main() {{\n    let t = Task(id: 1, title: \"a\")\n    let c = Color.red\n    {body}\n}}\n");
+
+    let hover = [
+        ("print(\"😀ў {t.ti|tle}\")", "title: str"),
+        ("print(|t)", "t: Task"),
+        ("let q = Ta|sk(id: 2, title: \"\")", "struct Task {\n    id: int\n    title: str\n}\n```\n\nVazifa."),
+        ("print(util.tw|ice(2))", "fn util.twice(n: int) -> int\n```\n\nIkki barobar."),
+        ("let r = ht|tp.get(\"\")", "import http"),
+        ("let xs = [1]\n    print(xs.con|tains(1))", "fn List[int].contains(int) -> bool"),
+        ("let xs = [[1.5]]\n    for x|s2 in xs { print(xs2) }", "xs2: List[float]"),
+        // Boshqa joydagi xato ma'lumotni yo'q qilmaydi.
+        ("let y: int = \"a\"\n    print(t|)", "t: Task"),
+    ];
+    for (body, want) in hover {
+        let h = s.at("hover", uri, &main(body));
+        let got = h.get("contents").get("value").str().unwrap_or("");
+        assert!(got.starts_with(&format!("```raven\n{want}")), "{body}: {got}");
+    }
+    assert_eq!(s.at("hover", uri, &main("print(1) |  ")), Json::Null);
+
+    let labels = |r: Json| r.list().iter().map(|i| i.get("label").str().unwrap().to_string()).collect::<Vec<_>>();
+    let complete: [(&str, &[&str], &[&str]); 13] = [
+        ("t.|", &["id", "title"], &["print", "if"]),
+        ("if t.| {", &["id", "title"], &[]),
+        ("print(\"{t.|}\")", &["id", "title"], &["print"]),
+        ("Color.|", &["red", "rgb"], &["print"]),
+        ("util.tw|", &["twice"], &["print"]),
+        ("http.|", &["get", "listen", "Request"], &["_listen", "print"]),
+        ("let xs: List[|", &["int", "Task", "http"], &["print", "t"]),
+        ("let n = |", &["t", "print", "Task", "util", "match", "none"], &["title"]),
+        ("let n = Task(id: 1, |)", &["title", "t"], &["id"]),
+        ("match c {\n        red => 1\n        |\n    }", &["red", "rgb"], &["print"]),
+        ("\"\".|", &["len", "upper"], &["push", "join"]),
+        ("[\"\"].|", &["push", "join"], &["upper"]),
+        ("while t.id < 2 { |", &["t", "return"], &[]),
+    ];
+    for (body, has, not) in complete {
+        let l = labels(s.at("completion", uri, &main(body)));
+        assert!(has.iter().all(|x| l.iter().any(|y| y == x)), "{body}: {l:?}");
+        assert!(!not.iter().any(|x| l.iter().any(|y| y == x)), "{body}: {l:?}");
+    }
+    assert!(labels(s.at("completion", uri, "import |")).contains(&"util".to_string()));
+    for none in ["print(\"a|\")", "// a|", "print(1|)"] {
+        assert_eq!(s.at("completion", uri, &main(none)), Json::Null, "{none}");
+    }
+
+    let d = s.at("definition", uri, &main("print(t.id|)"));
+    assert_eq!((d.get("uri").str(), d.get("range").get("start").get("line")), (Some(&**uri), &5.into()));
+    let d = s.at("definition", uri, &main("let r = http.ge|t(\"\")"));
+    let std = d.get("uri").str().unwrap().strip_prefix("file://").unwrap().to_string();
+    let line = d.get("range").get("start").get("line").num().unwrap();
+    assert!(std::fs::read_to_string(std).unwrap().lines().nth(line).unwrap().starts_with("fn get("));
+    let d = s.at("definition", uri, &main("print(util.tw|ice(1))"));
+    let util = d.get("uri").str().unwrap().to_string();
+    assert!(util.ends_with("/util.rv"));
+
+    // Saqlanmagan modul: xato import qatorida ko'rinadi, tuzatilsa yo'qoladi.
+    let sum = |s: &mut Lsp| {
+        s.ask("textDocument/hover", at(uri, 0, 0));
+        s.diags[uri].iter().map(|d| (d.get("code").str().unwrap().into(), d.get("range").get("start").get("line").num().unwrap())).collect::<Vec<(String, usize)>>()
+    };
+    s.open(uri, &main("print(util.twice(t.id, c))"));
+    assert_eq!(sum(&mut s), [("E0312".to_string(), 17)]);
+    s.open(uri, &main("print(util.twice(t.id))"));
+    assert_eq!(sum(&mut s), []);
+    s.open(&util, "fn twice(n: int) -> int { return \"a\" }\n");
+    assert_eq!(sum(&mut s), [("E0301".to_string(), 1)]);
+    let change = map([("text", "fn twice(n: int) -> int { return n }\n".into())]);
+    s.notify("textDocument/didChange", map([("textDocument", map([("uri", (&*util).into())])), ("contentChanges", vec![change].into())]));
+    assert_eq!(sum(&mut s), []);
+    // `main` siz modul xato emas.
+    assert_eq!(s.diags[&util], []);
+
+    s.open(uri, "fn main(){\nprint( 1 )\n}\n");
+    let doc = map([("textDocument", map([("uri", (&**uri).into())]))]);
+    let e = s.ask("textDocument/formatting", doc.clone());
+    assert_eq!(e.list()[0].get("newText").str(), Some("fn main() {\n    print(1)\n}\n"));
+    s.open(uri, &(main("(").replace("print", "") + "fn Task.show(self) {}\n"));
+    s.open(uri, &(head.to_string() + "fn Task.show(self) {}\nfn main() { let }\nlet N = 1\n"));
+    let r = s.ask("textDocument/documentSymbol", doc);
+    let names: Vec<_> = r.list().iter().map(|x| x.get("name").str().unwrap()).collect();
+    assert_eq!(names, ["Task", "Color", "Task.show", "main", "N"]);
+
+    assert_eq!(s.ask("yo'q/narsa", map([])).get("code"), &Json::Num(-32601.0));
+    assert_eq!(s.ask("shutdown", Json::Null), Json::Null);
+    assert_eq!(s.ask("shutdown", Json::Null).get("code"), &Json::Num(-32600.0));
+    assert_eq!(s.stop(), (Some(0), String::new()));
+    std::fs::remove_dir_all(&tmp).unwrap();
+}
+
+/// Yozilayotgan chala kod serverni qulatmasligi kerak.
+#[test]
+fn lsp_malformed() {
+    let tmp = temp("lsp-fuzz");
+    let mutants = Mutants::new();
+    let jobs: Vec<usize> = (0..60).collect();
+    parallel(&jobs, |&j| {
+        let mut s = Lsp::start(&tmp);
+        s.ask("initialize", map([]));
+        let uri = &format!("file://{}/m.rv", dir("run").display());
+        for k in 0..40 {
+            let (mut r, text) = mutants.get(10_000 + j * 40 + k);
+            s.open(uri, &text);
+            for m in ["completion", "completion", "hover", "definition", "formatting", "documentSymbol"] {
+                let l = r.below(text.matches('\n').count() + 1);
+                let c = r.below(text.split('\n').nth(l).unwrap().len() + 2);
+                let a = s.ask(&format!("textDocument/{m}"), at(uri, l, c));
+                if a.get("code") != &Json::Null {
+                    return Err(format!("{j}/{k} {m} {l}:{c}: {a}\n{text}"));
+                }
+            }
+        }
+        s.ask("shutdown", Json::Null);
+        match s.stop() {
+            (Some(0), e) if e.is_empty() => Ok(()),
+            (c, e) => Err(format!("{j}: {c:?} {e}")),
+        }
+    });
+    std::fs::remove_dir_all(&tmp).unwrap();
+}
+
+/// Soxta Telegram: `updates` ni botga beradi, yuborilgan xabarlarni yig'adi.
+#[derive(Default)]
+struct Telegram {
+    /// (chat, matn); matn `None` bo'lsa, xabar matnsiz.
+    updates: Mutex<Vec<(usize, Option<String>)>>,
+    sent: Mutex<Vec<(usize, String)>>,
+    broken: AtomicUsize,
+}
+
+impl Telegram {
+    fn start() -> (&'static Telegram, String) {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", l.local_addr().unwrap());
+        let tg: &Telegram = Box::leak(Box::default());
+        // Oqimlar sinov jarayoni bilan birga tugaydi.
+        std::thread::spawn(move || l.incoming().for_each(|c| drop(std::thread::spawn(move || tg.reply(c.unwrap())))));
+        (tg, url)
+    }
+
+    fn reply(&self, c: TcpStream) {
+        let mut r = BufReader::new(c);
+        let (mut head, mut len) = (String::new(), 0);
+        r.read_line(&mut head).unwrap();
+        loop {
+            let mut l = String::new();
+            r.read_line(&mut l).unwrap();
+            match l.trim_end().split_once(": ") {
+                Some((k, n)) if k.eq_ignore_ascii_case("content-length") => len = n.parse().unwrap(),
+                Some(_) => {}
+                None => break,
+            }
+        }
+        let mut b = vec![0; len];
+        r.read_exact(&mut b).unwrap();
+        let p = Json::parse(std::str::from_utf8(&b).unwrap()).unwrap();
+        let method = head.split(' ').nth(1).unwrap().strip_prefix("/bot1:T/").unwrap_or_else(|| panic!("{head}"));
+        let result: Json = match method {
+            "getMe" => map([("id", 1.into()), ("username", "sinov_bot".into())]),
+            "getUpdates" => {
+                let offset = p.get("offset").num().unwrap();
+                let end = Instant::now() + Duration::from_millis(300);
+                loop {
+                    let us = self.updates.lock().unwrap();
+                    let new: Vec<Json> = us
+                        .iter()
+                        .enumerate()
+                        .skip(offset)
+                        .map(|(i, (chat, text))| {
+                            let mut m = vec![("message_id".into(), i.into()), ("chat".into(), map([("id", (*chat).into()), ("type", "private".into())]))];
+                            m.extend(text.clone().map(|t| ("text".to_string(), t.into())));
+                            map([("update_id", i.into()), ("message", Json::Map(m))])
+                        })
+                        .collect();
+                    drop(us);
+                    if !new.is_empty() || Instant::now() > end {
+                        break new.into();
+                    }
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+            }
+            "sendMessage" => {
+                let text = p.get("text").str().unwrap().to_string();
+                assert!(text.encode_utf16().count() <= 4096 && !text.is_empty());
+                self.sent.lock().unwrap().push((p.get("chat_id").num().unwrap(), text));
+                map([("message_id", 1.into())])
+            }
+            _ => panic!("{method}"),
+        };
+        let broken = self.broken.load(Relaxed) > 0 && method == "getUpdates" && self.broken.fetch_sub(1, Relaxed) > 0;
+        let b = if broken { "<html>502".to_string() } else { map([("ok", true.into()), ("result", result)]).to_string() };
+        let _ = write!(r.get_mut(), "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{b}", b.len());
+    }
+
+    /// Xabarlarni yuborib, shuncha javob kelishini kutadi.
+    fn talk(&self, says: &[(usize, &str)], replies: usize) -> Vec<(usize, String)> {
+        self.updates.lock().unwrap().extend(says.iter().map(|(c, t)| (*c, (!t.is_empty()).then(|| t.to_string()))));
+        let end = Instant::now() + Duration::from_secs(20);
+        while self.sent.lock().unwrap().len() < replies {
+            assert!(Instant::now() < end, "{replies} ta javob kerak: {:?}", self.sent.lock().unwrap());
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        std::mem::take(&mut *self.sent.lock().unwrap())
+    }
+}
+
+/// Sinov yiqilsa ham bot orqada qolib ketmaydi.
+struct Bot(Option<std::process::Child>);
+
+impl Drop for Bot {
+    fn drop(&mut self) {
+        if let Some(p) = &mut self.0 {
+            let _ = p.kill();
+            let _ = p.wait();
+        }
+    }
+}
+
+/// Eslatma boti soxta Telegram bilan, sanitizer ostida: buyruqlar, qayta ishga tushish, uzilish.
+#[test]
+fn reminder_bot() {
+    let tmp = temp("bot");
+    let exe = tmp.join("bot");
+    let mut o = Command::new(env!("CARGO_BIN_EXE_raven"));
+    let o = o.args(["build", "--sanitize"]).arg(dir("../examples/reminder_bot.rv")).arg("-o").arg(&exe).output().unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let (tg, url) = Telegram::start();
+    let start = || {
+        let mut c = Command::new(&exe);
+        c.env("TELEGRAM_TOKEN", "1:T").env("TELEGRAM_API", &url).env("DB", tmp.join("b.db"));
+        Bot(Some(c.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap()))
+    };
+    let stop = |mut b: Bot| {
+        let mut p = b.0.take().unwrap();
+        assert_eq!(p.try_wait().unwrap(), None, "bot o'zi to'xtadi");
+        p.kill().unwrap();
+        let o = p.wait_with_output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&o.stderr), "");
+        String::from_utf8(o.stdout).unwrap()
+    };
+    let bot = start();
+    let long = format!("1h {}", "😀".repeat(1500));
+    let says = [
+        (1, "/start"),
+        (1, "2h majlis"),
+        (2, "/del 1"),
+        (1, "10м choy"),
+        (1, "99999d x"),
+        (1, "999999999999999999d x"),
+        (1, ""),
+        (1, "10m"),
+        (1, "/list@sinov_bot"),
+        (2, &long),
+        (2, "/list"),
+        (2, "/del 2"),
+        (2, "/list"),
+        (1, "4s  choy 'ў' ; drop table notes"),
+    ];
+    let r = tg.talk(&says, says.len());
+    let has = |i: usize, t: &str| assert!(r[i].0 == says[i].0 && r[i].1.starts_with(t), "{i}: {:?}", r[i]);
+    has(0, "Menga vaqt va matn yozing");
+    has(1, "Xo'p, 2 soatdan keyin");
+    has(2, "Bunday eslatma yo'q");
+    (3..8).for_each(|i| has(i, "Tushunmadim"));
+    has(8, "1. majlis (");
+    has(9, "Xo'p, 1 soatdan keyin");
+    has(10, "2. 😀😀");
+    has(11, "O'chirildi");
+    has(12, "Eslatma yo'q");
+    has(13, "Xo'p, 4 soniyadan keyin");
+    stop(bot);
+
+    // O'chib yongan bot eslatmani unutmaydi, buzuq javobdan keyin davom etadi.
+    tg.updates.lock().unwrap().clear();
+    // Ikkita: birini o'chirilgan botning oxirgi so'rovi olib ketishi mumkin.
+    tg.broken.store(2, Relaxed);
+    let bot = start();
+    assert_eq!(tg.talk(&[], 1), [(1, "⏰ choy 'ў' ; drop table notes".to_string())]);
+    let r = tg.talk(&[(1, "/list")], 1);
+    assert!(r[0].1.starts_with("1. majlis (") && !r[0].1.contains('\n'), "{r:?}");
+    let out = stop(bot);
+    assert!(out.contains("Bot ishga tushdi: @sinov_bot") && out.contains("uzilish: "), "{out}");
+    std::fs::remove_dir_all(&tmp).unwrap();
 }

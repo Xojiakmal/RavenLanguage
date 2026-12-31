@@ -4,3 +4,5 @@
 *.o
 .env
 .env.*
+*.db
+*.vsix

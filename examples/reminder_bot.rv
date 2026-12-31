@@ -1,0 +1,239 @@
+// Telegram eslatma boti: "10m choy" deb yozilsa, 10 daqiqadan keyin eslatadi.
+// Eslatmalar SQLite bazada turadi, bot qayta ishga tushsa ham yo'qolmaydi.
+// Ishga tushirish: TELEGRAM_TOKEN=... raven run examples/reminder_bot.rv
+import http
+import json
+import os
+import sqlite
+
+struct Chat { id: int }
+
+struct Message {
+    chat: Chat
+    text: Option[str]
+}
+
+struct Update {
+    update_id: int
+    message: Option[Message]
+}
+
+struct Wait { retry_after: Option[int] }
+
+struct Reply {
+    ok: bool
+    result: Option[json.Json]
+    description: Option[str]
+    parameters: Option[Wait]
+}
+
+struct Note {
+    id: int
+    chat: int
+    text: str
+    due: int
+}
+
+enum Command {
+    help
+    list
+    delete(int)
+    add(int, str)
+    unknown
+}
+
+// Bir yil, soniyada.
+let MAX_WAIT = 31536000
+
+let MAX_NOTES = 100
+
+fn call(api: str, method: str, params: json.Json, timeout: float) -> Result[json.Json] {
+    let headers = {"Content-Type": "application/json"}
+    let r = http.request("POST", "{api}/{method}", headers, json.encode(params), timeout)?
+    let reply: Reply = json.decode(r.body)?
+    if reply.ok { return ok(reply.result.or_else(json.Json.null)) }
+    // Juda tez yuborilsa, Telegram necha soniya kutishni aytadi.
+    match reply.parameters {
+        some(p) => os.sleep(float(min(p.retry_after.or_else(0), 60)))
+        none => {}
+    }
+    return err("{method}: {reply.description.or_else("noma'lum xato")}")
+}
+
+fn send(api: str, chat: int, text: str) -> Result[void] {
+    call(api, "sendMessage", {"chat_id": chat, "text": text}, 15.0)?
+    return ok()
+}
+
+// "10m" -> 600
+fn duration(word: str) -> Option[int] {
+    for unit, size in {"s": 1, "m": 60, "h": 3600, "d": 86400} {
+        if word.ends_with(unit) and word.len < 10 {
+            let n = word.slice(0, word.len - 1).to_int()?
+            return if n > 0 and n * size <= MAX_WAIT { some(n * size) } else { none }
+        }
+    }
+    return none
+}
+
+// Ko'pi bilan `n` ta belgi. `slice` bayt sanaydi, belgini o'rtasidan kesib bo'lmaydi.
+fn short(text: str, n: int) -> str {
+    if text.len <= n { return text }
+    let cs = text.chars()
+    return if cs.len <= n { text } else { cs.slice(0, n).join("") + "..." }
+}
+
+fn help_text() -> str {
+    return [
+        "Menga vaqt va matn yozing:",
+        "10m choyni o'chirish",
+        "2h majlis",
+        "",
+        "s - soniya, m - daqiqa, h - soat, d - kun",
+        "/list - kutayotgan eslatmalar",
+        "/del 3 - 3-eslatmani o'chirish"
+    ].join("\n")
+}
+
+fn parse(text: str) -> Command {
+    let t = text.trim()
+    let cut = t.find(" ").or_else(t.len)
+    let word = t.slice(0, cut).lower()
+    let rest = t.slice(cut, t.len).trim()
+    // Guruhda buyruq "/list@bot_nomi" ko'rinishida keladi.
+    match word.split("@")[0] {
+        "/start" => { return Command.help }
+        "/help" => { return Command.help }
+        "/list" => { return Command.list }
+        "/del" => { return Command.delete(rest.to_int().or_else(0)) }
+        _ => {}
+    }
+    match duration(word) {
+        some(s) => { return if rest == "" { Command.unknown } else { Command.add(s, rest) } }
+        none => { return Command.unknown }
+    }
+}
+
+// 3700 -> "1 soat 1 daqiqa"
+fn left(seconds: int) -> str {
+    if seconds < 60 { return "{max(seconds, 0)} soniya" }
+    var parts: List[str] = []
+    let d = seconds / 86400
+    let h = seconds % 86400 / 3600
+    let m = seconds % 3600 / 60
+    if d > 0 { parts.push("{d} kun") }
+    if h > 0 { parts.push("{h} soat") }
+    if m > 0 { parts.push("{m} daqiqa") }
+    return parts.join(" ")
+}
+
+fn now() -> int { return int(os.time()) }
+
+fn waiting(db: sqlite.Db, chat: int) -> Result[List[Note]] {
+    return db.select("select id, chat, text, due from notes where chat = ? order by due, id", [chat])
+}
+
+fn answer(db: sqlite.Db, chat: int, text: str) -> Result[str] {
+    match parse(text) {
+        help => { return ok(help_text()) }
+        unknown => { return ok("Tushunmadim.\n\n{help_text()}") }
+        list => {
+            let notes = waiting(db, chat)?
+            if notes.len == 0 { return ok("Eslatma yo'q") }
+            var lines: List[str] = []
+            for n in notes { lines.push("{n.id}. {n.text} ({left(n.due - now())})") }
+            // Telegram xabari 4096 belgidan oshmaydi, emoji ikkita sanaladi.
+            return ok(short(lines.join("\n"), 2000))
+        }
+        delete(id) => {
+            // `chat` sharti: birovning eslatmasini o'chirib bo'lmaydi.
+            let n = db.exec("delete from notes where id = ? and chat = ?", [id, chat])?
+            return ok(if n > 0 { "O'chirildi" } else { "Bunday eslatma yo'q" })
+        }
+        add(seconds, what) => {
+            let due = now() + seconds
+            if waiting(db, chat)?.len >= MAX_NOTES { return ok("Eslatmalar ko'p, avval ba'zilarini o'chiring") }
+            db.exec("insert into notes(chat, text, due, next) values(?, ?, ?, ?)", [chat, short(what, 1000), due, due])?
+            return ok("Xo'p, {left(seconds)}dan keyin eslataman")
+        }
+    }
+}
+
+// Vaqti kelganlarni yuboradi. Yuborilmagani bazada qoladi va bir daqiqadan keyin yana uriniladi.
+fn remind(api: str, db: sqlite.Db) -> Result[void] {
+    let notes: List[Note] = db.select("select id, chat, text, due from notes where next <= ? order by next, id limit 20", [now()])?
+    for n in notes {
+        match send(api, n.chat, "⏰ {n.text}") {
+            ok => { db.exec("delete from notes where id = ?", [n.id])? }
+            err(e) => {
+                print("eslatma ketmadi: {e.message}")
+                // Bir kundan beri ketmasa, foydalanuvchi botni to'xtatgan.
+                if now() - n.due > 86400 {
+                    db.exec("delete from notes where id = ?", [n.id])?
+                } else {
+                    db.exec("update notes set next = ? where id = ?", [now() + 60, n.id])?
+                }
+            }
+        }
+    }
+    return ok()
+}
+
+fn clock(api: str, db: sqlite.Db) {
+    while true {
+        match remind(api, db) {
+            ok => {}
+            err(e) => print("baza xatosi: {e.message}")
+        }
+        os.sleep(1.0)
+    }
+}
+
+fn handle(api: str, db: sqlite.Db, m: Message) {
+    let reply = answer(db, m.chat.id, m.text.or_else(""))
+    let text = match reply {
+        ok(t) => t
+        err(e) => "Baza xatosi: {e.message}"
+    }
+    match send(api, m.chat.id, text) {
+        ok => {}
+        err(e) => print("yuborilmadi: {e.message}")
+    }
+}
+
+fn poll(api: str, offset: int) -> Result[List[Update]] {
+    let params: json.Json = {"offset": offset, "timeout": 30, "allowed_updates": ["message"]}
+    return call(api, "getUpdates", params, 40.0)?.to()
+}
+
+fn main() -> Result[void] {
+    let token = os.env("TELEGRAM_TOKEN").or_else("")
+    if token == "" { return err("TELEGRAM_TOKEN berilmagan, uni @BotFather dan oling") }
+    let base = os.env("TELEGRAM_API").or_else("https://api.telegram.org")
+    let api = "{base}/bot{token}"
+    let db = sqlite.open(os.env("DB").or_else("reminders.db"))?
+    db.exec("create table if not exists notes(id integer primary key autoincrement, chat integer not null, text text not null, due integer not null, next integer not null)", [])?
+    let me = call(api, "getMe", {}, 15.0)?
+    print("Bot ishga tushdi: @{me.get("username").as_str().or_else("?")}")
+    spawn clock(api, db)
+    var offset = 0
+    while true {
+        match poll(api, offset) {
+            ok(updates) => {
+                for u in updates {
+                    // Keyingi so'rov shu xabargacha bo'lganini o'qilgan deb belgilaydi.
+                    offset = u.update_id + 1
+                    match u.message {
+                        some(m) => handle(api, db, m)
+                        none => {}
+                    }
+                }
+            }
+            err(e) => {
+                print("uzilish: {e.message}")
+                os.sleep(3.0)
+            }
+        }
+    }
+    return ok()
+}

@@ -1,0 +1,44 @@
+{
+    "name": "raven",
+    "displayName": "Raven",
+    "description": "Raven tili: ranglash, xatolar, tugallash, ta'rifga o'tish va formatlash",
+    "version": "0.1.0",
+    "publisher": "raven-lang",
+    "license": "MIT",
+    "repository": { "type": "git", "url": "https://github.com/Xojiakmal/RavenLanguage.git" },
+    "engines": { "vscode": "^1.91.0" },
+    "categories": ["Programming Languages", "Formatters"],
+    "main": "./extension.js",
+    "capabilities": { "untrustedWorkspaces": { "supported": true } },
+    "contributes": {
+        "languages": [
+            { "id": "raven", "aliases": ["Raven"], "extensions": [".rv"], "configuration": "./language-configuration.json" }
+        ],
+        "grammars": [
+            { "language": "raven", "scopeName": "source.raven", "path": "./syntaxes/raven.tmLanguage.json" }
+        ],
+        "commands": [
+            { "command": "raven.run", "title": "Raven: faylni ishga tushirish", "icon": "$(play)", "enablement": "isWorkspaceTrusted" },
+            { "command": "raven.restart", "title": "Raven: til serverini qayta ishga tushirish" }
+        ],
+        "menus": {
+            "editor/title/run": [
+                { "command": "raven.run", "when": "resourceLangId == raven && resourceScheme == file" }
+            ]
+        },
+        "configuration": {
+            "title": "Raven",
+            "properties": {
+                "raven.serverPath": {
+                    "type": "string",
+                    "default": "raven",
+                    "scope": "machine",
+                    "description": "`raven` buyrug'i yo'li. PATH da bo'lmasa, to'liq yo'lni yozing."
+                }
+            }
+        },
+        "configurationDefaults": {
+            "[raven]": { "editor.formatOnSave": true, "editor.tabSize": 4, "editor.insertSpaces": true }
+        }
+    }
+}

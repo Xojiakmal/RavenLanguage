@@ -247,6 +247,12 @@ let users: List[User] = db.select("select id, name from users where id > ?", [0]
 
 `Server`, `Db` va `Channel` qiymat semantikasidan istisno: nusxalari bitta narsani ko'rsatadi. `close()` dan keyin ishlatish xavfsiz: xato yoki panic bo'ladi.
 
-## 10. v1 da yo'q
+## 10. Asboblar
+
+- `raven fmt FAYL|PAPKA..` fayllarni joyida formatlaydi, `raven fmt -` stdin'dan stdout'ga. `--check` hech narsa yozmaydi: farqli fayllar nomini chiqaradi, kod 1.
+- Formatter chekinish (4 bo'shliq), bo'shliqlar va bo'sh qatorlarni tartiblaydi. Qator bo'linishi va izohlar o'zgarmaydi. Natija qayta o'qilib, tokenlari solishtiriladi; farq chiqsa E0115 beriladi va fayl o'zgarmaydi.
+- `raven lsp`: stdio orqali til serveri (LSP). Xatolar, hover, ta'rifga o'tish, tugallash, fayl tarkibi va formatlash. Dasturni ishga tushirmaydi.
+
+## 11. v1 da yo'q
 
 Meros, foydalanuvchi trait'lari, makros, closure (tashqi o'zgaruvchini ushlaydigan funksiya), async/await, borrow checker, JIT, tuple, istisnolar (exceptions), paket reyestri, Python interop.

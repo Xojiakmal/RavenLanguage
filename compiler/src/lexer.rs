@@ -26,7 +26,16 @@ pub struct Token {
     pub span: Span,
 }
 
-const KEYWORDS: &[&str] = &[
+/// Formatter uchun: token yoki izoh (`tok` yo'q) va manbadagi o'rni.
+pub struct Raw {
+    pub tok: Option<Tok>,
+    /// Belgilar tartib raqami: `start..end`.
+    pub start: usize,
+    pub end: usize,
+    pub span: Span,
+}
+
+pub const KEYWORDS: &[&str] = &[
     "fn", "struct", "enum", "let", "var", "if", "else", "while", "for", "in", "match", "return", "break", "continue",
     "and", "or", "not", "true", "false", "inout", "import", "extern", "spawn",
 ];
@@ -52,11 +61,18 @@ pub struct Lexer {
     line: u32,
     col: u32,
     nest: usize,
+    raw: Vec<Raw>,
 }
 
 pub fn lex(src: &str, file: u32) -> Result<Vec<Token>, Diag> {
-    let mut lx = Lexer { s: src.chars().collect(), i: 0, file, line: 1, col: 1, nest: 0 };
-    lx.run(false)
+    scan(src, file).0
+}
+
+/// Tokenlar, ularning xom ko'rinishi (xatogacha bo'lgani) va izohlar.
+pub fn scan(src: &str, file: u32) -> (Result<Vec<Token>, Diag>, Vec<Raw>) {
+    let mut lx = Lexer { s: src.chars().collect(), i: 0, file, line: 1, col: 1, nest: 0, raw: Vec::new() };
+    let r = lx.run(false);
+    (r, lx.raw)
 }
 
 impl Lexer {
@@ -110,7 +126,16 @@ impl Lexer {
     fn run(&mut self, inner: bool) -> Result<Vec<Token>, Diag> {
         let mut out: Vec<Token> = Vec::new();
         let mut open: Vec<(&'static str, Span)> = Vec::new();
+        let (mut done, mut at) = (0, 0);
         loop {
+            // Oxirgi aylanishda qo'shilgan token.
+            if !inner && out.len() > done {
+                done = out.len();
+                let t = &out[done - 1];
+                let end = if t.tok == Tok::Newline { at } else { self.i };
+                self.raw.push(Raw { tok: Some(t.tok.clone()), start: at, end, span: t.span });
+            }
+            at = self.i;
             let start = self.here();
             if self.end() {
                 if inner {
@@ -121,6 +146,9 @@ impl Lexer {
                 }
                 out.push(Token { tok: Tok::Newline, span: start });
                 out.push(Token { tok: Tok::Eof, span: start });
+                for t in &out[done..] {
+                    self.raw.push(Raw { tok: Some(t.tok.clone()), start: at, end: at, span: t.span });
+                }
                 return Ok(out);
             }
             let c = self.peek(0);
@@ -147,6 +175,9 @@ impl Lexer {
             if c == '/' && self.peek(1) == '/' {
                 while !self.end() && self.peek(0) != '\n' {
                     self.bump();
+                }
+                if !inner {
+                    self.raw.push(Raw { tok: None, start: at, end: self.i, span: start });
                 }
                 continue;
             }
