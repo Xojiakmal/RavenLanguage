@@ -19,22 +19,40 @@ fn main() {
 
 ## Ishlatish
 
-Kerak: Rust (cargo) va clang yoki gcc. Hozircha faqat Linux'da sinalgan.
+O'rnatish (Linux):
 
 ```
-cd compiler && cargo build --release
-./target/release/raven run ../tests/run/hello.rv     # ishga tushirish
-./target/release/raven build ../tests/run/hello.rv -o hello && ./hello
-./target/release/raven check ../tests/run/hello.rv   # faqat tekshirish
-./target/release/raven fmt ../examples               # formatlash (`--check`: faqat tekshirish)
+git clone https://github.com/Xojiakmal/RavenLanguage.git
+cd RavenLanguage
+./install.sh
 ```
+
+Biror narsa yetishmasa (gcc, Rust), skript kerakli buyruqni aytadi: uni bajarib, `./install.sh` ni qayta ishga tushiring. `raven` buyrug'i `~/.local/bin` ga tushadi, VS Code bo'lsa, kengaytmasi ham o'rnatiladi. Yangilash: `git pull && ./install.sh`, o'chirish: `./install.sh --remove`.
+
+Python yoki PHP kabi, yig'ish qadami yo'q:
+
+```
+echo 'fn main() { print("Salom, dunyo!") }' > salom.rv
+raven salom.rv
+```
+
+Boshqa buyruqlar:
+
+```
+raven salom.rv a b c             # argumentlar bilan: args()
+raven build salom.rv -o salom    # alohida native dastur, keyin ./salom
+raven check salom.rv             # faqat tekshirish
+raven fmt .                      # formatlash
+```
+
+Birinchi qatori `#!/usr/bin/env raven` bo'lgan fayl `chmod +x` dan keyin o'zi ham ishga tushadi: `./salom.rv`.
 
 Web va bot namunalari ([examples](examples)); ular uchun tizimda `libcurl` va `libsqlite3` bo'lishi kerak:
 
 ```
-raven run examples/api.rv                          # JSON API, http://localhost:8080/tasks
-TELEGRAM_TOKEN=... raven run examples/echo_bot.rv  # token @BotFather dan olinadi
-TELEGRAM_TOKEN=... raven run examples/reminder_bot.rv  # eslatma boti: "10m choy", /list, /del 1
+raven examples/api.rv                              # JSON API, http://localhost:8080/tasks
+TELEGRAM_TOKEN=... raven examples/echo_bot.rv  # token @BotFather dan olinadi
+TELEGRAM_TOKEN=... raven examples/reminder_bot.rv  # eslatma boti: "10m choy", /list, /del 1
 ```
 
 `--debug` debugger uchun, `--sanitize` xotira xatolarini qidirish uchun, `raven emit` C kodni ko'rsatadi.

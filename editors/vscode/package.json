@@ -2,7 +2,7 @@
     "name": "raven",
     "displayName": "Raven",
     "description": "Raven tili: ranglash, xatolar, tugallash, ta'rifga o'tish va formatlash",
-    "version": "0.1.1",
+    "version": "0.1.2",
     "icon": "icon.png",
     "publisher": "raven-lang",
     "license": "MIT",

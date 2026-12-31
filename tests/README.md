@@ -8,6 +8,7 @@
 - `examples/` dagi dasturlar kompilyatsiya bo'lishi tekshiriladi.
 - Buzilgan matn: shu fayllarning 6000 ta tasodifiy buzilgan nusxasi kompilyatorni qulatmasligi, tekshiruvdan o'tgani esa C da ham kompilyatsiya bo'lishi kerak.
 - Formatter: repodagi hamma `.rv` formatlangan bo'lishi kerak; buzilgan nusxalarda ham natija barqaror va tokenlar o'zgarmas.
+- `command_line`: `raven fayl.rv`, `#!` li skript va buyruq qatori xatolari.
 - LSP: `lsp_session` to'liq suhbat, `lsp_malformed` 2400 ta buzilgan hujjatda server yiqilmasligini tekshiradi.
 - `reminder_bot`: `examples/reminder_bot.rv` soxta Telegram serveri bilan: buyruqlar, o'chirib yoqilgandan keyin eslatmalar saqlanishi, aloqa uzilishi.
 - `editors/vscode/test.sh VSCODE_PAPKASI`: kengaytmani haqiqiy VS Code'da oynasiz sinaydi (`cargo test` ga kirmaydi).

@@ -12,7 +12,9 @@
 #include <sys/mman.h>
 #include <sys/random.h>
 #include <time.h>
+#ifdef __GLIBC__
 #include <ucontext.h>
+#endif
 #include <unistd.h>
 
 #define RV_COLD __attribute__((cold, noinline))
@@ -637,7 +639,9 @@ static void rv_main(void);
 #define RV_STACK ((size_t)1 << 30)
 #define RV_GUARD ((size_t)1 << 16)
 static RV_TLS char* rv_stack;
+#ifdef __GLIBC__
 static ucontext_t rv_main_ctx, rv_ctx;
+#endif
 
 static void rv_on_segv(int sig, siginfo_t* info, void* ctx) {
     char* a = info->si_addr;
@@ -717,6 +721,18 @@ static void rv_spawn(void (*fn)(void*), void* arg, int line) {
 }
 #endif
 
+#if !defined(__GLIBC__) && !defined(RV_SAN)
+// musl'da makecontext yo'q: `main` katta stekli oqimda ishlaydi. sigaltstack har oqimniki alohida.
+static void* rv_main_thread(void* stack) {
+    static char alt[1 << 16];
+    stack_t ss = {.ss_sp = alt, .ss_size = sizeof alt};
+    sigaltstack(&ss, NULL);
+    rv_stack = stack;
+    rv_main();
+    return NULL;
+}
+#endif
+
 int main(int argc, char** argv) {
     rv_argc = argc;
     rv_argv = argv;
@@ -738,12 +754,20 @@ int main(int argc, char** argv) {
         struct sigaction sa = {.sa_sigaction = rv_on_segv, .sa_flags = SA_SIGINFO | SA_ONSTACK};
         sigaction(SIGSEGV, &sa, NULL);
         sigaction(SIGBUS, &sa, NULL);
+#ifdef __GLIBC__
         getcontext(&rv_ctx);
         rv_ctx.uc_stack.ss_sp = rv_stack;
         rv_ctx.uc_stack.ss_size = RV_STACK;
         rv_ctx.uc_link = &rv_main_ctx;
         makecontext(&rv_ctx, rv_main, 0);
         swapcontext(&rv_main_ctx, &rv_ctx);
+#else
+        pthread_t t;
+        pthread_attr_t a;
+        pthread_attr_init(&a);
+        if (pthread_attr_setstack(&a, rv_stack, RV_STACK) || pthread_create(&t, &a, rv_main_thread, rv_stack)) rv_main();
+        else pthread_join(t, NULL);
+#endif
     }
 #endif
     rv_flush();

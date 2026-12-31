@@ -1,4 +1,4 @@
-//! Raven kompilyatori: `raven run | build | check | emit`.
+//! Raven kompilyatori: `raven FAYL.rv`, `raven build | check | emit | fmt | lsp`.
 
 mod ast;
 mod check;
@@ -20,7 +20,7 @@ use std::process::{Command, exit};
 
 const HELP: &str = "Raven dasturlash tili
 
-  raven run FAYL.rv [argumentlar]   dasturni ishga tushirish
+  raven FAYL.rv [argumentlar]       dasturni ishga tushirish (`raven run FAYL.rv` ham shu)
   raven build FAYL.rv [-o NOM]      bitta native fayl yasash
   raven check FAYL.rv               faqat xatolarni tekshirish
   raven emit FAYL.rv                C kodni ko'rsatish
@@ -95,17 +95,32 @@ fn compile_c(code: &str, links: &[tir::Link], dir: &Path, out: &Path, debug: boo
             Ok(o) if o.status.success() => return Ok(()),
             Ok(o) => {
                 let e = String::from_utf8_lossy(&o.stderr);
+                // Kompilyatorning o'zi bor, lekin C kutubxonasining sarlavhalari yo'q.
+                if e.contains("stdio.h") || e.contains("stdint.h") || e.contains("Scrt1.o") || e.contains("crt1.o") {
+                    return Err(format!("{cc} bor, lekin C kutubxonasi fayllari yetishmayapti\n{CC_HELP}"));
+                }
                 let user = links.iter().any(|l| l.abi == ast::Abi::C);
                 let why = if user { "`extern \"C\"` e'lonlarini va kutubxonalarni tekshiring" } else { "bu Raven nuqsoni" };
                 return Err(format!("{cc} C kodni kompilyatsiya qilmadi ({why}):\n{e}"));
             }
         }
     }
-    Err(format!("C kompilyatori topilmadi: {}", ccs.join(", ")))
+    Err(format!("C kompilyatori topilmadi: {}\n{CC_HELP}", ccs.join(", ")))
 }
 
+const CC_HELP: &str = "Uni o'rnating:
+  Ubuntu, Debian:  sudo apt install gcc libc6-dev
+  Fedora:          sudo dnf install gcc
+  Arch:            sudo pacman -S gcc
+  Alpine:          sudo apk add gcc musl-dev";
+
 fn read_source(file: &str) -> Result<String, String> {
-    let b = std::fs::read(file).map_err(|e| format!("{file}: {e}"))?;
+    let b = std::fs::read(file).map_err(|e| match e.kind() {
+        std::io::ErrorKind::NotFound => format!("`{file}` fayli topilmadi"),
+        std::io::ErrorKind::IsADirectory => format!("`{file}` papka, `.rv` fayl kerak"),
+        std::io::ErrorKind::PermissionDenied => format!("`{file}` faylini o'qishga ruxsat yo'q"),
+        _ => format!("{file}: {e}"),
+    })?;
     String::from_utf8(b).map_err(|_| format!("{file}: fayl UTF-8 emas"))
 }
 
@@ -198,10 +213,16 @@ fn real_main() -> i32 {
         }
     }
     let (mut debug, mut sanitize) = (false, false);
-    let Some(cmd) = args.first().cloned() else {
+    let Some(mut cmd) = args.first().cloned() else {
         println!("{HELP}");
         return 0;
     };
+    // `python fayl.py` kabi: `raven fayl.rv`. Skript nomi (`#!` bilan) `.rv` siz ham bo'lishi mumkin.
+    let known = ["run", "build", "check", "emit", "lsp", "fmt", "help", "version"].contains(&cmd.as_str());
+    if !known && (cmd == "--debug" || cmd == "--sanitize" || cmd.ends_with(".rv") || Path::new(&cmd).is_file()) {
+        cmd = "run".to_string();
+        args.insert(0, cmd.clone());
+    }
     match cmd.as_str() {
         "run" | "build" | "check" | "emit" => {}
         "lsp" => return lsp::serve(),
@@ -210,11 +231,11 @@ fn real_main() -> i32 {
             println!("{HELP}");
             return 0;
         }
-        "version" | "--version" => {
+        "version" | "--version" | "-V" | "-v" => {
             println!("raven {}", env!("CARGO_PKG_VERSION"));
             return 0;
         }
-        _ => return fail(format!("noma'lum buyruq `{cmd}`\n\n{HELP}")),
+        _ => return fail(format!("noma'lum buyruq `{cmd}`. Dasturni ishga tushirish: `raven fayl.rv`, yordam: `raven help`")),
     }
     let mut i = 1;
     while let Some(a) = args.get(i).filter(|a| a.starts_with("--")) {

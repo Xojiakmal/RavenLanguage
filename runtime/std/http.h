@@ -877,6 +877,20 @@ static size_t cu_head(char* p, size_t a, size_t n, void* to) {
     return n;
 }
 
+// `sxema://host:port` bir xilmi.
+static bool cu_same_origin(const char* a, const char* b) {
+    const char *x = strstr(a, "://"), *y = strstr(b, "://");
+    if (!x || !y) return false;
+    size_t n = (size_t)(x - a) + 3 + strcspn(x + 3, "/?#"), k = (size_t)(y - b) + 3 + strcspn(y + 3, "/?#");
+    return n == k && strncasecmp(a, b, n) == 0;
+}
+
+static double cu_now(void) {
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (double)t.tv_sec * 1000 + (double)t.tv_nsec / 1e6;
+}
+
 static int64_t http_fetch(RvStr* method, RvStr* url, RvStr* lines, RvStr* body, double timeout) {
     pthread_once(&cu_once, cu_load);
     const char* bad = cu_why[0] ? cu_why : !ht_token(method->data, (size_t)method->len) ? "usul nomi noto'g'ri"
@@ -947,9 +961,38 @@ static int64_t http_fetch(RvStr* method, RvStr* url, RvStr* lines, RvStr* body, 
     if (custom) cu.easy_setopt(h, 10036, m);  // CUSTOMREQUEST
     // FOLLOWLOCATION. 2: 303 dan keyin DELETE emas, GET ketadi. 8.13 dan eski libcurl buni bilmaydi.
     cu.easy_setopt(h, 52, !custom ? 1L : cu_obey ? 2L : 0L);
+    double until = cu_now() + (double)ms;
     if (!e) e = cu.easy_perform(h);
     long status = 0;
     cu.easy_getinfo(h, 0x200002, &status);  // RESPONSE_CODE
+    // Eski libcurl'da shu ish qo'lda. Faqat o'sha serverda: `Authorization` begonaga ketmasin.
+    char* at = NULL;
+    for (int hop = 0; !e && custom && !cu_obey; hop++) {
+        char* to = NULL;
+        cu.easy_getinfo(h, 0x10001F, &to);  // REDIRECT_URL
+        if (!to || !cu_same_origin(at ? at : url->data, to)) break;
+        if (hop == 10) {
+            e = 47;  // TOO_MANY_REDIRECTS
+            break;
+        }
+        to = strdup(to);
+        if (!to) rv_oom();
+        free(at);
+        at = to;
+        if (status == 303) {
+            custom = false;
+            cu.easy_setopt(h, 10036, NULL);  // CUSTOMREQUEST
+            cu.easy_setopt(h, 80, 1L);       // HTTPGET
+            cu.easy_setopt(h, 52, 1L);       // FOLLOWLOCATION
+        }
+        double left = until - cu_now();
+        cu.easy_setopt(h, 155, left > 1 ? (long)left : 1L);  // TIMEOUT_MS
+        cu.easy_setopt(h, 10002, at);                        // URL
+        out.len = 0;
+        e = cu.easy_perform(h);
+        cu.easy_getinfo(h, 0x200002, &status);
+    }
+    free(at);
     // Tutqichda lokal o'zgaruvchilarga ko'rsatkich qolmasin.
     cu.easy_reset(h);
     cu.slist_free_all(list);

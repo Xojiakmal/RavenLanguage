@@ -2,6 +2,7 @@
     "name": "Raven",
     "scopeName": "source.raven",
     "patterns": [
+        { "name": "comment.line.shebang.raven", "match": "\\A#!.*$" },
         { "name": "comment.line.double-slash.raven", "match": "//.*$" },
         { "include": "#string" },
         {

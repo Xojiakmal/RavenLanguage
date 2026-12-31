@@ -229,7 +229,7 @@ while true {
 Mijoz (tizimdagi `libcurl` ishlatiladi, HTTPS sertifikati tekshiriladi):
 
 - `http.get(url)`, `http.post(url, json)`, `http.request(usul, url, sarlavhalar, tana, timeout)`; hammasi `Result[Response]`. `Response`: `status headers body`, `data() -> Result[Json]`.
-- 4xx va 5xx xato emas, `status` da ko'rinadi. Yo'naltirishlar kuzatiladi (10 tagacha; libcurl 8.13 dan eski bo'lsa, `GET`, `HEAD`, `POST` dan boshqasida kuzatilmaydi). `get` va `post` ning umumiy vaqti 60 soniya. Javob 100 MB gacha.
+- 4xx va 5xx xato emas, `status` da ko'rinadi. Yo'naltirishlar kuzatiladi (10 tagacha; libcurl 8.13 dan eski bo'lsa, `GET`, `HEAD`, `POST` dan boshqasida faqat o'sha server ichida). `get` va `post` ning umumiy vaqti 60 soniya. Javob 100 MB gacha.
 - Server ham, mijoz ham matn bilan ishlaydi: tanadagi noto'g'ri UTF-8 U+FFFD bo'ladi, rasm kabi baytlar buziladi.
 
 ### 9.7. `sqlite`
@@ -249,6 +249,8 @@ let users: List[User] = db.select("select id, name from users where id > ?", [0]
 
 ## 10. Asboblar
 
+- `raven FAYL.rv [argumentlar]` dasturni ishga tushiradi, `raven run FAYL.rv` ham shu. Tanlovlar (`--debug`, `--sanitize`) fayl nomidan oldin, undan keyingi hamma narsa dasturga beriladi.
+- Fayl `#!/usr/bin/env raven` qatori bilan boshlanishi mumkin. Unda fayl `chmod +x` dan keyin o'zi ishga tushadi, nomi `.rv` bilan tugashi shart emas.
 - `raven fmt FAYL|PAPKA..` fayllarni joyida formatlaydi, `raven fmt -` stdin'dan stdout'ga. `--check` hech narsa yozmaydi: farqli fayllar nomini chiqaradi, kod 1.
 - Formatter chekinish (4 bo'shliq), bo'shliqlar va bo'sh qatorlarni tartiblaydi. Qator bo'linishi va izohlar o'zgarmaydi. Natija qayta o'qilib, tokenlari solishtiriladi; farq chiqsa E0115 beriladi va fayl o'zgarmaydi.
 - `raven lsp`: stdio orqali til serveri (LSP). Xatolar, hover, ta'rifga o'tish, tugallash, fayl tarkibi va formatlash. Dasturni ishga tushirmaydi.

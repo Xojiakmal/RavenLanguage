@@ -79,7 +79,7 @@ exports.run = async () => {
     const config = vscode.workspace.getConfiguration("raven")
     const full = config.get("serverPath")
     const works = async () => (await run("HoverProvider", at("hi(\"a"))).length > 0
-    for (const p of ["~/raven", full.slice(1), ` ${full} `]) {
+    for (const p of ["~/raven", full.slice(1), ` ${full} `, undefined]) {
         await config.update("serverPath", "yoq/raven", vscode.ConfigurationTarget.Global)
         await until("noto'g'ri yo'lda server yo'q", async () => !(await works()))
         await config.update("serverPath", p, vscode.ConfigurationTarget.Global)

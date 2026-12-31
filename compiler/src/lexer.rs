@@ -172,7 +172,8 @@ impl Lexer {
                 self.bump();
                 continue;
             }
-            if c == '/' && self.peek(1) == '/' {
+            // Fayl boshidagi `#!/usr/bin/env raven` ham izoh.
+            if (c == '/' && self.peek(1) == '/') || (at == 0 && !inner && c == '#' && self.peek(1) == '!') {
                 while !self.end() && self.peek(0) != '\n' {
                     self.bump();
                 }

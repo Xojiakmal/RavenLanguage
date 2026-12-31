@@ -14,12 +14,17 @@ const SHIFT = 1
 // begona loyiha o'z faylini server o'rniga ishga tushirib qo'ymasin.
 function serverPath() {
     const p = (vscode.workspace.getConfiguration("raven").get("serverPath") || "").trim() || "raven"
+    if (p === "raven") {
+        // Muharrir menyudan ochilsa, PATH da `~/.local/bin` bo'lmasligi mumkin; `install.sh` shu yerga qo'yadi.
+        const dirs = [...(process.env.PATH || "").split(path.delimiter), path.join(os.homedir(), ".local/bin")]
+        return dirs.filter(path.isAbsolute).map(d => path.join(d, p)).find(f => fs.existsSync(f)) ?? p
+    }
     if (p.startsWith("~/")) return path.join(os.homedir(), p.slice(2))
     return p.includes("/") && !path.isAbsolute(p) && fs.existsSync(`/${p}`) ? `/${p}` : p
 }
 
 async function showStartError(command, e) {
-    const why = !command.includes("/") ? "PATH da topilmadi"
+    const why = !command.includes("/") ? "buyruq topilmadi. Raven papkasida ./install.sh ni ishga tushiring"
         : !path.isAbsolute(command) ? "bu to'liq yo'l emas, u / yoki ~/ bilan boshlanishi kerak"
         : e.code === "ENOENT" ? "bunday fayl yo'q"
         : e.message

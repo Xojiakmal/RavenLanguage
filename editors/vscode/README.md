@@ -2,13 +2,9 @@
 
 Ranglash, yozish paytida xatolar, tugallash, hover, ta'rifga o'tish, fayl tarkibi, saqlashda formatlash va ▶ tugmasi.
 
-```
-cd compiler && cargo build --release            # `raven` buyrug'i
-cd ../editors/vscode && python3 build.py        # raven.vsix
-code --install-extension raven.vsix
-```
+Loyiha ildizidagi `./install.sh` `raven` buyrug'ini ham, kengaytmani ham o'rnatadi. Faqat kengaytma: `python3 build.py && code --install-extension raven.vsix`.
 
-`raven` PATH da bo'lmasa, sozlamalarda `raven.serverPath` ga to'liq yo'lni yozing: `/home/...` yoki `~/...`.
+Kengaytma `raven` ni PATH dan, keyin `~/.local/bin` dan qidiradi. Boshqa joyda bo'lsa, sozlamalarda `raven.serverPath` ga to'liq yo'lni yozing: `/home/...` yoki `~/...`.
 
 Boshqa muharrirlar: til serveri `raven lsp` (stdio). Masalan, Neovim 0.11+:
 

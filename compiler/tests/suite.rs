@@ -257,6 +257,47 @@ fn malformed() {
 }
 
 /// Juda chuqur ichma-ichlik ham stekni to'ldirmasligi kerak.
+/// `python fayl.py` kabi ishlatish: `raven fayl.rv`, `#!` li skript, tushunarli xatolar.
+#[test]
+fn command_line() {
+    use std::os::unix::fs::PermissionsExt;
+    let d = std::env::temp_dir().join(format!("raven-cli-{}", std::process::id()));
+    std::fs::create_dir_all(&d).unwrap();
+    let exe = env!("CARGO_BIN_EXE_raven");
+    let src = "#!/usr/bin/env raven\nfn main() {\n    print(args(), input())\n}\n";
+    for n in ["a b.rv", "skript"] {
+        std::fs::write(d.join(n), src).unwrap();
+        std::fs::set_permissions(d.join(n), std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    std::fs::write(d.join("kirish"), "salom\n").unwrap();
+    std::fs::write(d.join("run"), "bu dastur emas").unwrap();
+    let path = format!("{}:{}", Path::new(exe).parent().unwrap().display(), std::env::var("PATH").unwrap());
+    let go = |cmd: &str, args: &[&str], path: &str| {
+        let i = std::fs::File::open(d.join("kirish")).unwrap();
+        let o = Command::new(cmd).args(args).current_dir(&d).env("PATH", path).stdin(i).output().unwrap();
+        (o.status.code().unwrap(), String::from_utf8(o.stdout).unwrap(), String::from_utf8(o.stderr).unwrap())
+    };
+    let script = d.join("skript");
+    let first = go(exe, &["run", "a b.rv", "x", "--debug", "-o"], &path);
+    assert_eq!((first.0, first.2.as_str()), (0, ""));
+    assert!(first.1.contains("--debug") && first.1.contains("salom"), "{}", first.1);
+    assert_eq!(go(exe, &["a b.rv", "x", "--debug", "-o"], &path), first);
+    assert_eq!(go(exe, &["--debug", "a b.rv", "x", "--debug", "-o"], &path), first);
+    assert_eq!(go(script.to_str().unwrap(), &["x", "--debug", "-o"], &path), first);
+    assert_eq!(go(exe, &["fmt", "--check", "a b.rv"], &path).0, 0);
+    for (args, path, want) in [
+        (&["yoq.rv"][..], path.as_str(), "`yoq.rv` fayli topilmadi"),
+        (&["check", "."], &path, "papka"),
+        (&["rnu"], &path, "noma'lum buyruq `rnu`"),
+        (&["a b.rv"], "/yoq", "sudo apt install gcc"),
+    ] {
+        let (code, out, e) = go(exe, args, path);
+        assert_eq!((code, out.as_str()), (2, ""), "{e}");
+        assert!(e.contains(want), "{e}");
+    }
+    std::fs::remove_dir_all(&d).unwrap();
+}
+
 #[test]
 fn deep_nesting() {
     let n = 100_000;

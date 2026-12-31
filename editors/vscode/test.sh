@@ -12,6 +12,8 @@ mkdir -p "$tmp/user/User" "$tmp/work" "$tmp/home"
 export HOME="$tmp/home"
 raven=$(realpath ../../compiler/target/release/raven)
 ln -s "$raven" "$HOME/raven"
+mkdir -p "$HOME/.local/bin"
+ln -s "$raven" "$HOME/.local/bin/raven"
 echo "{\"raven.serverPath\": \"$raven\", \"telemetry.telemetryLevel\": \"off\", \"update.mode\": \"none\"}" > "$tmp/user/User/settings.json"
 python3 build.py
 set -- --user-data-dir "$tmp/user" --extensions-dir "$tmp/ext"
