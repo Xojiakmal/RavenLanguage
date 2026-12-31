@@ -91,6 +91,7 @@ VS Code kengaytmasi va boshqa muharrirlar: [editors/vscode](editors/vscode). Til
 
 ## Hujjatlar
 
+- [docs/DARS.md](docs/DARS.md): **noldan dars**, 19 bob, mashqlar va javoblari bilan
 - [docs/SPEC.md](docs/SPEC.md): til qoidalari
 - [docs/RESEARCH.md](docs/RESEARCH.md): qarorlar asosidagi tadqiqot
 - [tests/README.md](tests/README.md): testlar qanday ishlaydi

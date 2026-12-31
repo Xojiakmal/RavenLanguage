@@ -854,3 +854,77 @@ fn reminder_bot() {
     assert!(out.contains("Bot ishga tushdi: @sinov_bot") && out.contains("uzilish: "), "{out}");
     std::fs::remove_dir_all(&tmp).unwrap();
 }
+
+/// `docs/DARS.md`: har kod ishlaydi va ostidagi natija haqiqiy.
+#[test]
+fn lesson() {
+    let md = std::fs::read_to_string(dir("../docs/DARS.md")).unwrap();
+    // (qator, belgi, matn): "```raven kirish=Ali" belgisi "raven kirish=Ali".
+    let mut blocks: Vec<(usize, &str, String)> = Vec::new();
+    let mut open = false;
+    for (i, l) in md.lines().enumerate() {
+        if let Some(info) = l.strip_prefix("```") {
+            if !open {
+                blocks.push((i + 1, info, String::new()));
+            }
+            open = !open;
+        } else if open {
+            blocks.last_mut().unwrap().2 += &format!("{l}\n");
+        }
+    }
+    let named: Vec<_> = blocks.iter().filter_map(|b| Some((b.1.strip_prefix("raven fayl=")?, &b.2))).collect();
+    let mut jobs = Vec::new();
+    for (i, b) in blocks.iter().enumerate() {
+        if b.1.starts_with("raven") || b.1 == "sinov" {
+            // Natija kod bilan keyingi kod orasida turadi.
+            jobs.push((b, blocks.get(i + 1).filter(|n| n.1 == "text").map(|n| n.2.as_str())));
+        }
+    }
+    assert!(jobs.len() >= 50);
+    let root = temp("lesson");
+    parallel(&jobs, |((line, info, src), want)| {
+        let d = root.join(line.to_string());
+        std::fs::create_dir_all(&d).unwrap();
+        for (name, text) in &named {
+            std::fs::write(d.join(name), text).unwrap();
+        }
+        let go = |args: &[&str], input: &str| {
+            let mut c = Command::new(env!("CARGO_BIN_EXE_raven"));
+            c.args(args).current_dir(&d).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+            let mut c = c.spawn().unwrap();
+            let _ = c.stdin.take().unwrap().write_all(input.as_bytes());
+            let o = c.wait_with_output().unwrap();
+            (o.status.code(), String::from_utf8([o.stdout, o.stderr].concat()).unwrap())
+        };
+        let bad = |why: &str| Err(format!("DARS.md:{line}: {why}"));
+        if *info == "sinov" {
+            let mut all = String::new();
+            for l in src.lines() {
+                let args: Vec<_> = l.split(' ').skip(1).collect();
+                all += &format!("$ {l}\n{}", go(&args, "").1);
+            }
+            return if Some(all.as_str()) == *want { Ok(()) } else { bad(&all) };
+        }
+        let opt = info.strip_prefix("raven").unwrap().trim();
+        let file = opt.strip_prefix("fayl=").unwrap_or("dars.rv");
+        std::fs::write(d.join(file), src).unwrap();
+        if go(&["fmt", "--check", file], "").0 != Some(0) {
+            return bad("formatlanmagan");
+        }
+        let (code, out) = match opt.split_once('=') {
+            Some(("fayl", _)) => return Ok(()),
+            Some(("kirish", v)) => go(&[file], &v.replace('|', "\n")),
+            Some(("arg", v)) => go(&[&[file], &v.split('|').collect::<Vec<_>>()[..]].concat(), ""),
+            _ if opt == "yig" => go(&["build", file, "-o", "x"], ""),
+            _ if opt == "xato" => go(&["check", file], ""),
+            _ => go(&[file], ""),
+        };
+        match want {
+            Some(w) if *w != out => bad(&out),
+            // Natijasi ko'rsatilmagan kod hech bo'lmasa xatosiz tugaydi.
+            None if code != Some(0) => bad(&out),
+            _ => Ok(()),
+        }
+    });
+    std::fs::remove_dir_all(&root).unwrap();
+}
