@@ -1,0 +1,7 @@
+struct S { self: int } // xato: E0107
+
+fn self() { } // xato: E0107
+
+fn main() {
+    let self = 1 // xato: E0107
+}

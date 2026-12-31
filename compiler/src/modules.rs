@@ -145,6 +145,7 @@ impl Loader<'_> {
 
     fn imports(&mut self, i: usize) {
         let mut decls = std::mem::take(&mut self.modules[i].decls);
+        let mut head = true;
         for d in &mut decls {
             if let (Decl::Link { header: Some(h), .. }, Some(dir)) = (&mut *d, &self.modules[i].dir)
                 && h.s.starts_with('.')
@@ -155,7 +156,13 @@ impl Loader<'_> {
                     Err(e) => self.diags.push(err("E0113", h.span, format!("{}: {e}", h.s))),
                 }
             }
-            let Decl::Import(path, name) = d else { continue };
+            let Decl::Import(path, name) = d else {
+                head = false;
+                continue;
+            };
+            if !head {
+                self.diags.push(err("E0113", path[0].span, "`import` lar fayl boshida turadi"));
+            }
             if self.modules[i].imports.contains_key(&name.s) || self.modules[i].names.contains(&name.s) {
                 self.diags.push(err("E0203", name.span, format!("`{}` nomi band", name.s)));
                 continue;
@@ -226,6 +233,16 @@ impl Loader<'_> {
         }
         Ok(self.add(name, text, prefix, dir))
     }
+}
+
+/// Enum bo'yicha `match`mi? Unda yuqori darajadagi nomlar variant, o'zgaruvchi emas.
+/// Tiplar hali noma'lum: o'zgaruvchi faqat oxirgi shoxda turishi mumkin, shundan bilinadi.
+fn names_variants<T>(arms: &[(Pat, T)]) -> bool {
+    arms.iter().enumerate().any(|(i, (p, _))| match p.kind {
+        PatKind::Variant(..) => true,
+        PatKind::Name(_) => i + 1 < arms.len(),
+        _ => false,
+    })
 }
 
 struct Resolver<'a> {
@@ -376,9 +393,10 @@ impl Resolver<'_> {
             }
             StmtKind::Match(e, arms) => {
                 self.expr(e);
+                let of_enum = names_variants(arms);
                 for (p, b) in arms {
                     self.scopes.push(HashSet::new());
-                    self.pat(p);
+                    self.arm(p, of_enum);
                     self.block(b);
                     self.scopes.pop();
                 }
@@ -386,6 +404,12 @@ impl Resolver<'_> {
             StmtKind::Return(e) => e.iter_mut().for_each(|e| self.expr(e)),
             StmtKind::Block(b) => self.block(b),
             StmtKind::Break | StmtKind::Continue => {}
+        }
+    }
+
+    fn arm(&mut self, p: &Pat, of_enum: bool) {
+        if !(of_enum && matches!(p.kind, PatKind::Name(_))) {
+            self.pat(p);
         }
     }
 
@@ -452,9 +476,10 @@ impl Resolver<'_> {
             }
             ExprKind::Match(v, arms) => {
                 self.expr(v);
+                let of_enum = names_variants(arms);
                 for (p, b) in arms {
                     self.scopes.push(HashSet::new());
-                    self.pat(p);
+                    self.arm(p, of_enum);
                     self.expr(b);
                     self.scopes.pop();
                 }

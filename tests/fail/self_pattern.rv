@@ -1,0 +1,5 @@
+fn main() {
+    match 1 {
+        self => print(1) // xato: E0112
+    }
+}

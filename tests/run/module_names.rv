@@ -1,0 +1,27 @@
+import json
+import modules_lib/geo/shape
+import modules_lib/names
+import modules_lib/other/shape as other
+import web
+
+// Modullar ichidagi `[T]` va `[S]` ga xalaqit bermaydi.
+struct T { a: int }
+
+enum S { json, web(int) }
+
+enum Door { open }
+
+fn open() -> str { return "asosiy" }
+
+fn main() {
+    let b: names.Box[T] = names.box(T(a: 1))
+    print(b.get(), names.all(), open(), Door.open)
+    // Bir xil nomli ikki modul.
+    print(shape.Rect(w: 1, h: 2), other.Rect(side: 3))
+    for s in [S.json, S.web(4)] {
+        match s {
+            json => print(json.encode([1, 2]))
+            web(n) => print(web.text(200, "{n}").is_ok())
+        }
+    }
+}

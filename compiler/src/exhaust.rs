@@ -9,6 +9,10 @@ pub fn missing(defs: &Defs, rows: &[Vec<TPat>], tys: &[Type]) -> Option<Vec<Stri
         return if rows.is_empty() { Some(vec![]) } else { None };
     };
     let any = |p: &TPat| matches!(p, TPat::Wild | TPat::Bind(_));
+    // Usiz ko'p ustunli `match` eksponensial vaqt oladi.
+    if rows.iter().any(|r| r.iter().all(any)) {
+        return None;
+    }
     // Har konstruktor: nomi, maydon tiplari va namunaning unga mos ichki qismi.
     let ctors: Vec<(String, Vec<Type>, Option<TPat>)> = match ty {
         Type::Enum(id, args) => defs.enums[*id]
@@ -52,6 +56,9 @@ pub fn missing(defs: &Defs, rows: &[Vec<TPat>], tys: &[Type]) -> Option<Vec<Stri
 /// `row` oldingi qatorlar qamramagan biror qiymatga mos keladimi?
 pub fn useful(defs: &Defs, rows: &[Vec<TPat>], row: &[TPat], tys: &[Type]) -> bool {
     let Some((ty, rest)) = tys.split_first() else { return rows.is_empty() };
+    if rows.iter().any(|r| r.iter().all(|p| matches!(p, TPat::Wild | TPat::Bind(_)))) {
+        return false;
+    }
     let same = |a: &TPat, b: &TPat| match (a, b) {
         (TPat::Int(a), TPat::Int(b)) => a == b,
         (TPat::Str(a), TPat::Str(b)) => a == b,

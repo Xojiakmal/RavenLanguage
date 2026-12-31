@@ -1,0 +1,3 @@
+fn main() {
+    let s: str = max(none.unwrap(), none.unwrap()) // xato: E0301
+}

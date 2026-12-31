@@ -5,7 +5,7 @@ use crate::diag::{Diag, Span, err};
 use crate::exhaust;
 use crate::tir::*;
 use crate::types::*;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 #[path = "ide.rs"]
 pub mod ide;
@@ -45,6 +45,12 @@ struct FnState {
     vars: Vec<Option<Type>>,
     new_vars: Vec<(usize, Span)>,
     bounds: Vec<(Type, Bound, Span)>,
+    /// Gap oxirida `void` chiqmasligi kerak bo'lgan tiplar.
+    values: Vec<(Type, Span)>,
+    /// `min`/`max`/`abs`: tipi keyin aniqlanadigan chaqiruvlar.
+    numbers: Vec<(Type, &'static str, Span)>,
+    /// `MAX_SIZE` dan katta tip olgan o'zgaruvchi.
+    too_big: Option<usize>,
     loops: usize,
 }
 
@@ -238,7 +244,7 @@ impl Checker {
         for d in decls {
             if let Decl::Struct(s) = d {
                 let params = (0..self.defs.structs[si].tparams.len()).map(Type::Param).collect();
-                if self.contains_itself(&Type::Struct(si, params), &mut vec![]) {
+                if self.contains_itself(&Type::Struct(si, params), &mut vec![], &mut HashSet::new()) {
                     let msg = format!("`{0}` o'zini o'z ichiga oladi: `Option[{0}]` yoki `List[{0}]` ishlating", s.name.s);
                     self.error("E0205", s.name.span, msg);
                 }
@@ -259,14 +265,20 @@ impl Checker {
     }
 
     /// Struct'ning maydonlari orqali (enum va kolleksiyasiz) o'ziga qaytishi.
-    fn contains_itself(&self, t: &Type, path: &mut Vec<Type>) -> bool {
+    fn contains_itself(&self, t: &Type, path: &mut Vec<Type>, clean: &mut HashSet<Type>) -> bool {
         let Type::Struct(i, a) = t else { return false };
+        if clean.contains(t) {
+            return false;
+        }
         if path.contains(t) || t.size() > MAX_SIZE {
             return true;
         }
         path.push(t.clone());
-        let found = self.defs.structs[*i].fields.iter().any(|f| self.contains_itself(&f.1.subst(a), path));
+        let found = self.defs.structs[*i].fields.iter().any(|f| self.contains_itself(&f.1.subst(a), path, clean));
         path.pop();
+        if !found {
+            clean.insert(t.clone());
+        }
         found
     }
 
@@ -514,7 +526,7 @@ impl Checker {
     }
 
     fn satisfies(&self, t: &Type, b: Bound, seen: &mut Vec<Type>) -> bool {
-        if b == Bound::None || seen.contains(t) || seen.len() > MAX_SIZE || t.size() > MAX_SIZE {
+        if b == Bound::None || seen.contains(t) || seen.len() > 10 * MAX_SIZE || t.size() > MAX_SIZE {
             return true;
         }
         match t {
@@ -592,6 +604,12 @@ impl Checker {
                 if t.any(&|u| *u == Type::Var(*x)) {
                     return false;
                 }
+                if t.size() > MAX_SIZE {
+                    // Har gapda ikki barobar o'ssa, xotira yetmay qoladi.
+                    self.f.too_big = Some(*x);
+                    self.f.vars[*x] = Some(Type::Err);
+                    return true;
+                }
                 self.f.vars[*x] = Some(t);
                 true
             }
@@ -625,6 +643,9 @@ impl Checker {
     /// Gap oxirida: tiplar aniqlangan va cheklovlar bajarilgan bo'lishi kerak.
     fn flush(&mut self) {
         for (v, span) in std::mem::take(&mut self.f.new_vars) {
+            if self.f.too_big == Some(v) {
+                self.error("E0601", span, "bu yerda tip juda katta bo'lib ketdi");
+            }
             if matches!(self.resolve(&Type::Var(v)), Type::Var(_)) {
                 // Shu gapdagi xato tufayli aniqlanmagan bo'lsa, takror aytilmaydi.
                 if !self.diags.iter().any(|d| d.span.loc() == span.loc()) {
@@ -635,6 +656,14 @@ impl Checker {
         }
         for (t, b, span) in std::mem::take(&mut self.f.bounds) {
             self.require(&t, b, span);
+        }
+        for (t, span) in std::mem::take(&mut self.f.values) {
+            if self.resolve(&t) == Type::Void {
+                self.error("E0211", span, "bu yerda tip parametri `void` bo'lib qoldi, u qiymat tipi bo'la olmaydi");
+            }
+        }
+        for (t, n, span) in std::mem::take(&mut self.f.numbers) {
+            self.number(&t, n, span);
         }
     }
 
@@ -1185,7 +1214,9 @@ impl Checker {
                         Type::Bool
                     }
                     BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
-                        if self.fit(&x.ty.clone(), &mut y, b.span) {
+                        if self.resolve(&x.ty) == Type::Void {
+                            self.error("E0304", a.span, "bu ifoda qiymat bermaydi");
+                        } else if self.fit(&x.ty.clone(), &mut y, b.span) {
                             let bound = if matches!(op, BinOp::Eq | BinOp::Ne) { Bound::Eq } else { Bound::Ord };
                             self.f.bounds.push((x.ty.clone(), bound, sp));
                         }
@@ -1297,12 +1328,17 @@ impl Checker {
     }
 
     fn instantiate(&mut self, id: usize, sp: Span) -> Vec<Type> {
-        let bounds: Vec<Bound> = self.sigs[id].tparams.iter().map(|p| p.bound).collect();
-        bounds
-            .into_iter()
-            .map(|b| {
+        let s = &self.sigs[id];
+        let all = || s.params.iter().map(|p| &p.1).chain([&s.ret]);
+        let tps: Vec<(Bound, bool)> =
+            s.tparams.iter().enumerate().map(|(i, p)| (p.bound, all().any(|t| needs_value(t, i)))).collect();
+        tps.into_iter()
+            .map(|(b, value)| {
                 let v = self.fresh(sp);
                 self.f.bounds.push((v.clone(), b, sp));
+                if value {
+                    self.f.values.push((v.clone(), sp));
+                }
                 v
             })
             .collect()
@@ -1361,6 +1397,7 @@ impl Checker {
             .map(|b| {
                 let v = self.fresh(n.span);
                 self.f.bounds.push((v.clone(), *b, n.span));
+                self.f.values.push((v.clone(), n.span));
                 v
             })
             .collect();
@@ -1502,6 +1539,7 @@ impl Checker {
         for p in &s.tparams {
             let v = self.fresh(sp);
             self.f.bounds.push((v.clone(), p.bound, sp));
+            self.f.values.push((v.clone(), sp));
             targs.push(v);
         }
         let mut out: Vec<(usize, TExpr)> = Vec::new();
@@ -1592,6 +1630,16 @@ impl Checker {
         TExpr { kind: TKind::Builtin(name, all), ty: sig.ret, line: n.span.loc() }
     }
 
+    /// `min`, `max` va `abs` argumenti.
+    fn number(&mut self, t: &Type, name: &str, sp: Span) -> bool {
+        let t = self.resolve(t);
+        let ok = matches!(t, Type::Int | Type::Float | Type::Err);
+        if !ok {
+            self.error("E0301", sp, format!("`{name}` `int` yoki `float` oladi, `{}` berilgan", self.show(&t)));
+        }
+        ok
+    }
+
     fn builtin_fn(&mut self, n: &str, args: &[Arg], sp: Span) -> TExpr {
         let line = sp.loc();
         let name = BUILTIN_FNS.iter().find(|b| **b == n).unwrap();
@@ -1624,13 +1672,11 @@ impl Checker {
                 let t = self.fresh(sp);
                 let k = if n == "abs" { 1 } else { 2 };
                 let e = simple(self, &vec![t.clone(); k], t.clone());
-                match self.resolve(&t) {
-                    Int | Float | Err | Var(_) => e,
-                    other => {
-                        let msg = format!("`{n}` `int` yoki `float` oladi, `{}` berilgan", self.show(&other));
-                        self.fail("E0301", sp, msg)
-                    }
+                if matches!(self.resolve(&t), Var(_)) {
+                    self.f.numbers.push((t, name, sp));
+                    return e;
                 }
+                if self.number(&t, name, sp) { e } else { self.bad(sp) }
             }
             "print" | "str" => {
                 if n == "str" && args.len() != 1 {
@@ -1701,6 +1747,19 @@ fn op_text(op: BinOp) -> &'static str {
         BinOp::Shl => "<<",
         BinOp::Shr => ">>",
         _ => "?",
+    }
+}
+
+/// `i`-tip parametri `Result[..]` dan tashqarida ham uchraydimi? Faqat `Result[void]` bor.
+fn needs_value(t: &Type, i: usize) -> bool {
+    match t {
+        Type::Param(k) => *k == i,
+        Type::Enum(RESULT, a) if a[0] == Type::Param(i) => false,
+        Type::List(t) | Type::Chan(t) => needs_value(t, i),
+        Type::Map(k, v) => needs_value(k, i) || needs_value(v, i),
+        Type::Struct(_, a) | Type::Enum(_, a) => a.iter().any(|t| needs_value(t, i)),
+        Type::Fn(p, r) => p.iter().any(|t| needs_value(t, i)) || needs_value(r, i),
+        _ => false,
     }
 }
 

@@ -1,0 +1,71 @@
+// Tekshiruvchi bularda eksponensial vaqt olmasin.
+enum E { e(bool, bool, bool, bool, bool, bool, bool, bool, bool, bool, bool, bool, bool, bool, bool, bool, bool, bool, bool, bool, bool, bool, bool, bool) }
+
+struct D0 { a: int }
+struct D1 { a: D0, b: D0 }
+struct D2 { a: D1, b: D1 }
+struct D3 { a: D2, b: D2 }
+struct D4 { a: D3, b: D3 }
+struct D5 { a: D4, b: D4 }
+struct D6 { a: D5, b: D5 }
+struct D7 { a: D6, b: D6 }
+struct D8 { a: D7, b: D7 }
+struct D9 { a: D8, b: D8 }
+struct D10 { a: D9, b: D9 }
+struct D11 { a: D10, b: D10 }
+struct D12 { a: D11, b: D11 }
+struct D13 { a: D12, b: D12 }
+struct D14 { a: D13, b: D13 }
+struct D15 { a: D14, b: D14 }
+struct D16 { a: D15, b: D15 }
+struct D17 { a: D16, b: D16 }
+struct D18 { a: D17, b: D17 }
+struct D19 { a: D18, b: D18 }
+struct D20 { a: D19, b: D19 }
+struct D21 { a: D20, b: D20 }
+struct D22 { a: D21, b: D21 }
+struct D23 { a: D22, b: D22 }
+struct D24 { a: D23, b: D23 }
+struct D25 { a: D24, b: D24 }
+struct D26 { a: D25, b: D25 }
+struct D27 { a: D26, b: D26 }
+struct D28 { a: D27, b: D27 }
+struct D29 { a: D28, b: D28 }
+struct D30 { a: D29, b: D29 }
+struct D31 { a: D30, b: D30 }
+struct D32 { a: D31, b: D31 }
+
+fn first(x: E) -> int {
+    return match x {
+        e(true, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _) => 0
+        e(_, true, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _) => 1
+        e(_, _, true, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _) => 2
+        e(_, _, _, true, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _) => 3
+        e(_, _, _, _, true, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _) => 4
+        e(_, _, _, _, _, true, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _) => 5
+        e(_, _, _, _, _, _, true, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _) => 6
+        e(_, _, _, _, _, _, _, true, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _) => 7
+        e(_, _, _, _, _, _, _, _, true, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _) => 8
+        e(_, _, _, _, _, _, _, _, _, true, _, _, _, _, _, _, _, _, _, _, _, _, _, _) => 9
+        e(_, _, _, _, _, _, _, _, _, _, true, _, _, _, _, _, _, _, _, _, _, _, _, _) => 10
+        e(_, _, _, _, _, _, _, _, _, _, _, true, _, _, _, _, _, _, _, _, _, _, _, _) => 11
+        e(_, _, _, _, _, _, _, _, _, _, _, _, true, _, _, _, _, _, _, _, _, _, _, _) => 12
+        e(_, _, _, _, _, _, _, _, _, _, _, _, _, true, _, _, _, _, _, _, _, _, _, _) => 13
+        e(_, _, _, _, _, _, _, _, _, _, _, _, _, _, true, _, _, _, _, _, _, _, _, _) => 14
+        e(_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, true, _, _, _, _, _, _, _, _) => 15
+        e(_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, true, _, _, _, _, _, _, _) => 16
+        e(_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, true, _, _, _, _, _, _) => 17
+        e(_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, true, _, _, _, _, _) => 18
+        e(_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, true, _, _, _, _) => 19
+        e(_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, true, _, _, _) => 20
+        e(_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, true, _, _) => 21
+        e(_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, true, _) => 22
+        e(_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, true) => 23
+        _ => -1
+    }
+}
+
+fn main() {
+    print(first(E.e(false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, true)))
+    print(first(E.e(false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false)))
+}

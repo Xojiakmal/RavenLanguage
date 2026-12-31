@@ -1,0 +1,7 @@
+fn f() -> int { return 1 }
+
+import json // xato: E0113
+
+fn main() {
+    print(f(), json.parse("1"))
+}

@@ -293,6 +293,10 @@ impl Lexer {
             }
             return Ok(Tok::Float(v));
         }
+        // Faqat `-` dan keyin yoziladi, buni parser tekshiradi.
+        if text == "9223372036854775808" && radix == 10 {
+            return Ok(Tok::Int(i64::MIN));
+        }
         match i64::from_str_radix(&text, radix) {
             Ok(v) => Ok(Tok::Int(v)),
             Err(e) if *e.kind() == std::num::IntErrorKind::PosOverflow => {

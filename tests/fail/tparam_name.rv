@@ -1,0 +1,5 @@
+struct T { a: int }
+
+fn f[T](x: T) {} // xato: E0203
+
+fn main() { print(T(a: 1)) }

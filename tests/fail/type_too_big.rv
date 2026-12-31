@@ -1,0 +1,7 @@
+struct P[A, B] { a: A, b: B }
+
+fn p[T](x: T) -> P[T, T] { return P(a: x, b: x) }
+
+fn main() {
+    let x = p(p(p(p(p(p(p(p(p(p(p(p(p(p(p(p(p(p(p(p(p(p(p(p(p(p(p(p(p(p(1)))))))))))))))))))))))))))))) // xato: E0601
+}

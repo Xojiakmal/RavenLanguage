@@ -1,0 +1,16 @@
+// Modul asosiy faylning nomlarini ko'rmaydi, xatolar modules_lib/leak.rv da.
+// xato@1: E0209
+// xato@4: E0212
+// xato@5: E0212 // xato@5: E0212
+// xato@8: E0210
+import modules_lib/leak
+
+struct P { x: int }
+
+let K = 1
+
+fn helper() -> int { return 1 }
+
+fn main() {
+    print(P(x: K), helper(), leak.go())
+}

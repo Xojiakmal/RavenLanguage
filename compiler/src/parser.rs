@@ -68,10 +68,15 @@ fn binop(t: &Tok) -> Option<(BinOp, u8)> {
     })
 }
 
+/// Lexer `9223372036854775808` ni `i64::MIN` qilib beradi: oldida `-` bo'lmasa, sig'maydi.
+fn fits(v: i64, span: Span) -> R<i64> {
+    if v == i64::MIN { Err(err("E0103", span, "son 64-bitli `int` ga sig'maydi")) } else { Ok(v) }
+}
+
 fn show(t: &Tok) -> String {
     match t {
         Tok::Ident(s) => format!("`{s}`"),
-        Tok::Int(v) => format!("`{v}`"),
+        Tok::Int(v) => format!("`{}`", v.unsigned_abs()),
         Tok::Float(v) => format!("`{v:?}`"),
         Tok::Str(_) => "satr".into(),
         Tok::P(p) => format!("`{p}`"),
@@ -134,12 +139,14 @@ impl Parser {
 
     fn ident(&mut self, what: &str) -> R<Name> {
         let span = self.span();
-        if let Tok::Ident(s) = self.peek() {
-            let s = s.clone();
-            self.next();
-            return Ok(Name { s, span });
+        match self.peek() {
+            Tok::Ident(s) if s != "self" => {
+                let s = s.clone();
+                self.next();
+                Ok(Name { s, span })
+            }
+            _ => self.unexpected(what),
         }
-        self.unexpected(what)
     }
 
     fn deeper<T>(&mut self, f: impl FnOnce(&mut Self) -> R<T>) -> R<T> {
@@ -325,8 +332,12 @@ impl Parser {
         let has_owner = owner.is_some();
         let params = self.comma_list(")", |p| {
             let inout = p.eat("inout");
-            let name = p.ident("parametr nomi")?;
-            let is_self = name.s == "self";
+            let is_self = *p.peek() == Tok::Ident("self".into());
+            let name = if is_self {
+                Name { s: "self".into(), span: p.next().span }
+            } else {
+                p.ident("parametr nomi")?
+            };
             if is_self != (first && has_owner) {
                 let msg = if is_self {
                     "`self` faqat metodning birinchi parametri bo'ladi"
@@ -537,16 +548,16 @@ impl Parser {
             let Token { tok, span } = p.next();
             let kind = match tok {
                 Tok::Ident(s) if s == "_" => PatKind::Wild,
-                Tok::Ident(s) => {
+                Tok::Ident(s) if s != "self" => {
                     if p.eat("(") {
                         PatKind::Variant(s, p.comma_list(")", |p| p.pattern())?)
                     } else {
                         PatKind::Name(s)
                     }
                 }
-                Tok::Int(v) => PatKind::Int(v),
+                Tok::Int(v) => PatKind::Int(fits(v, span)?),
                 Tok::P("-") => match p.next().tok {
-                    Tok::Int(v) => PatKind::Int(-v),
+                    Tok::Int(v) => PatKind::Int(v.wrapping_neg()),
                     _ => return Err(err("E0112", span, "`-` dan keyin butun son kutilgan edi")),
                 },
                 Tok::P("true") => PatKind::Bool(true),
@@ -606,9 +617,13 @@ impl Parser {
             _ => return self.postfix(),
         };
         self.next();
+        if op == UnOp::Neg && *self.peek() == Tok::Int(i64::MIN) {
+            self.next();
+            return Ok(Expr { kind: ExprKind::Int(i64::MIN), span });
+        }
         let e = self.deeper(|p| p.unary())?;
         Ok(match (op, e.kind) {
-            (UnOp::Neg, ExprKind::Int(v)) => Expr { kind: ExprKind::Int(-v), span },
+            (UnOp::Neg, ExprKind::Int(v)) if v != i64::MIN => Expr { kind: ExprKind::Int(-v), span },
             (UnOp::Neg, ExprKind::Float(v)) => Expr { kind: ExprKind::Float(-v), span },
             (op, kind) => Expr { kind: ExprKind::Unary(op, Box::new(Expr { kind, span: e.span })), span },
         })
@@ -654,7 +669,7 @@ impl Parser {
         let kind = match self.peek().clone() {
             Tok::Int(v) => {
                 self.next();
-                ExprKind::Int(v)
+                ExprKind::Int(fits(v, span)?)
             }
             Tok::Float(v) => {
                 self.next();

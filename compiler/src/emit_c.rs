@@ -81,6 +81,8 @@ struct Gen<'a> {
     fns: HashMap<(usize, Vec<Type>), String>,
     fn_queue: Vec<(usize, Vec<Type>)>,
     too_deep: Option<u32>,
+    /// `rc` javoblari.
+    counted: HashMap<Type, bool>,
     // Joriy funksiya.
     f: &'a TFn,
     targs: Vec<Type>,
@@ -111,6 +113,7 @@ pub fn emit(p: &Program, debug: bool) -> Result<String, Diag> {
         fns: HashMap::new(),
         fn_queue: vec![],
         too_deep: None,
+        counted: HashMap::new(),
         f: &p.fns[p.main],
         targs: vec![],
         ret: Type::Void,
@@ -151,9 +154,9 @@ fn section(tpl: &'static str, name: &str) -> (Vec<&'static str>, &'static str) {
     panic!("shablonda `{name}` bo'limi yo'q");
 }
 
-/// Modul nomi bilan: `util.Point` -> `util_Point`.
+/// Modul nomi bilan: `util.Point` -> `util_Point`, bir xil nomli ikkinchi modulda `util#2.Point` -> `util_2_Point`.
 fn c_name(n: &str) -> String {
-    n.replace('.', "_")
+    n.replace(['.', '#'], "_")
 }
 
 fn is_err(t: &Type, variant: usize) -> bool {
@@ -203,7 +206,8 @@ impl<'a> Gen<'a> {
         if self.mangled.insert(t.clone(), m.clone()).is_some() {
             return m;
         }
-        if !matches!(m.as_str(), "int" | "float" | "bool" | "str" | "void" | "ptr") {
+        // `too_deep` dan keyin faqat xato chiqadi: qolgan tiplar soni eksponensial bo'lishi mumkin.
+        if self.too_deep.is_none() && !matches!(m.as_str(), "int" | "float" | "bool" | "str" | "void" | "ptr") {
             self.types.push(t.clone());
             self.op("core", t);
             // Tarkibidagi tiplar ham kerak bo'ladi.
@@ -256,7 +260,10 @@ impl<'a> Gen<'a> {
         if t.size() > MAX_SIZE {
             return false; // `mangle` bu haqda xato beradi.
         }
-        match t {
+        if let Some(b) = self.counted.get(t) {
+            return *b;
+        }
+        let b = match t {
             Type::Str | Type::List(_) | Type::Map(..) | Type::Chan(_) => true,
             Type::Struct(i, a) => {
                 let fs: Vec<Type> = self.p.defs.structs[*i].fields.iter().map(|f| f.1.subst(a)).collect();
@@ -267,7 +274,9 @@ impl<'a> Gen<'a> {
                 fs.iter().enumerate().any(|(k, f)| self.is_boxed(t, v, k) || self.rc(f))
             }),
             _ => false,
-        }
+        };
+        self.counted.insert(t.clone(), b);
+        b
     }
 
     /// Enum maydoni shu enumni qiymat sifatida o'z ichiga olsa, u heap'da turadi.
@@ -1798,6 +1807,7 @@ impl<'a> Gen<'a> {
         match &i.kind {
             TKind::Local(l) if self.f.locals[*l].inout => format!("(*{})", self.local(*l)),
             TKind::Local(l) => self.local(*l),
+            TKind::Int(i64::MIN) => "INT64_MIN".into(),
             TKind::Int(n) => format!("INT64_C({n})"),
             _ => unreachable!(),
         }

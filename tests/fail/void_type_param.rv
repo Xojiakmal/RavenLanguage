@@ -1,0 +1,14 @@
+struct Box[T] { f: fn() -> T }
+
+fn hi() {}
+
+fn apply[T](f: fn() -> T) -> T { return f() }
+
+fn same[T](r: Result[T]) -> Result[T] { return r }
+
+fn main() {
+    apply(hi) // xato: E0211
+    print(Box(f: hi)) // xato: E0211
+    let r: Result[void] = same(ok())
+    print(r)
+}
