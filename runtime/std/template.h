@@ -606,12 +606,16 @@ static void tp_buf_clear(TpAt* s) {
 static void tp_attr_named(TpAt* s) {
     static const char* const urls[] = {"href", "src", "action", "formaction", "poster", "cite", "data", "background", "ping", "manifest", "xlink:href", NULL};
     static const char* const sets[] = {"srcset", "imagesrcset", NULL};
+    // `<animate attributeName="href" to="...">` havolani almashtiradi. `values` da `;` bilan bir nechta havola turadi.
+    static const char* const moves[] = {"animate", "set", NULL};
+    static const char* const ends[] = {"to", "from", "by", NULL};
     const char* a = s->attr;
-    s->kind = tp_in(a, urls) ? TP_K_URL
+    bool move = tp_in(s->tag, moves);
+    s->kind = tp_in(a, urls) || (move && tp_in(a, ends)) ? TP_K_URL
         : tp_in(a, sets) ? TP_K_SRCSET
         : strcmp(a, "style") == 0 ? TP_K_STYLE
         : strcmp(a, "srcdoc") == 0 ? TP_K_SRCDOC
-        : a[0] == 'o' && a[1] == 'n' ? TP_K_EVENT
+        : (a[0] == 'o' && a[1] == 'n') || (move && strcmp(a, "values") == 0) ? TP_K_EVENT
         : strcmp(a, "type") == 0 && strcmp(s->tag, "script") == 0 && !s->end && !s->js ? TP_K_TYPE
         : TP_K_PLAIN;
 }

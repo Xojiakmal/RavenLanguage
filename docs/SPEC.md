@@ -144,6 +144,7 @@ match shape {
 - **Panic** tuzatib bo'lmaydigan xato: stderr'ga `panic: <xabar>` va `fayl:qator`, kod 101. Ushlab bo'lmaydi. Yagona chegara `web` (9.9): handler yoki middleware ichidagi panic faqat shu so'rovni 500 bilan tugatadi (`on_error` dagisida oddiy xato javobi ketadi). Handler `spawn` qilgan oqimdagi panic, stek to'lishi va xotira tugashi baribir butun dasturni to'xtatadi.
 - Kompilyator xatosi: `E` kodi, o'zbekcha matn, `fayl:qator:ustun` va kod parchasi. Kodlar barqaror, matn o'zgarishi mumkin.
 - Generik funksiya o'zini tobora kattaroq tip bilan chaqirsa (`f([x])`), kompilyator E0601 beradi.
+- Tip parametri `void` bo'lishi mumkin emas (E0211), faqat `Result[T]` ichida mumkin. Unda ham `ok` ichidagi qiymat ishlatilmasligi kerak: `r?` gap sifatida bo'ladi, `let v = r?` esa E0211.
 
 ## 9. Modullar, C, oqimlar va standart kutubxona
 
@@ -312,7 +313,7 @@ return app.run(8080)
 {% end %}
 ```
 
-- Qiymat joyiga qarab ekranlanadi: matn, atribut, manzil (`javascript:` va `data:` o'rniga `#`), CSS, `application/json`. `{{ x | raw }}` ekranlamaydi, faqat tayyor HTML uchun.
+- Qiymat joyiga qarab ekranlanadi: matn, atribut, manzil (`javascript:` va `data:` o'rniga `#`, SVG `<animate>` va `<set>` ning `to`, `from`, `by` atributlari ham), CSS, `application/json`. `{{ x | raw }}` ekranlamaydi, faqat tayyor HTML uchun.
 - Boshqa `<script>` va `<style>` ichida, `on*` atributlarda va qo'shtirnoqsiz atributda `{{ }}` xato.
 - Ifoda: nom, `.maydon`, satr, son, `true false null`, `not and or`, solishtirish. Arifmetika yo'q. Yolg'on: `0`, `""`, bo'sh ro'yxat va lug'at, `null`, yo'q nom. `{{ }}` da yo'q nom xato.
 

@@ -90,6 +90,10 @@ salom {% extends "base.html" %}
 ----
 <a onclick="f({{ x }})">
 ----
+<svg><a><animate attributeName="href" values="#;{{ x }}"/></a></svg>
+----
+<svg><a><set attributeName="href" to="javascript:{{ x }}"/></a></svg>
+----
 <iframe srcdoc="{{ x }}"></iframe>
 ----
 <script>

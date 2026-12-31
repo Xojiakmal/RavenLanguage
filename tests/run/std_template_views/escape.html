@@ -11,3 +11,4 @@
 {% end %}
 <a href="{% if yes %}/a{% else %}/b{% end %}/{{ id }}">4</a> <a href="https://{{ id }}/">5</a> <a href="{{ base }}/x?y={{ id }}">6</a>
 <input value="{{ id }}" {% if yes %}checked{% end %}/><a href=/static>7</a> 1 < 2
+<svg><a>{% for v in values %}<set attributeName="href" to="{{ v }}"/>{% end %}</a></svg>

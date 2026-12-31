@@ -147,6 +147,7 @@ a=1;b=[null,&quot;&lt;&quot;];
 <button onclick="save()" class="c1 c2 ">ok</button>
 <a href="/a/a%20b/../%3F%26">4</a> <a href="https://a%20b/../%3F%26/">5</a> <a href="https://a.uz/x?y=a%20b%2F..%2F%3F%26">6</a>
 <input value="a b/../?&amp;" checked/><a href=/static>7</a> 1 < 2
+<svg><a><set attributeName="href" to="a%27b%22c%3Cd%3E&amp;e%20-"/><set attributeName="href" to="#"/><set attributeName="href" to="#"/><set attributeName="href" to="https://a.uz/x?a=1&amp;b=%20#z"/><set attributeName="href" to="/yo%27l/%C3%B6%20b?x=1"/><set attributeName="href" to="mailto:a@b.uz"/><set attributeName="href" to="#"/><set attributeName="href" to="--%3E%3Cscript%3Ex%3C/script%3E"/><set attributeName="href" to="#"/><set attributeName="href" to="12px"/><set attributeName="href" to="%3C/title%3E%3C/textarea%3E"/><set attributeName="href" to="%E2%80%A8%5C"/><set attributeName="href" to=""/><set attributeName="href" to="1.5"/><set attributeName="href" to=""/><set attributeName="href" to="true"/><set attributeName="href" to="#"/></a></svg>
 
 err(Error(message: "yoq.html: bunday sahifa yo'q, bor: admin/mid.html, admin/users.html, base.html, escape.html, lang.html, parts/nav.html"))
 err(Error(message: "../tests/run/std_template_views/lang.html: sahifa ma'lumoti obyekt bo'lishi kerak: `{\"nom\": qiymat}`"))
@@ -191,6 +192,8 @@ views/x.html:1: teg yoki atribut nomida `{{ }}` mumkin emas: `{% if %}` bilan ta
 views/x.html:1: teg yoki atribut nomida `{{ }}` mumkin emas: `{% if %}` bilan tayyor nomlardan tanlang
 views/x.html:1: teg yoki atribut nomida `{{ }}` mumkin emas: `{% if %}` bilan tayyor nomlardan tanlang
 views/x.html:1: `onclick` atributida `{{ }}` mumkin emas: qiymatni `data-` atributda bering va skriptda o'qing
+views/x.html:1: `values` atributida `{{ }}` mumkin emas: qiymatni `data-` atributda bering va skriptda o'qing
+views/x.html:1: `javascript:` yoki `data:` havolasida `{{ }}` mumkin emas: qiymatni `data-` atributda bering
 views/x.html:1: `srcdoc` atributida `{{ }}` mumkin emas: alohida sahifa qilib, `src` bering
 views/x.html:2: `<script>` ichida `{{ }}` mumkin emas: qiymatni `data-` atributda yoki `<script type="application/json">` da bering
 views/x.html:1: `<script>` ichida `{{ }}` mumkin emas: qiymatni `data-` atributda yoki `<script type="application/json">` da bering

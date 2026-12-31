@@ -81,6 +81,8 @@ struct Gen<'a> {
     fns: HashMap<(usize, Vec<Type>), String>,
     fn_queue: Vec<(usize, Vec<Type>)>,
     too_deep: Option<u32>,
+    /// Generik funksiya `Result[void]` ichidagi `void` ni qiymat qilib ishlatgan qator.
+    void_value: Option<u32>,
     /// `rc` javoblari.
     counted: HashMap<Type, bool>,
     // Joriy funksiya.
@@ -113,6 +115,7 @@ pub fn emit(p: &Program, debug: bool) -> Result<String, Diag> {
         fns: HashMap::new(),
         fn_queue: vec![],
         too_deep: None,
+        void_value: None,
         counted: HashMap::new(),
         f: &p.fns[p.main],
         targs: vec![],
@@ -202,6 +205,15 @@ impl<'a> Gen<'a> {
             Type::Enum(i, a) => format!("E{i}{}{}", c_name(&self.p.defs.enums[*i].name), args(self, a)),
             Type::Fn(p, r) => format!("F{}{}_{}", p.len(), args(self, p), self.mangle(r)),
         };
+        // `void` faqat `Result[void]` da va funksiya natijasida bo'ladi.
+        match t {
+            Type::List(e) | Type::Chan(e) => self.no_void(e),
+            Type::Map(_, v) => self.no_void(v),
+            Type::Struct(_, a) => a.iter().for_each(|t| self.no_void(t)),
+            Type::Enum(i, a) if *i != RESULT => a.iter().for_each(|t| self.no_void(t)),
+            Type::Fn(p, _) => p.iter().for_each(|t| self.no_void(t)),
+            _ => {}
+        }
         // Rekursiv tipda ichki chaqiruv uni allaqachon ro'yxatga olgan bo'lishi mumkin.
         if self.mangled.insert(t.clone(), m.clone()).is_some() {
             return m;
@@ -230,6 +242,12 @@ impl<'a> Gen<'a> {
         m
     }
 
+    fn no_void(&mut self, t: &Type) {
+        if *t == Type::Void {
+            self.void_value.get_or_insert(self.line);
+        }
+    }
+
     fn cty(&mut self, t: &Type) -> String {
         let m = self.mangle(t);
         match t {
@@ -246,6 +264,7 @@ impl<'a> Gen<'a> {
 
     /// Yordamchi funksiyani (`eq`, `show`, ...) talab qiladi va nomini qaytaradi.
     fn op(&mut self, op: &'static str, t: &Type) -> String {
+        self.no_void(t);
         if matches!(t, Type::List(_) | Type::Map(..) | Type::Chan(_) | Type::Struct(..) | Type::Enum(..) | Type::Fn(..))
             && !self.ops.contains(&(op, t.clone()))
         {
@@ -336,6 +355,10 @@ impl<'a> Gen<'a> {
             if let Some(line) = self.too_deep {
                 let msg = "generik tip cheksiz o'sib ketdi: o'zini kattaroq tip bilan chaqirmoqda";
                 return Err(err("E0601", Span::from_loc(line), msg));
+            }
+            if let Some(line) = self.void_value {
+                let msg = "generik funksiya `Result[void]` bilan chaqirilgan, lekin bu yerda ichidagi qiymatni ishlatadi: `void` qiymat emas";
+                return Err(err("E0211", Span::from_loc(line), msg));
             }
             if let Some((id, targs)) = self.fn_queue.pop() {
                 bodies.push_str(&self.function(id, targs));
@@ -1069,6 +1092,7 @@ impl<'a> Gen<'a> {
         let mut out = Vec::new();
         for (i, e) in es.iter().enumerate() {
             let v = self.ex(e);
+            self.no_void(&v.ty);
             let later = es[i + 1..].iter().any(|e| has_ref(e));
             out.push(if later { self.stabilize(v) } else { v });
         }
@@ -1841,6 +1865,7 @@ impl<'a> Gen<'a> {
             TStmtKind::Let(Some(l), e) => {
                 let v = self.ex(e);
                 let ty = v.ty.clone();
+                self.no_void(&ty);
                 let name = self.local(*l);
                 let borrow = !v.owned && v.long && !self.f.locals[*l].mutable;
                 let c = if borrow { v.c } else { self.take(v) };

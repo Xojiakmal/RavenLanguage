@@ -1,0 +1,19 @@
+// `Result[void]` generik funksiyaga beriladi, lekin ichidagi qiymat ishlatilmaydi.
+fn same[T](a: Result[T]) -> Result[T] {
+    a?
+    match a {
+        ok(_) => return a
+        err(e) => return err(e.message)
+    }
+}
+
+fn keep[T](a: Result[T]) -> Result[T] {
+    let v = a? // xato: E0211
+    return ok(v)
+}
+
+fn f() -> Result[void] { return ok() }
+
+fn main() {
+    print(same(f()).is_ok(), keep(ok(1)).is_ok(), keep(f()).is_ok())
+}
