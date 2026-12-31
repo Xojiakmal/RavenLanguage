@@ -82,10 +82,22 @@ static void rv_flush_out(void) {
     rv_write_all(1, rv_out, n);
 }
 
+// Dastur odatdagidek tugaganda bajariladigan ish: `sqlite` ochiq bazalarni yopadi.
+static void (*rv_at_exit)(void);
+
 static void rv_flush(void) {
     rv_out_lock();
     rv_flush_out();
     rv_out_unlock();
+}
+static void rv_end(void) {
+    rv_flush();
+    void (*f)(void) = __atomic_load_n(&rv_at_exit, __ATOMIC_ACQUIRE);
+    if (f) f();
+}
+static _Noreturn void rv_exit(int code) {
+    rv_end();
+    _exit(code);
 }
 
 static void rv_put_out(const char* p, size_t n) {
@@ -801,7 +813,7 @@ int main(int argc, char** argv) {
 #endif
     }
 #endif
-    rv_flush();
+    rv_end();
 #if defined(RV_THREADS) && !defined(RV_SAN)
     // Boshqa oqimlar hali ishlayotgan bo'lishi mumkin.
     _exit(0);

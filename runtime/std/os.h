@@ -20,7 +20,4 @@ static void os_sleep(double s) {
     struct timespec t = {(time_t)s, (long)((s - (double)(time_t)s) * 1e9)};
     while (nanosleep(&t, &t) != 0 && errno == EINTR) {}
 }
-static void os_exit(int64_t code) {
-    rv_flush();
-    _exit((int)(code & 255));
-}
+static void os_exit(int64_t code) { rv_exit((int)(code & 255)); }

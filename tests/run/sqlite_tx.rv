@@ -1,0 +1,82 @@
+import fs
+import os
+import sqlite
+
+struct Acc { id: int, sum: int }
+struct Move { from: int, to: int, sum: int }
+
+fn transfer(db: sqlite.Db, m: Move) -> Result[int] {
+    db.exec("update acc set sum = sum - ? where id = ?", [m.sum, m.from])?
+    db.exec("update acc set sum = sum + ? where id = ?", [m.sum, m.to])?
+    let left: List[Acc] = db.select("select id, sum from acc where id = ?", [m.from])?
+    if left[0].sum < 0 { return err("pul yetmaydi") }
+    return ok(left[0].sum)
+}
+
+// Ichki `tx` xatosi tashqisini bekor qilmaydi.
+fn both(db: sqlite.Db, m: Move) -> Result[void] {
+    print(db.tx(transfer, m))
+    print(db.tx(transfer, Move(from: 2, to: 1, sum: 1000000)))
+    return ok()
+}
+
+fn worker(db: sqlite.Db, n: int, done: Channel[int]) {
+    var good = 0
+    for i in 0..100 {
+        if db.tx(transfer, Move(from: i % 3 + 1, to: (i + n) % 3 + 1, sum: 1)).is_ok() { good += 1 }
+        db.exec("insert into log(who, n) values(?, ?)", [n, i]).unwrap()
+        let mine = db.query("select 1 from log where id = ? and who = ? and n = ?", [db.last_id(), n, i])
+        good += mine.unwrap().len
+    }
+    done.send(good)
+}
+
+// Tranzaksiyani yopmay tugaydi.
+fn careless(db: sqlite.Db, done: Channel[int]) {
+    db.exec("begin", []).unwrap()
+    db.exec("delete from acc", []).unwrap()
+    done.send(0)
+}
+
+fn show(db: sqlite.Db) -> Result[void] {
+    let xs: List[Acc] = db.select("select id, sum from acc order by id", [])?
+    var total = 0
+    for a in xs { total += a.sum }
+    print(xs.len, total)
+    return ok()
+}
+
+fn main() -> Result[void] {
+    let path = "/tmp/raven-tx-{os.time()}-{os.clock()}.db"
+    let db = sqlite.open(path)?
+    let same = sqlite.open(path)?
+    print(db.query("pragma journal_mode", [])?, db.query("pragma synchronous", [])?)
+    db.exec("create table acc(id integer primary key, sum int); create table log(id integer primary key, who int, n int)", [])?
+    for i in 1..=3 { db.exec("insert into acc values(?, 1000)", [i])? }
+    match db.exec("insert into acc values(1, 0)", []) {
+        ok(_) => print("?")
+        err(e) => print(e.code == sqlite.DUPLICATE, e.message)
+    }
+    print(db.exec("insert into yoq values(1)", []))
+
+    db.tx(both, Move(from: 1, to: 2, sum: 10))?
+    print(db.tx(transfer, Move(from: 1, to: 2, sum: 5000)))
+    print(db.exec("rollback", []).is_err())
+    show(db)?
+
+    let done: Channel[int] = channel(8)
+    for n in 0..8 { spawn worker(if n % 2 == 0 { db } else { same }, n, done) }
+    var good = 0
+    for _ in 0..8 { good += done.recv().unwrap() }
+    print(good, db.last_id())
+    show(same)?
+    spawn careless(db, done)
+    done.recv()
+    show(db)?
+
+    same.close()
+    db.close()
+    print(fs.exists("{path}-wal"), db.query("select 1", []))
+    fs.remove(path)?
+    return ok()
+}

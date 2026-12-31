@@ -243,7 +243,10 @@ let users: List[User] = db.select("select id, name from users where id > ?", [0]
 - Tizimdagi `libsqlite3` ishlatiladi. `:memory:` xotiradagi baza.
 - `exec(sql, qiymatlar) -> Result[int]` (o'zgargan qatorlar), `query -> Result[List[Json]]`, `select -> Result[List[T]]`, `last_id()`, `close()`. Qiymatlarni doim `?` orqali bering. Parametrsiz `exec` bir nechta gapni qabul qiladi.
 - `List` va `Map` qiymati JSON matni bo'lib saqlanadi. `BOOLEAN` deb e'lon qilingan ustun `bool` bo'lib o'qiladi. `BLOB` o'qilmaydi, `hex(ustun)` ishlating.
-- `Db` ni oqimlarga uzatish mumkin, so'rovlar navbat bilan bajariladi. Tranzaksiya va `last_id()` ulanish bo'yicha umumiy: ko'p oqimda har oqim o'z `Db` sini ochgani yaxshi.
+- `db.tx(f, qiymat) -> Result[R]` bitta tranzaksiya: `f(db, qiymat)` `ok` qaytarsa saqlanadi, `err` qaytarsa hammasi bekor bo'ladi. Ichma-ich `tx` ham mumkin.
+- `unique` yoki `primary key` takrorlansa, xatoning kodi `sqlite.DUPLICATE`: `if e.code == sqlite.DUPLICATE { ... }`.
+- `Db` ni oqimlarga uzatish mumkin, so'rovlar navbat bilan bajariladi. Ochiq tranzaksiya uni boshlagan oqimniki: boshqalar tugashini 5 soniyagacha kutadi, keyin xato oladi. Oqim tranzaksiyani yopmay tugasa, u bekor bo'ladi. `last_id()` har oqimga alohida.
+- Fayl baza WAL rejimiga o'tadi va `synchronous=normal` bo'ladi: tok o'chsa, baza buzilmaydi, lekin oxirgi yozuvlar yo'qolishi mumkin. Dastur ishlayotganda bazaning yonida `-wal` va `-shm` fayllar turadi, shuning uchun zaxira nusxani fayldan ko'chirib emas, `db.exec("vacuum into 'nusxa.db'", [])` bilan oling.
 
 `Server`, `Db` va `Channel` qiymat semantikasidan istisno: nusxalari bitta narsani ko'rsatadi. `close()` dan keyin ishlatish xavfsiz: xato yoki panic bo'ladi.
 

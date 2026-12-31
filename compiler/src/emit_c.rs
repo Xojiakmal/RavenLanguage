@@ -343,7 +343,7 @@ impl<'a> Gen<'a> {
                 "static void rv_main(void) {{\n    {m} r = {main}();\n    if (r.tag == 1) {{\n        rv_flush();\n        \
                  RvStr* s = r.u.v1.f0->v.f0;\n        rv_write_all(2, \"xato: \", 6);\n        \
                  rv_write_all(2, s->data, (size_t)s->len);\n        rv_write_all(2, \"\\n\", 1);\n        \
-                 _exit(1);\n    }}\n}}\n"
+                 rv_exit(1);\n    }}\n}}\n"
             );
         }
         let (top, std) = self.headers();

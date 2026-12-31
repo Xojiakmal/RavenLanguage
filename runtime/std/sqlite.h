@@ -1,7 +1,9 @@
 // ---- sqlite ----
 #include <dlfcn.h>
+#include <sys/stat.h>
 
 #define sqlite_error rv_error
+#define SQ_DUPLICATE 2067
 
 static struct {
     int (*open_v2)(const char*, void**, int, const char*);
@@ -27,15 +29,23 @@ static struct {
     int (*total_changes)(void*);
     long long (*last_insert_rowid)(void*);
     const char* (*errmsg)(void*);
+    int (*extended_errcode)(void*);
+    int (*get_autocommit)(void*);
+    int (*libversion_number)(void);
+    void (*set_last_insert_rowid)(void*, long long);
 } sq;
 static const char* const sq_names[] = {
     "open_v2", "close_v2", "busy_timeout", "prepare_v2", "step", "finalize", "bind_parameter_count", "bind_null",
     "bind_int64", "bind_double", "bind_text", "column_count", "column_name", "column_decltype", "column_type",
     "column_int64", "column_double", "column_text", "column_bytes", "changes", "total_changes", "last_insert_rowid",
-    "errmsg",
+    "errmsg", "extended_errcode", "get_autocommit", "libversion_number", "set_last_insert_rowid",
 };
 static char sq_why[200];
 static pthread_once_t sq_once = PTHREAD_ONCE_INIT;
+static pthread_key_t sq_key;
+static bool sq_old;
+static void sq_abandon_all(void* p);
+static void sq_exit(void);
 
 static void sq_load(void) {
     void* h = dlopen("libsqlite3.so.0", RTLD_NOW);
@@ -55,17 +65,64 @@ static void sq_load(void) {
         }
         memcpy((char*)&sq + i * sizeof f, &f, sizeof f);
     }
+    pthread_key_create(&sq_key, sq_abandon_all);
+    __atomic_store_n(&rv_at_exit, sq_exit, __ATOMIC_RELEASE);
+    // https://sqlite.org/wal.html: 3.51.3 gacha ikki ulanish bir paytda yozsa, WAL bazani buzishi mumkin.
+    int v = sq.libversion_number();
+    sq_old = v < 3051003 && !(v >= 3044006 && v < 3045000) && !(v >= 3050007 && v < 3051000);
 }
 
 // Ulanishlar jadvali. Raqamda avlod ham bor: yopilgan bazaning raqami qayta ishlatilmaydi.
-typedef struct {
+//
+// `mu` bir vaqtda bitta gap bajarilishini ta'minlaydi. Ochiq tranzaksiya esa uni boshlagan oqimniki (`owner`):
+// boshqalar u tugaguncha `cv` da kutadi. Eski SQLite'da bitta faylning barcha ulanishlari bitta navbatda turadi (`turn`).
+typedef struct SqDb {
     pthread_mutex_t mu;
+    pthread_cond_t cv;
+    pthread_t owner;
+    int held, users, waiting;
+    int64_t turns;
+    struct SqDb* turn;
     void* db;
     int64_t gen;
+    bool open;
+    dev_t dev;
+    ino_t ino;
 } SqDb;
 static SqDb** sq_dbs;
 static int64_t sq_len;
 static pthread_mutex_t sq_mu = PTHREAD_MUTEX_INITIALIZER;
+
+// Oqimning o'z hisobi: `last_id` va ochiq tranzaksiyalari. Tartibi jadvalniki bilan bir xil.
+typedef struct {
+    int64_t id, last;
+    bool open;
+} SqMine;
+static _Thread_local SqMine* sq_mine;
+static _Thread_local int64_t sq_nmine;
+static _Thread_local int sq_nopen, sq_code;
+
+static int64_t sqlite_code(void) {
+    int c = sq_code;
+    sq_code = 0;
+    return c;
+}
+static void sq_fail(void* db) {
+    int c = sq.extended_errcode(db);
+    sq_code = c == 2067 || c == 1555 || c == 2579 ? SQ_DUPLICATE : 0;
+    rv_fail("sqlite", sq.errmsg(db));
+}
+
+// Parametrsiz gap. Javobning birinchi ustuni `want` bo'lsa yoki `want` NULL bo'lsa, true.
+static bool sq_do(void* db, const char* sql, const char* want) {
+    void* st = NULL;
+    if (sq.prepare_v2(db, sql, -1, &st, NULL) != 0) return false;
+    int r = sq.step(st);
+    const char* t = r == 100 && want ? (const char*)sq.column_text(st, 0) : NULL;
+    bool ok = want ? t && strcmp(t, want) == 0 : r == 100 || r == 101;
+    sq.finalize(st);
+    return ok;
+}
 
 static int64_t sqlite_open(RvStr* path) {
     pthread_once(&sq_once, sq_load);
@@ -80,53 +137,176 @@ static int64_t sqlite_open(RvStr* path) {
         sq.close_v2(db);
         return 0;
     }
+    struct stat st;
+    bool file = path->len && strcmp(path->data, ":memory:") && stat(path->data, &st) == 0;
+    // Kutish vaqti hali qo'yilmagan: boshqa dastur band qilib turgan baza eski holicha qoladi.
+    if (file && sq_do(db, "pragma journal_mode=wal", "wal")) sq_do(db, "pragma synchronous=normal", NULL);
     sq.busy_timeout(db, 5000);
+    rv_guard.hold++;
     pthread_mutex_lock(&sq_mu);
     int64_t i = 0;
-    while (i < sq_len && sq_dbs[i]->db) i++;
+    while (i < sq_len && (sq_dbs[i]->db || sq_dbs[i]->users)) i++;
     if (i == sq_len) {
-        sq_dbs = rv_realloc(sq_dbs, (size_t)++sq_len * sizeof *sq_dbs);
-        sq_dbs[i] = rv_alloc(sizeof(SqDb));
-        pthread_mutex_init(&sq_dbs[i]->mu, NULL);
-        sq_dbs[i]->gen = 0;
+        sq_dbs = rv_realloc(sq_dbs, (size_t)(sq_len + 1) * sizeof *sq_dbs);
+        SqDb* d = rv_alloc(sizeof *d);
+        *d = (SqDb){0};
+        pthread_condattr_t a;
+        pthread_condattr_init(&a);
+        pthread_condattr_setclock(&a, CLOCK_MONOTONIC);
+        pthread_mutex_init(&d->mu, NULL);
+        pthread_cond_init(&d->cv, &a);
+        sq_dbs[sq_len++] = d;
     }
     SqDb* d = sq_dbs[i];
+    d->turn = d;
+    d->dev = file ? st.st_dev : 0;
+    d->ino = file ? st.st_ino : 0;
+    for (int64_t k = 0; sq_old && file && k < sq_len; k++) {
+        SqDb* o = sq_dbs[k];
+        if (o->db && o->ino == d->ino && o->dev == d->dev) d->turn = o->turn;
+    }
+    d->turn->users++;
     d->db = db;
     int64_t id = ++d->gen << 20 | i;
     pthread_mutex_unlock(&sq_mu);
+    rv_guard.hold--;
     return id;
 }
 
-// Qulflangan ulanish yoki NULL.
-static SqDb* sq_get(int64_t id) {
-    pthread_mutex_lock(&sq_mu);
+static SqMine* sq_own(int64_t id) {
     int64_t i = id & ((1 << 20) - 1);
-    SqDb* d = i < sq_len ? sq_dbs[i] : NULL;
-    pthread_mutex_unlock(&sq_mu);
-    if (!d) return NULL;
-    pthread_mutex_lock(&d->mu);
+    if (i >= sq_nmine) {
+        sq_mine = rv_realloc(sq_mine, (size_t)(i + 1) * sizeof *sq_mine);
+        memset(sq_mine + sq_nmine, 0, (size_t)(i + 1 - sq_nmine) * sizeof *sq_mine);
+        sq_nmine = i + 1;
+        pthread_setspecific(sq_key, sq_mine);
+    }
+    if (sq_mine[i].id != id) sq_mine[i] = (SqMine){.id = id};
+    return &sq_mine[i];
+}
+
+static bool sq_live(SqDb* d, int64_t id) {
     pthread_mutex_lock(&sq_mu);
     bool ok = d->db && d->gen == id >> 20;
     pthread_mutex_unlock(&sq_mu);
-    if (ok) return d;
-    pthread_mutex_unlock(&d->mu);
-    return NULL;
-}
-static SqDb* sq_need(int64_t id) {
-    SqDb* d = sq_get(id);
-    if (!d) rv_fail("sqlite", "baza yopilgan");
-    return d;
+    return ok;
 }
 
-static void sqlite_close(int64_t id) {
-    SqDb* d = sq_get(id);
-    if (!d) return;
-    void* db = d->db;
+static bool sq_mine_turn(SqDb* t) { return !t->held || pthread_equal(t->owner, pthread_self()); }
+
+// Navbati kelgan ulanish yoki NULL. `sq_give` bilan qaytariladi.
+// Boshqa oqimning bitta tranzaksiyasi 5 soniyadan uzoq cho'zilsa, `SQ_USE` xato beradi, `SQ_CLOSE` esa kutmay oladi.
+enum { SQ_USE, SQ_CLOSE, SQ_EXIT };
+static SqDb* sq_take(int64_t id, int why) {
+    int64_t i = id & ((1 << 20) - 1);
+    pthread_mutex_lock(&sq_mu);
+    SqDb* d = i < sq_len ? sq_dbs[i] : NULL;
+    SqDb* t = d && d->db && d->gen == id >> 20 ? d->turn : NULL;
+    pthread_mutex_unlock(&sq_mu);
+    if (!t) {
+        rv_fail("sqlite", "baza yopilgan");
+        return NULL;
+    }
+    if (why != SQ_EXIT) pthread_mutex_lock(&t->mu);
+    else if (pthread_mutex_trylock(&t->mu)) return NULL;
+    rv_guard.hold++;
+    while (why != SQ_EXIT && !sq_mine_turn(t)) {
+        int64_t turn = t->turns;
+        int e = 0;
+        struct timespec at;
+        clock_gettime(CLOCK_MONOTONIC, &at);
+        at.tv_sec += 5;
+        t->waiting++;
+        while (!e && t->held && t->turns == turn) e = pthread_cond_timedwait(&t->cv, &t->mu, &at);
+        t->waiting--;
+        if (e && t->held && t->turns == turn) break;
+    }
+    const char* bad = !sq_live(d, id)                        ? "baza yopilgan"
+                      : why != SQ_CLOSE && !sq_mine_turn(t) ? "bazani boshqa oqimning yopilmagan tranzaksiyasi band qilib turibdi"
+                                                             : NULL;
+    if (!bad) return d;
+    rv_guard.hold--;
+    pthread_mutex_unlock(&t->mu);
+    rv_fail("sqlite", bad);
+    return NULL;
+}
+
+// Tranzaksiya ochiq qolsa, navbat shu oqimda qoladi, aks holda kutayotganlardan biri uyg'otiladi.
+static void sq_mark(SqDb* d, bool open) {
+    SqDb* t = d->turn;
+    if (open == d->open) return;
+    d->open = open;
+    t->held += open ? 1 : -1;
+    if (open) t->owner = pthread_self();
+    else t->turns++;
+}
+static void sq_leave(SqDb* t) {
+    if (!t->held && t->waiting) pthread_cond_signal(&t->cv);
+    rv_guard.hold--;
+    pthread_mutex_unlock(&t->mu);
+}
+static void sq_give(SqDb* d, int64_t id) {
+    bool open = !sq.get_autocommit(d->db);
+    SqMine* m = sq_own(id);
+    if (open != m->open) sq_nopen += open ? 1 : -1;
+    m->open = open;
+    sq_mark(d, open);
+    sq_leave(d->turn);
+}
+
+static void sq_close(int64_t id, int why) {
+    SqDb* d = sq_take(id, why);
+    if (!d) {
+        rv_err[0] = 0;
+        return;
+    }
+    // Yopish `-wal` ni bazaga ko'chiradi, shuning uchun u ham navbat ichida.
+    sq.close_v2(d->db);
+    sq_mark(d, false);
+    SqDb* t = d->turn;
     pthread_mutex_lock(&sq_mu);
     d->db = NULL;
+    t->users--;
     pthread_mutex_unlock(&sq_mu);
-    pthread_mutex_unlock(&d->mu);
-    sq.close_v2(db);
+    sq_leave(t);
+}
+static void sqlite_close(int64_t id) { sq_close(id, SQ_CLOSE); }
+
+// Yopilmay qolgan bazalar dastur tugaganda yopiladi, shunda yonida `-wal` fayl qolmaydi.
+static void sq_exit(void) {
+    for (int64_t i = 0;; i++) {
+        pthread_mutex_lock(&sq_mu);
+        int64_t id = i < sq_len ? sq_dbs[i]->gen << 20 | i : -1;
+        pthread_mutex_unlock(&sq_mu);
+        if (id < 0) return;
+        sq_close(id, SQ_EXIT);
+    }
+}
+
+// Shu oqim yopmay qoldirgan tranzaksiyalarni bekor qiladi va sonini qaytaradi.
+static int sq_abandon(void) {
+    int n = 0;
+    for (int64_t i = 0; sq_nopen && i < sq_nmine; i++) {
+        if (!sq_mine[i].open) continue;
+        int64_t id = sq_mine[i].id;
+        SqDb* d = sq_take(id, SQ_USE);
+        if (d) {
+            sq_do(d->db, "rollback", NULL);
+            sq_give(d, id);
+            n++;
+        } else {
+            rv_err[0] = 0;
+            sq_mine[i].open = false;
+            sq_nopen--;
+        }
+    }
+    return n;
+}
+static void sq_abandon_all(void* p) {
+    sq_abandon();
+    free(sq_mine);
+    sq_mine = NULL;
+    sq_nmine = 0;
 }
 
 static bool sq_bind(void* st, int k, @J v) {
@@ -191,7 +371,7 @@ static void sq_run(void* db, RvStr* sql, @JL* params, @JL** rows) {
         void* st = NULL;
         const char* tail = end;
         if (sq.prepare_v2(db, p, (int)(end - p), &st, &tail) != 0) {
-            rv_fail("sqlite", sq.errmsg(db));
+            sq_fail(db);
             return;
         }
         if (!st) {
@@ -222,14 +402,19 @@ static void sq_run(void* db, RvStr* sql, @JL* params, @JL** rows) {
         }
         bool ok = true;
         for (int i = 0; ok && i < want; i++) ok = sq_bind(st, i + 1, params->data[i]);
-        int n = rows ? sq.column_count(st) : 0, r = 0;
-        RvStr** names = rows && ok ? rv_alloc((size_t)(n + 1) * sizeof *names) : NULL;
-        for (int i = 0; names && i < n; i++) {
-            const char* c = sq.column_name(st, i);
-            names[i] = rv_from_bytes(c ? c : "", c ? (int64_t)strlen(c) : 0);
-        }
+        int n = 0, r = 0;
+        RvStr** names = NULL;
         while (ok && (r = sq.step(st)) == 100) {
             if (!rows) continue;
+            // Jadval boshqa ulanishda o'zgargan bo'lsa, ustunlar birinchi `step` dan keyin aniq bo'ladi.
+            if (!names) {
+                n = sq.column_count(st);
+                names = rv_alloc((size_t)(n + 1) * sizeof *names);
+                for (int i = 0; i < n; i++) {
+                    const char* c = sq.column_name(st, i);
+                    names[i] = rv_from_bytes(c ? c : "", c ? (int64_t)strlen(c) : 0);
+                }
+            }
             @JM* m = retain_@JM(&empty_@JM);
             for (int i = 0; ok && i < n; i++) {
                 @J v;
@@ -240,7 +425,7 @@ static void sq_run(void* db, RvStr* sql, @JL* params, @JL** rows) {
         }
         for (int i = 0; names && i < n; i++) release_str(names[i]);
         free(names);
-        if (!rv_err[0] && (!ok || r != 101)) rv_fail("sqlite", sq.errmsg(db));
+        if (!rv_err[0] && (!ok || r != 101)) sq_fail(db);
         sq.finalize(st);
         if (rv_err[0]) return;
         ran = true;
@@ -249,30 +434,61 @@ static void sq_run(void* db, RvStr* sql, @JL* params, @JL** rows) {
     if (!ran && rows) rv_fail("sqlite", "so'rov bo'sh");
 }
 
+// `last_insert_rowid()` ulanishniki, uni har oqim o'ziniki deb ko'rishi uchun gapdan oldin tiklab, keyin saqlab olamiz.
+static SqDb* sq_begin(int64_t id) {
+    SqDb* d = sq_take(id, SQ_USE);
+    if (d) sq.set_last_insert_rowid(d->db, sq_own(id)->last);
+    return d;
+}
+static void sq_end(SqDb* d, int64_t id) {
+    sq_own(id)->last = sq.last_insert_rowid(d->db);
+    sq_give(d, id);
+}
+
 static int64_t sqlite_exec(int64_t id, RvStr* sql, @JL* params) {
-    SqDb* d = sq_need(id);
+    SqDb* d = sq_begin(id);
     if (!d) return 0;
     int before = sq.total_changes(d->db);
     sq_run(d->db, sql, params, NULL);
     // `changes` faqat insert/update/delete dan keyin yangilanadi.
     int64_t n = sq.total_changes(d->db) == before ? 0 : sq.changes(d->db);
-    pthread_mutex_unlock(&d->mu);
+    sq_end(d, id);
     return n;
 }
 
 static @JL* sqlite_query(int64_t id, RvStr* sql, @JL* params) {
     @JL* rows = new_@JL(0);
-    SqDb* d = sq_need(id);
+    SqDb* d = sq_begin(id);
     if (!d) return rows;
     sq_run(d->db, sql, params, &rows);
-    pthread_mutex_unlock(&d->mu);
+    sq_end(d, id);
     return rows;
 }
 
 static int64_t sqlite_last_id(int64_t id) {
-    SqDb* d = sq_get(id);
-    if (!d) return 0;
-    int64_t r = sq.last_insert_rowid(d->db);
-    pthread_mutex_unlock(&d->mu);
-    return r;
+    int64_t i = id & ((1 << 20) - 1);
+    return i < sq_nmine && sq_mine[i].id == id ? sq_mine[i].last : 0;
+}
+
+// `tx`: ichma-ich chaqirilsa, ichkisi `savepoint` bo'ladi. Qiymati: ichki ekani.
+static bool sqlite_begin(int64_t id) {
+    SqDb* d = sq_take(id, SQ_USE);
+    if (!d) return false;
+    bool inner = !sq.get_autocommit(d->db);
+    if (!sq_do(d->db, inner ? "savepoint raven" : "begin immediate", NULL)) sq_fail(d->db);
+    sq_give(d, id);
+    return inner;
+}
+static void sqlite_end(int64_t id, bool inner, bool keep) {
+    SqDb* d = sq_take(id, SQ_USE);
+    if (!d) return;
+    if (keep && !sq_do(d->db, inner ? "release raven" : "commit", NULL)) {
+        sq_fail(d->db);
+        keep = false;
+    }
+    if (!keep) {
+        sq_do(d->db, inner ? "rollback to raven" : "rollback", NULL);
+        if (inner) sq_do(d->db, "release raven", NULL);
+    }
+    sq_give(d, id);
 }

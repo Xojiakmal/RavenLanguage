@@ -1,0 +1,12 @@
+[{"journal_mode":"wal"}] [{"synchronous":1}]
+true sqlite: UNIQUE constraint failed: acc.id
+err(Error(message: "sqlite: no such table: yoq"))
+ok(990)
+err(Error(message: "pul yetmaydi"))
+err(Error(message: "pul yetmaydi"))
+true
+3 3000
+1600 3
+3 3000
+3 3000
+false err(Error(message: "sqlite: baza yopilgan"))
