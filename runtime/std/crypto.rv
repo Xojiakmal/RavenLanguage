@@ -1,0 +1,34 @@
+// Parol, token va imzo uchun kriptografiya.
+
+extern "Raven" "raven/crypto.h" {
+    fn _hash_password(password: str) -> str
+    fn _check_password(password: str, hash: str) -> bool
+    fn _token() -> str
+    fn _sha256(text: str) -> str
+    fn _hmac(key: str, text: str) -> str
+    fn _equal(a: str, b: str) -> bool
+}
+
+fn _random(s: str) -> str {
+    if s == "" { panic("tasodifiy son olinmadi") }
+    return s
+}
+
+// Bazada saqlash uchun parol xeshi. Ataylab sekin, har chaqiruvda tuzi boshqa.
+fn hash_password(password: str) -> str { return _random(_hash_password(password)) }
+
+// Parol `hash_password` natijasiga mosmi. Buzuq yoki bo'sh `hash` ham bitta xesh vaqtini oladi:
+// foydalanuvchi topilmasa `check_password(password, "")` chaqiring, shunda javob vaqti uni oshkor qilmaydi.
+fn check_password(password: str, hash: str) -> bool { return _check_password(password, hash) }
+
+// Topib bo'lmaydigan 43 belgi: sessiya va tiklash havolasi uchun.
+fn token() -> str { return _random(_token()) }
+
+// SHA-256, 16 lik kichik harflarda. Parol uchun emas: juda tez.
+fn sha256(text: str) -> str { return _sha256(text) }
+
+// HMAC-SHA-256, 16 lik kichik harflarda: webhook imzosi uchun.
+fn hmac(key: str, text: str) -> str { return _hmac(key, text) }
+
+// Imzo va tokenlarni solishtiradi: vaqti qayerda farq borligini oshkor qilmaydi, faqat uzunlikni.
+fn equal(a: str, b: str) -> bool { return _equal(a, b) }

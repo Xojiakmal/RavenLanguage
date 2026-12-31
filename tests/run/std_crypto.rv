@@ -1,0 +1,31 @@
+import crypto
+
+fn check(name: str, ok: bool) { print(name, ok) }
+
+fn main() {
+    print(crypto.sha256(""))
+    print(crypto.sha256("abc"))
+    print(crypto.sha256("a".repeat(1000)))
+    // RFC 4231: 1, 2 va 5-misollar.
+    print(crypto.hmac("\u{b}".repeat(20), "Hi There"))
+    print(crypto.hmac("Jefe", "what do ya want for nothing?"))
+    print(crypto.hmac("\u{c}".repeat(20), "Test With Truncation").slice(0, 32))
+    print(crypto.hmac("kalit".repeat(30), "o'zbekcha 😀"))
+    print(crypto.equal("", ""), crypto.equal("abc", "abc"), crypto.equal("abc", "abd"), crypto.equal("abc", "ab"))
+
+    let t = crypto.token()
+    print(t.len, t != crypto.token(), t.contains("="), t.contains("+"), t.contains("/"))
+
+    let h = crypto.hash_password("parol")
+    print(h.len, h.starts_with("$scrypt$ln=14,r=8,p=5$"))
+    check("to'g'ri", crypto.check_password("parol", h))
+
+    // Python `hashlib.scrypt` yasagan, tezroq parametrlar bilan.
+    let a = "$scrypt$ln=4,r=8,p=1$MDEyMzQ1Njc4OWFiY2RlZg$IUsWDmptwmMzA6Objp6wpsBiYwathtIB/QLb/wt/ubQ"
+    check("Python", crypto.check_password("o'zbek 😀", a))
+    check("bo'sh parol", crypto.check_password("", "$scrypt$ln=1,r=1,p=2$eA$MUhFdb5mH0tfPQI4jrloOhQ"))
+    check("boshqa parol", crypto.check_password("o'zbek", a))
+    check("boshqa tuz", crypto.check_password("o'zbek 😀", a.replace("$MDEy", "$MDEz")))
+    check("boshqa parametr", crypto.check_password("o'zbek 😀", a.replace("ln=4", "ln=5")))
+    check("buzuq", crypto.check_password("o'zbek 😀", a + "="))
+}
