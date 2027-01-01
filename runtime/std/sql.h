@@ -202,18 +202,21 @@ static SqlWriter* sql_writers;
 static pthread_mutex_t sql_mu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_key_t sql_key;
 
-// Oqimning o'z hisobi: `last_id` va ochiq tranzaksiyasining ulanishi.
+// Oqimning o'z hisobi: `last_id`, ochiq tranzaksiyasining ulanishi va ichma-ich chuqurligi.
+// `floor`: `sql_abandon` shu chuqurlikkacha qaytaradi, undan pastdagisi chaqiruvchiniki.
 typedef struct {
     int64_t id, last;
     SqlConn* tx;
+    int depth, floor;
 } SqlMine;
 static _Thread_local SqlMine* sql_mine;
 static _Thread_local int64_t sql_nmine;
 static _Thread_local int sql_nopen;
 
-static int sql_abandon(void);
+static int sql_abandon(bool mark);
 static void sql_abandon_all(void* p) {
-    sql_abandon();
+    for (int64_t i = 0; i < sql_nmine; i++) sql_mine[i].floor = 0;
+    sql_abandon(false);
     free(sql_mine);
     sql_mine = NULL;
     sql_nmine = 0;
@@ -746,9 +749,11 @@ static void* my_connect(SqlPool* p) {
     my.options(h, 8, &zero);
     my.options(h, 21, &verify);
     my.options(h, 38, &force);
+    // `"nom"` uchala bazada ham jadval yoki ustun nomi, MySQL'da odatda satr bo'lardi.
+    static const char utc[] = "set time_zone='+00:00', sql_mode=concat(@@sql_mode, ',ANSI_QUOTES')";
     // 2: `update` mos kelgan qatorlarni sanaydi, boshqa bazalardagidek.
     bool ok = !rv_err[0] && my.real_connect(h, sock ? "localhost" : host, user, pass, db && *db ? db : NULL, port ? (unsigned)atoi(port) : 3306, sock, 2);
-    if (ok) ok = !my.real_query(h, "set time_zone='+00:00'", 22);
+    if (ok) ok = !my.real_query(h, utc, sizeof utc - 1);
     if (!ok && !rv_err[0]) sql_fail(p, my.error(h));
     free(u);
     if (ok) return h;
@@ -1043,6 +1048,7 @@ static void sql_give(SqlPool* p, SqlConn* c, SqlMine* m) {
     if (open != !!m->tx) sql_nopen += open ? 1 : -1;
     m->tx = open ? c : NULL;
     if (!open) {
+        m->depth = m->floor = 0;
         sql_write_unlock(p, c);
         pthread_mutex_lock(&p->mu);
         bool drop = c->dead || !p->open;
@@ -1088,17 +1094,32 @@ static bool sql_do(SqlPool* p, SqlConn* c, const char* q) {
 }
 
 // Shu oqim yopmay qoldirgan tranzaksiyalarni bekor qiladi va sonini qaytaradi.
-static int sql_abandon(void) {
+static int sql_abandon(bool mark) {
     int n = 0;
     for (int64_t i = 0; sql_nopen && i < sql_nmine; i++) {
         SqlMine* m = &sql_mine[i];
         if (!m->tx) continue;
+        if (mark) {
+            m->floor = m->depth;
+            continue;
+        }
+        if (m->floor && m->depth == m->floor) {
+            m->floor = 0;
+            continue;
+        }
         SqlPool* p = sql_pool(m->id);
+        SqlConn* c = m->tx;
         rv_guard.hold++;
-        if (!sql_do(p, m->tx, "rollback")) m->tx->dead = true;
+        bool ok = true;
+        if (!m->floor) ok = sql_do(p, c, "rollback");
+        for (; m->floor && ok && m->depth > m->floor; m->depth--) {
+            ok = sql_do(p, c, "rollback to savepoint raven") && sql_do(p, c, "release savepoint raven");
+        }
+        m->floor = 0;
+        if (!ok) c->dead = true;
         rv_err[0] = 0;
         sql_codev = 0;
-        sql_give(p, m->tx, m);
+        sql_give(p, c, m);
         n++;
     }
     return n;
@@ -1235,7 +1256,8 @@ static void sql_close(int64_t id) {
 }
 // Dastur tugaganda bo'sh ulanishlar yopiladi, shunda bazaning yonida `-wal` fayl qolmaydi.
 static void sql_exit(void) {
-    sql_abandon();
+    for (int64_t i = 0; i < sql_nmine; i++) sql_mine[i].floor = 0;
+    sql_abandon(false);
     for (int64_t i = 0;; i++) {
         SqlPool* p = sql_pool(i);
         if (!p) return;
@@ -1280,7 +1302,7 @@ static bool sql_begin(int64_t id) {
     if (!c) return false;
     SqlMine* m = sql_own(id);
     bool inner = m->tx != NULL;
-    sql_do(p, c, inner ? "savepoint raven" : sql_begins[p->kind]);
+    if (sql_do(p, c, inner ? "savepoint raven" : sql_begins[p->kind])) m->depth++;
     sql_give(p, c, m);
     return inner;
 }
@@ -1306,6 +1328,7 @@ static void sql_end(int64_t id, bool inner, bool keep) {
         memcpy(rv_err, first, sizeof first);
         sql_codev = code;
     }
+    m->depth--;
     sql_give(p, c, m);
 }
 static void sql_rows(bool on) { json_row = on; }

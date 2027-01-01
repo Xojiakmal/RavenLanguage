@@ -28,6 +28,9 @@ extern "Raven" "raven/web.h" {
     fn _stop(app: int) -> void
     fn _take(app: int) -> bool
     fn _done() -> void
+    fn _call(app: int, method: str, url: str, lines: str, body: str) -> bool
+    fn _call_end() -> int
+    fn _call_part(body: bool) -> str
     fn _id() -> int
     fn _kind() -> int
     fn _at() -> int
@@ -467,6 +470,35 @@ fn App[S].port(self) -> int { return _port(self._id) }
 fn App[S].close(self) {
     _stop(self._id)
     _wait(self._id)
+}
+
+// Portsiz so'rov, testlar uchun: yo'llar, middleware va xato sahifalari tarmoqdagidek ishlaydi.
+// Shu oqimdagi ochiq tranzaksiya saqlanadi. `cors` va `proxies` faqat `start` dan keyin hisobga olinadi, WebSocket 426 beradi.
+fn App[S].call(self, method: str, url: str, headers: Map[str, str], body: str) -> Result[http.Response] {
+    if self._wrong != "" { return err(self._wrong) }
+    var lines = ""
+    for k, v in headers {
+        if not _token(k) or v.contains("\r") or v.contains("\n") or v.contains("\u{0}") { return err("sarlavha noto'g'ri: {k}") }
+        lines += "{k}: {v}\r\n"
+    }
+    if not _call(self._id, method, url, lines, body) { return err(_error()) }
+    _serve(self, _request())
+    let status = _call_end()
+    var got: Map[str, str] = {}
+    for line in _call_part(false).split("\r\n") {
+        match line.find(":") {
+            some(at) => {
+                let k = line.slice(0, at).lower()
+                let v = line.slice(at + 2, line.len)
+                got[k] = match got.get(k) {
+                    some(old) => if k == "set-cookie" { "{old}\n{v}" } else { "{old}, {v}" }
+                    none => v
+                }
+            }
+            none => {}
+        }
+    }
+    return ok(http.Response(status: status, headers: got, body: _call_part(true)))
 }
 
 // Serverni yoqadi va to'xtatilguncha kutadi (Ctrl+C yoki SIGTERM).

@@ -72,6 +72,9 @@ fn shape[T: Json]() -> Shape[T] {
     }
 }
 
+// Struct maydonlarining nomlari bitta satrda: `"id","title"`. Kompilyatsiyada tayyorlanadi, `of` faqat tipni beradi.
+fn names[T: Json](of: Option[T]) -> str { return _names(of) }
+
 fn _type(j: Json) -> Type {
     let x = j.at(1)
     match j.at(0).as_str().unwrap() {

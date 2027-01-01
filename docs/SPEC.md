@@ -208,6 +208,7 @@ fn main() {
 - Metodlar: `to() -> Result[T]`, `get(kalit)` va `at(i)` (topilmasa `null`), `is_null() as_bool() as_int() as_float() as_str() as_list() as_map()` (`Option` qaytaradi).
 - `int` ga sig'magan son `float` bo'ladi. Ichma-ichlik chegarasi 512.
 - `let s: json.Shape[User] = json.shape()` tip tavsifini beradi: `s.name`, `s.fields` (har birida `name` va `type`) va `s.type`. `json.Type`: `json bool int float str choice(List[str]) list(Type) map(Type) option(Type) object(str, List[Field]) ref(str)`. O'zini ichida saqlagan struct ikkinchi marta `ref(nom)` bo'lib keladi. Struct bo'lmasa, `name` va `fields` bo'sh.
+- `json.names(of: Option[T]) -> str` struct maydonlarining nomlarini bitta satrda beradi: `"id","title"`. Kompilyatsiyada tayyorlanadi, ish vaqtida narxi yo'q; `of` faqat tipni bildiradi, `none` bo'lsa ham bo'ladi.
 
 ### 9.5. `fs`, `os`
 
@@ -276,6 +277,7 @@ let users: List[User] = db.select("select id, name from users where id > ?", [0]
 - `select` bazada yo'q tiplarni ochadi: `List`, `Map` va struct maydonlari JSON matndan, `bool` 0 va 1 dan, `float` va `int` aniq o'nlik sondan (`numeric`). `query` da `numeric` va sana matn bo'lib qoladi. `BLOB` o'qilmaydi.
 - Ulanishlar UTF-8 va UTC vaqtda. SQLite'da `foreign_keys` yoqilgan, o'qish parallel, yozish navbat bilan; `:memory:` bitta ulanishda ishlaydi.
 - Ochiq tranzaksiya uni boshlagan oqimniki, oqim uni yopmay tugasa, bekor bo'ladi. MySQL'da `create table` kabi gaplar tranzaksiyani o'zi saqlab yopadi, bunday `tx` xato qaytaradi.
+- `"nom"` uchala bazada ham jadval yoki ustun nomi, satr esa `'...'` bilan yoziladi (MySQL ulanishlarida `ANSI_QUOTES` yoqiladi).
 
 ### 9.9. `crypto`
 
@@ -307,6 +309,7 @@ return app.run(8080)
 - `use(f)`, `use_at(prefiks, f)`: middleware `fn(web.Req, S, web.Next[S]) -> Result[web.Reply]`, qo'shilgan tartibda. Davomi `next.run(r, s)`.
 - `static(prefiks, papka)`: `index.html`, `ETag`, `Range`. Nuqtali fayllar (`.well-known` dan tashqari) va symlink'lar berilmaydi.
 - `on_error(f)`: `fn(web.Req, S, int, str) -> Result[web.Reply]`, o'z xato sahifangiz.
+- `a.call(metod, manzil, sarlavhalar, tana) -> Result[http.Response]`: portsiz so'rov, testlar uchun. Yo'llar, middleware, xato sahifalari va statik fayllar tarmoqdagidek ishlaydi. Chaqirgan oqimning ochiq `sql` tranzaksiyasi saqlanadi (handler yopmay qoldirgani bekor bo'ladi), shuning uchun test tranzaksiya ichida ishlab, oxirida hammasini qaytarishi mumkin. Bir nechta `Set-Cookie` yangi qator bilan ajratiladi. `cors` va `proxies` faqat `start` dan keyin hisobga olinadi, WebSocket yo'li 426 beradi, handler ichidan chaqirilsa xato qaytadi.
 - `start(port)` orqa fonda, `run(port)` `SIGTERM` yoki Ctrl+C gacha. To'xtashda boshlangan so'rovlarga 10 soniya beriladi, ikkinchi signal darhol to'xtatadi. `port()`, `close()` (handler ichidan ham mumkin). Yo'l va sozlamalar `start` dan oldin beriladi, keyin qo'shilgan yo'l panic.
 
 **So'rov.** `Req`: `method path params query headers body ip https`. Faylli formada `body` bo'sh.

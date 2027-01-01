@@ -465,6 +465,7 @@ static bool ws_has(const char* name, const char* word) {
 
 // 0: ulansa bo'ladi, aks holda javob kodi.
 static int64_t web_ws_check(void) {
+    if (web_cur.local) return 426;
     if (!web_same(web_cur.t.in, web_cur.t.method_len, "GET") || !ws_has("upgrade", "websocket") || !ws_has("connection", "upgrade")) return 426;
     WebHead *v = web_find("sec-websocket-version"), *k = web_find("sec-websocket-key"), *o = web_find("origin");
     if (!v || !web_same(v->value, v->nvalue, "13")) return 426;
@@ -547,7 +548,7 @@ static void web_ws_begin(int64_t id) {
 
 // Handler tugadi: qolgan xabarlar va Close yuboriladi, mijozning javobi biroz kutiladi.
 static void web_ws_end(int64_t id, int64_t code, RvStr* why) {
-    int n = sq_abandon();
+    int n = sq_abandon(false);
     if (n) fputs("ogohlantirish: WebSocket tranzaksiyani yopmadi, u bekor qilindi\n", stderr);
     Ws* w = ws_ref(id);
     ws_lock(&ws_mu);

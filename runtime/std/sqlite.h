@@ -293,13 +293,15 @@ static void sq_exit(void) {
     }
 }
 
-// `sql` modulining xuddi shunday ishi, u import qilinmagan bo'lsa NULL.
-static int (*sq_more)(void);
+// `sql` modulining xuddi shunday ishi, u import qilinmagan bo'lsa NULL. `mark`: bekor qilmaydi,
+// hozir ochiq tranzaksiyalarni chegara qiladi, keyingi chaqiruv shulargacha qaytaradi.
+static int (*sq_more)(bool mark);
 
 // Shu oqim yopmay qoldirgan tranzaksiyalarni bekor qiladi va sonini qaytaradi.
-static int sq_abandon(void) {
+// `held`: `sq_floor` paytida bu modulning ochiq tranzaksiyasi bor edi, ular chaqiruvchiniki.
+static int sq_abandon(bool held) {
     int n = 0;
-    for (int64_t i = 0; sq_nopen && i < sq_nmine; i++) {
+    for (int64_t i = 0; !held && sq_nopen && i < sq_nmine; i++) {
         if (!sq_mine[i].open) continue;
         int64_t id = sq_mine[i].id;
         SqDb* d = sq_take(id, SQ_USE);
@@ -313,11 +315,17 @@ static int sq_abandon(void) {
             sq_nopen--;
         }
     }
-    int (*more)(void) = __atomic_load_n(&sq_more, __ATOMIC_ACQUIRE);
-    return more ? n + more() : n;
+    int (*more)(bool) = __atomic_load_n(&sq_more, __ATOMIC_ACQUIRE);
+    return more ? n + more(false) : n;
+}
+// Hozir ochiq tranzaksiyalarni keyingi `sq_abandon` dan asraydi.
+static bool sq_floor(void) {
+    int (*more)(bool) = __atomic_load_n(&sq_more, __ATOMIC_ACQUIRE);
+    if (more) more(true);
+    return sq_nopen > 0;
 }
 static void sq_abandon_all(void* p) {
-    sq_abandon();
+    sq_abandon(false);
     free(sq_mine);
     sq_mine = NULL;
     sq_nmine = 0;

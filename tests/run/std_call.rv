@@ -1,0 +1,80 @@
+// Portsiz so'rov, json.names va ochiq tranzaksiya ichidagi so'rovlar.
+import fs
+import json
+import os
+import sql
+import web
+
+struct Note { id: int, title: str }
+
+struct NewNote { title: str }
+
+fn add(r: web.Req, db: sql.Db) -> Result[web.Reply] {
+    let n: NewNote = r.data()?
+    let id = db.insert("insert into notes(title) values(?)", [n.title])?
+    var rep = web.json(201, {"id": id, "title": n.title})?
+    rep.cookie("a", "1", 0)
+    rep.cookie("b", "2 3", 1)
+    return ok(rep)
+}
+
+fn show(r: web.Req, db: sql.Db) -> Result[web.Reply] {
+    let rows: List[Note] = db.select("select {json.names(some(Note(id: 0, title: "")))} from notes where id = ?", [r.int("id")?])?
+    return web.json(200, web.found(rows.get(0))?)
+}
+
+// Ikki qavat tranzaksiya ichida yiqiladi.
+fn crash(r: web.Req, db: sql.Db) -> Result[web.Reply] {
+    db.tx(fn(d: sql.Db, a: int) -> Result[int] {
+        d.exec("insert into notes(title) values('x')", [])?
+        return d.tx(fn(d: sql.Db, a: int) -> Result[int] {
+            d.exec("insert into notes(title) values('y')", [])?
+            let xs: List[int] = []
+            return ok(xs[a])
+        }, 3)
+    }, 0)?
+    return web.text(200, "")
+}
+
+fn count(db: sql.Db) -> Result[json.Json] { return ok(db.query("select count(*) as n from notes", [])?[0].get("n")) }
+
+fn requests(db: sql.Db, a: web.App[sql.Db]) -> Result[int] {
+    let form = {"Content-Type": "application/x-www-form-urlencoded"}
+    let made = a.call("POST", "/notes", form, "title=Non+va+sut")?
+    print(made.status, made.headers["content-type"], made.body)
+    print(made.headers["set-cookie"])
+    print(a.call("GET", "/notes/1?x=1", {}, "")?)
+    print(a.call("HEAD", "/notes/1", {}, "")?.body == "")
+    print(a.call("GET", "/notes/9", {}, "")?.status, a.call("GET", "/yo'q", {"Accept": "text/html"}, "")?.body.contains("<h1>404"))
+    print(a.call("PUT", "/notes/1", {}, "")?.headers["allow"], a.call("POST", "/notes", {"Origin": "https://begona.uz"}, "\{\}")?.status)
+    print(a.call("GET", "/crash", {}, "")?.status, count(db)?)
+    let file = a.call("GET", "/files/matn.txt", {}, "")?
+    print(file.status, file.body, a.call("GET", "/files/matn.txt", {"Range": "bytes=0-1"}, "")?.body.len)
+    print(a.call("GET", "/ws", {}, "")?.status)
+    return err("bekor")
+}
+
+fn main() -> Result[void] {
+    let db = sql.open("sqlite::memory:")?
+    db.exec("create table notes(id integer primary key, title text not null)", [])?
+    var a = web.app(db)
+    a.post("/notes", add)
+    a.get("/notes/:id", show)
+    a.get("/crash", crash)
+    a.ws("/ws", fn(r: web.Req, db: sql.Db, s: web.Socket) -> Result[void] { return ok() })
+    let dir = "/tmp/raven-call-{os.time()}-{os.clock()}"
+    fs.mkdir(dir)?
+    fs.write("{dir}/matn.txt", "salom")?
+    a.static("/files", dir)?
+    // Hamma so'rov bitta tranzaksiyada, oxirida iz qolmaydi.
+    print(db.tx(requests, a))
+    print(count(db)?)
+    // Tranzaksiyasiz ham yopilmagani bekor bo'ladi.
+    print(a.call("GET", "/crash", {}, "")?.status, count(db)?)
+    for bad in [a.call("GET", "/a b", {}, ""), a.call("G T", "/", {}, ""), a.call("GET", "/", {"A": "1\r\nB: 2"}, "")] { print(bad) }
+    print("[{json.names(none_of(1))}]")
+    fs.remove("{dir}/matn.txt")?
+    return fs.remove(dir)
+}
+
+fn none_of(x: int) -> Option[int] { return none }

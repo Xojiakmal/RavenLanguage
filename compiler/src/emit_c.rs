@@ -1722,6 +1722,15 @@ impl<'a> Gen<'a> {
                 let c = self.lit(&s);
                 return self.konst(c, ty);
             }
+            "_names" => {
+                let Type::Enum(OPTION, a) = &recv else { unreachable!() };
+                let names: Vec<_> = match &a[0] {
+                    Type::Struct(i, _) => self.p.defs.structs[*i].fields.iter().map(|f| format!("\"{}\"", f.0)).collect(),
+                    _ => vec![],
+                };
+                let c = self.lit(&names.join(","));
+                return self.konst(c, ty);
+            }
             "channel" => format!("new_{}({all}, {line})", self.mangle(&ty)),
             "is_null" => format!("{all} == NULL"),
             _ if matches!(recv, Type::Chan(_)) => {

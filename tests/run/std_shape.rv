@@ -35,4 +35,6 @@ fn main() {
     let n: json.Shape[List[int]] = json.shape()
     print(n.name == "", n.fields.len, n.type)
     print(columns(Address(city: "a", zip: none)))
+    let a: Option[Address] = none
+    print(json.names(a), json.names(some(1)) == "")
 }

@@ -12,3 +12,4 @@ counts map(int)
 Page[Address] object("Page[Address]", [Field(name: "items", type: list(object("Address", [Field(name: "city", type: str), Field(name: "zip", type: option(int))]))), Field(name: "next", type: option(int))])
 true 0 list(int)
 ["city", "zip"]
+"city","zip" true

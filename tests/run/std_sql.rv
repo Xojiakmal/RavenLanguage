@@ -129,6 +129,9 @@ fn run(url: str) -> Result[int] {
     let back: List[Item] = db.select("select * from item where id = ?", [2])?
     print(back[0].note == some(long))
 
+    // `"nom"` uchala bazada ham ustun nomi.
+    print(db.query("select \"id\" from \"item\" where \"id\" = ?", [2])?)
+
     db.exec("drop table part", [])?
     db.exec("drop table item", [])?
     db.exec("drop table acc", [])?

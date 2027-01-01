@@ -28,5 +28,6 @@ ok(61)
 [{"sum":240}]
 45150
 true
+[{"id":2}]
 err(Error(message: "sql: baza yopilgan"))
 tamom

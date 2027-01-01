@@ -1,0 +1,17 @@
+201 application/json {"id":1,"title":"Non va sut"}
+a=1; Path=/; HttpOnly; SameSite=Lax
+b=2%203; Path=/; Max-Age=86400; HttpOnly; SameSite=Lax
+Response(status: 200, headers: {"content-type": "application/json", "x-content-type-options": "nosniff", "x-frame-options": "SAMEORIGIN", "referrer-policy": "strict-origin-when-cross-origin", "cache-control": "no-store"}, body: "{\"id\":1,\"title\":\"Non va sut\"}")
+true
+404 true
+GET, HEAD, OPTIONS 403
+500 1
+200 salom 2
+426
+err(Error(message: "bekor"))
+0
+500 0
+err(Error(message: "call: manzilda bo'sh joy yoki boshqaruv belgisi bor"))
+err(Error(message: "call: metod noto'g'ri"))
+err(Error(message: "sarlavha noto'g'ri: A"))
+[]

@@ -400,6 +400,10 @@ static _Thread_local struct {
     int file;
     struct stat st;
     const char* mime;
+    // Portsiz so'rov (`app.call`): javob tarmoqqa emas, shu yerga yoziladi.
+    bool local, held;
+    int status;
+    RvStr *head, *body;
 } web_cur;
 static int64_t web_serial;
 
@@ -666,10 +670,8 @@ static void web_forget(void) {
     web_cur.file = 0;
 }
 
-// Keyingi so'rovni kutadi va uni Raven kodiga tayyorlaydi. Ilova to'xtagan bo'lsa, false.
-static bool web_take(int64_t id) {
-    web_cur.app = web_app_of(id);
-    if (!ht_take(web_cur.app->ht, &web_cur.t)) return false;
+// `web_cur.t` dagi so'rovni Raven kodiga tayyorlaydi.
+static void web_begin(void) {
     clock_gettime(CLOCK_MONOTONIC, &web_cur.at);
     web_cur.serial = __atomic_add_fetch(&web_serial, 1, __ATOMIC_RELAXED);
     web_cur.active = true;
@@ -694,11 +696,17 @@ static bool web_take(int64_t id) {
     web_cur.set = 0;
     json_soft = json_row = false;
     rv_err[0] = 0;
+}
+// Keyingi so'rovni kutadi. Ilova to'xtagan bo'lsa, false.
+static bool web_take(int64_t id) {
+    web_cur.app = web_app_of(id);
+    if (!ht_take(web_cur.app->ht, &web_cur.t)) return false;
+    web_begin();
     return true;
 }
 static void web_log_error(RvStr* text);
 static void web_done(void) {
-    int n = sq_abandon();
+    int n = sq_abandon(web_cur.held);
     if (n) {
         static const char why[] = "tranzaksiya yopilmagan edi, bekor qilindi";
         RvStr* s = rv_str_of(why, sizeof why - 1);
@@ -714,7 +722,55 @@ static void web_done(void) {
     web_cur.active = false;
     json_soft = false;
     rv_err[0] = 0;
-    ht_done(web_cur.app->ht, &web_cur.t);
+    if (web_cur.local) free(web_cur.t.in);
+    else ht_done(web_cur.app->ht, &web_cur.t);
+}
+
+// Portsiz so'rov: matnini HTTP ko'rinishida yig'adi, shuning uchun qolgan hamma kod tarmoqdagidek ishlaydi.
+static bool web_call(int64_t id, RvStr* method, RvStr* url, RvStr* lines, RvStr* body) {
+    if (web_inside()) return rv_fail("call", "so'rov ichidan chaqirib bo'lmaydi"), false;
+    if (!ht_token(method->data, (size_t)method->len)) return rv_fail("call", "metod noto'g'ri"), false;
+    for (int64_t i = 0; i < url->len; i++) {
+        if ((uint8_t)url->data[i] <= 32 || url->data[i] == 127) return rv_fail("call", "manzilda bo'sh joy yoki boshqaruv belgisi bor"), false;
+    }
+    HtBuf b = {0};
+    HtReq* t = &web_cur.t;
+    *t = (HtReq){.id = -1, .ip = "127.0.0.1"};
+    ht_add(&b, method->data, (size_t)method->len);
+    t->method_len = b.len;
+    ht_add(&b, " ", 1);
+    t->target = b.len;
+    ht_add(&b, url->data, (size_t)url->len);
+    t->target_len = b.len - t->target;
+    ht_add(&b, " HTTP/1.1\r\n", 11);
+    t->lines = b.len;
+    ht_add(&b, lines->data, (size_t)lines->len);
+    ht_add(&b, "\r\n", 2);
+    t->head = b.len;
+    ht_add(&b, body->data, (size_t)body->len);
+    t->body = b.len;
+    t->in = b.p;
+    t->cap = b.cap;
+    web_cur.app = web_app_of(id);
+    web_cur.local = true;
+    web_cur.status = 0;
+    web_cur.head = web_cur.body = NULL;
+    // Chaqiruvchining ochiq tranzaksiyasi unga qoladi, handler yopmagani esa bekor bo'ladi.
+    web_cur.held = sq_floor();
+    web_begin();
+    return true;
+}
+static int64_t web_call_end(void) {
+    web_done();
+    web_cur.local = false;
+    web_cur.held = false;
+    return web_cur.status;
+}
+static RvStr* web_call_part(bool body) {
+    RvStr** s = body ? &web_cur.body : &web_cur.head;
+    RvStr* r = *s ? *s : retain_str(RV_EMPTY);
+    *s = NULL;
+    return r;
 }
 
 static void web_free_buffers(void) {
@@ -1208,7 +1264,31 @@ static void web_common(bool json) {
     }
 }
 
+// Portsiz so'rovning javobi. Tarmoqdagidek, `HEAD`, 204 va 304 da tana bo'lmaydi.
+static void web_keep(int64_t status, const char* body, size_t n, int file, off_t off) {
+    char* p = NULL;
+    if (file) {
+        p = rv_alloc(n + 1);
+        size_t k = 0;
+        for (ssize_t r; k < n && (r = pread(file - 1, p + k, n - k, off + (off_t)k)) > 0;) k += (size_t)r;
+        close(file - 1);
+        body = p, n = k;
+    }
+    if (!strcmp(web_cur.method->data, "HEAD") || status == 204 || status == 304) n = 0;
+    web_cur.status = (int)status;
+    if (web_cur.head) release_str(web_cur.head);
+    if (web_cur.body) release_str(web_cur.body);
+    web_cur.head = rv_from_bytes(web_cur.out.p ? web_cur.out.p : "", (int64_t)web_cur.out.len);
+    web_cur.body = rv_from_bytes(body, (int64_t)n);
+    free(p);
+    web_log((int)status);
+}
+
 static void web_out(int64_t status, const char* body, size_t n, int file, off_t off) {
+    if (web_cur.local) {
+        web_keep(status, body, n, file, off);
+        return;
+    }
     ht_reply(web_cur.app->ht, web_cur.t.id, status, web_cur.out.p, web_cur.out.len, body, n, file, off);
     web_log((int)status);
 }
