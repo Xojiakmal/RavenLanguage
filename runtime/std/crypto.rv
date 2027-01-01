@@ -1,4 +1,5 @@
 // Parol, token va imzo uchun kriptografiya.
+import bytes
 
 extern "Raven" "raven/crypto.h" {
     fn _hash_password(password: str) -> str
@@ -8,6 +9,13 @@ extern "Raven" "raven/crypto.h" {
     fn _hmac(key: str, text: str) -> str
     fn _equal(a: str, b: str) -> bool
     fn _base64(text: str) -> str
+    fn _random_bytes(n: int) -> str
+    fn _sha256_raw(data: str) -> str
+    fn _hmac_raw(key: str, data: str) -> str
+    fn _hmac_sha1_raw(key: str, data: str) -> str
+    fn _seal_raw(key: str, data: str, about: str) -> str
+    fn _open_ok(key: str, box: str, about: str) -> bool
+    fn _open_raw(key: str, box: str) -> str
 }
 
 fn _random(s: str) -> str {
@@ -36,3 +44,38 @@ fn equal(a: str, b: str) -> bool { return _equal(a, b) }
 
 // Oddiy base64, `=` bilan to'ldirilgan. Shifr emas: istagan odam ochadi.
 fn base64(text: str) -> str { return _base64(text) }
+
+// ---- Baytlar ----
+
+fn _bytes(raw: str) -> bytes.Bytes { return bytes.Bytes(len: raw.len, _raw: raw) }
+
+// `n` ta tasodifiy bayt: kalit uchun 32.
+fn random(n: int) -> bytes.Bytes {
+    if n < 1 or n > 1048576 { panic("tasodifiy baytlar soni 1..1048576 bo'ladi: {n}") }
+    return _bytes(_random(_random_bytes(n)))
+}
+
+fn sha256_bytes(data: bytes.Bytes) -> bytes.Bytes { return _bytes(_sha256_raw(data._raw)) }
+
+// HMAC-SHA-256 ning 32 bayti: kalitdan kalit yasash va AWS kabi zanjirli imzolar uchun.
+fn hmac_bytes(key: bytes.Bytes, data: bytes.Bytes) -> bytes.Bytes { return _bytes(_hmac_raw(key._raw, data._raw)) }
+
+// HMAC-SHA-1: faqat uni talab qiladigan eski protokollar uchun (TOTP kodlari). Yangi imzoga `hmac_bytes` oling.
+fn hmac_sha1(key: bytes.Bytes, data: bytes.Bytes) -> bytes.Bytes { return _bytes(_hmac_sha1_raw(key._raw, data._raw)) }
+
+fn _key(key: bytes.Bytes) -> str {
+    if key.len != 32 { panic("shifr kaliti 32 bayt bo'ladi, berilgani {key.len}") }
+    return key._raw
+}
+
+// Shifrlaydi va imzolaydi (ChaCha20-Poly1305). `about` shifrlanmaydi, lekin ochishda aynan o'zi berilishi kerak:
+// bir foydalanuvchining siri boshqasining qatoriga ko'chirib qo'yilsa, ochilmaydi.
+fn seal(key: bytes.Bytes, data: bytes.Bytes, about: bytes.Bytes) -> bytes.Bytes {
+    return _bytes(_random(_seal_raw(_key(key), data._raw, about._raw)))
+}
+
+// `seal` natijasini ochadi. Kalit yoki `about` boshqa bo'lsa, ma'lumot o'zgargan bo'lsa, xato.
+fn open(key: bytes.Bytes, box: bytes.Bytes, about: bytes.Bytes) -> Result[bytes.Bytes] {
+    if not _open_ok(_key(key), box._raw, about._raw) { return err("shifr ochilmadi: kalit boshqa yoki ma'lumot o'zgargan") }
+    return ok(_bytes(_open_raw(key._raw, box._raw)))
+}

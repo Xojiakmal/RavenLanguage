@@ -132,7 +132,7 @@ xato: port noto'g'ri: 99999
 - `math`: `pi e exp log tan atan2(y, x) round fixed(x, 2) clamp`. `random`: `range(a, b) random() choice(xs) shuffle(&xs) sample(xs, n) seed(n)`.
 - `regex`: `compile("""\d+""")? -> Regex` (xom satr); `re.test(s) find(s) -> Option[Match] find_all(s) replace(s, "$1") split(s)`; `m.text .start .end .groups[0]` (`Option[str]`).
 - `sqlite`: quyidagi namuna; `sql` ham shunday, manzili `postgres://`, `mysql://`. `db.tx(f, arg)` tranzaksiya.
-- `crypto`: `hash_password(s) check_password(s, xesh) token() sha256(s) hmac(k, s) base64(s)`. `memo`: umumiy kesh, `smtp`: xat.
+- `crypto`: `hash_password(s) check_password(s, xesh) token() sha256(s) hmac(k, s) base64(s) seal(kalit, b, nima) open(kalit, b, nima)`. `memo`: umumiy kesh, `smtp`: xat.
 
 ```raven check
 import sqlite

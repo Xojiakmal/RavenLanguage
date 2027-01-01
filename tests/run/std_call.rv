@@ -55,7 +55,9 @@ fn requests(db: sql.Db, a: web.App[sql.Db]) -> Result[int] {
     let made = a.call("POST", "/notes", form, "title=Non+va+sut")?
     print(made.status, made.headers["content-type"], made.body)
     print(made.headers["set-cookie"])
-    print(a.call("GET", "/notes/1?x=1", {}, "")?)
+    var one = a.call("GET", "/notes/1?x=1", {}, "")?
+    print(one.headers.remove("x-request-id").is_some())
+    print(one)
     print(a.call("HEAD", "/notes/1", {}, "")?.body == "")
     print(a.call("GET", "/notes/9", {}, "")?.status, a.call("GET", "/yo'q", {"Accept": "text/html"}, "")?.body.contains("<h1>404"))
     print(a.call("PUT", "/notes/1", {}, "")?.headers["allow"], a.call("POST", "/notes", {"Origin": "https://begona.uz"}, "\{\}")?.status)

@@ -213,8 +213,75 @@ static _Thread_local SqlMine* sql_mine;
 static _Thread_local int64_t sql_nmine;
 static _Thread_local int sql_nopen;
 
+// Shu oqimda `sql.watch` dan beri bajarilgan so'rovlar. Qiymatlari yozilmaydi: ular maxfiy bo'lishi mumkin.
+typedef struct {
+    RvStr* sql;
+    char* error;
+    int64_t ns;
+} SqlSeen;
+enum { SQL_SEEN = 1000 };
+static _Thread_local struct {
+    SqlSeen* at;
+    int n, cap;
+    bool on;
+    int64_t min;
+} sql_log;
+static struct {
+    _Alignas(64) uint64_t n, bad, ns;
+} sql_sums[16];
+
+static void sql_unwatch(void) {
+    for (int i = 0; i < sql_log.n; i++) {
+        release_str(sql_log.at[i].sql);
+        free(sql_log.at[i].error);
+    }
+    free(sql_log.at);
+    memset(&sql_log, 0, sizeof sql_log);
+}
+static void sql_watch(double ms) {
+    sql_unwatch();
+    sql_log.on = true;
+    sql_log.min = ms > 0 ? ms < 1e9 ? (int64_t)(ms * 1e6) : INT64_MAX : 0;
+}
+static int64_t sql_seen_count(void) {
+    sql_log.on = false;
+    return sql_log.n;
+}
+static RvStr* sql_seen_sql(int64_t i) { return retain_str(sql_log.at[i].sql); }
+static RvStr* sql_seen_error(int64_t i) {
+    const char* e = sql_log.at[i].error;
+    return rv_str_of(e ? e : "", e ? (int64_t)strlen(e) : 0);
+}
+static double sql_seen_ms(int64_t i) { return (double)sql_log.at[i].ns / 1e6; }
+static double sql_total(int64_t what) {
+    uint64_t all = 0;
+    for (int i = 0; i < 16; i++) all += __atomic_load_n(what == 0 ? &sql_sums[i].n : what == 1 ? &sql_sums[i].bad : &sql_sums[i].ns, __ATOMIC_RELAXED);
+    return (double)all;
+}
+static int64_t sql_clock(void) {
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (int64_t)t.tv_sec * 1000000000 + t.tv_nsec;
+}
+static void sql_note(RvStr* sql, int64_t from) {
+    static int next;
+    static _Thread_local int shard;
+    if (!shard) shard = __atomic_fetch_add(&next, 1, __ATOMIC_RELAXED) % 16 + 1;
+    int64_t ns = sql_clock() - from;
+    __atomic_fetch_add(&sql_sums[shard - 1].n, 1, __ATOMIC_RELAXED);
+    __atomic_fetch_add(&sql_sums[shard - 1].ns, (uint64_t)ns, __ATOMIC_RELAXED);
+    if (rv_err[0]) __atomic_fetch_add(&sql_sums[shard - 1].bad, 1, __ATOMIC_RELAXED);
+    if (!sql_log.on || sql_log.n == SQL_SEEN || (ns < sql_log.min && !rv_err[0])) return;
+    if (sql_log.n == sql_log.cap) {
+        sql_log.cap = sql_log.cap ? sql_log.cap * 2 : 16;
+        sql_log.at = rv_realloc(sql_log.at, (size_t)sql_log.cap * sizeof *sql_log.at);
+    }
+    sql_log.at[sql_log.n++] = (SqlSeen){retain_str(sql), rv_err[0] ? strdup(rv_err) : NULL, ns};
+}
+
 static int sql_abandon(bool mark);
 static void sql_abandon_all(void* p) {
+    sql_unwatch();
     for (int64_t i = 0; i < sql_nmine; i++) sql_mine[i].floor = 0;
     sql_abandon(false);
     free(sql_mine);
@@ -1296,12 +1363,18 @@ static int64_t sql_run(int64_t id, RvStr* sql, @JL* params, @JL** rows) {
         rv_fail("sql", sql->len > INT32_MAX ? "so'rov juda uzun" : "so'rovda nol bayt bor");
         return 0;
     }
+    // Bo'sh ulanishni kutish ham hisobga kiradi.
+    int64_t from = sql_clock();
     SqlConn* c = sql_take(id, &p);
-    if (!c) return 0;
+    if (!c) {
+        sql_note(sql, from);
+        return 0;
+    }
     SqlMine* m = sql_own(id);
     int64_t n = p->kind == SQL_LITE ? lite_exec(p, c, sql, params, rows, &m->last)
                 : p->kind == SQL_PG ? pg_run(p, c, sql, params, rows, &m->last)
                                     : my_run(p, c, sql, params, rows, &m->last);
+    sql_note(sql, from);
     sql_give(p, c, m);
     return n;
 }
@@ -1339,7 +1412,15 @@ static void sql_end(int64_t id, bool inner, bool keep) {
     SqlPool* p = sql_pool(id);
     SqlConn* c = m->tx;
     rv_guard.hold++;
-    if (keep && !(inner ? sql_savepoint(p, c, "release savepoint", m->depth) : sql_do(p, c, "commit"))) keep = false;
+    if (keep) {
+        int64_t from = sql_clock();
+        if (!(inner ? sql_savepoint(p, c, "release savepoint", m->depth) : sql_do(p, c, "commit"))) keep = false;
+        if (!inner) {
+            RvStr* t = rv_str_of("commit", 6);
+            sql_note(t, from);
+            release_str(t);
+        }
+    }
     if (!keep && sql_in_tx(p, c)) {
         // Asosiy xato saqlanadi.
         char first[sizeof rv_err];

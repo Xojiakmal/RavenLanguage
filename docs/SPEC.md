@@ -265,6 +265,7 @@ Mijoz (tizimdagi `libcurl` ishlatiladi, HTTPS sertifikati tekshiriladi):
 - `http.get(url)`, `http.post(url, json)`, `http.request(usul, url, sarlavhalar, tana, timeout)`; hammasi `Result[Response]`. `Response`: `status headers body`, `data() -> Result[Json]`.
 - 4xx va 5xx xato emas, `status` da ko'rinadi. Yo'naltirishlar kuzatiladi (10 tagacha; libcurl 8.13 dan eski bo'lsa, `GET`, `HEAD`, `POST` dan boshqasida faqat o'sha server ichida). `get` va `post` ning umumiy vaqti 60 soniya. Javob 100 MB gacha.
 - `body` matn: undagi noto'g'ri UTF-8 U+FFFD bo'ladi. Rasm kabi baytlar uchun `bytes() -> bytes.Bytes` (`Request` da ham, `Response` da ham), yuborish uchun serverda `req.send_bytes(kod, sarlavhalar, b)`, mijozda `http.upload(usul, url, sarlavhalar, b, timeout)`.
+- `http.safe(usul, url, sarlavhalar, tana, timeout, ruxsat) -> Result[Response]`: manzilni foydalanuvchi bergan bo'lsa (webhook, rasm havolasi) shu ishlatiladi. Shu kompyuter, ichki tarmoq va bulutning xizmat manzillariga ulanmaydi. Nom emas, ulanilayotgan IP tekshiriladi, shuning uchun DNS hiylasi va yo'naltirish ham o'tmaydi. `ruxsat`: istisnolar, masalan `["10.0.5.0/24"]`, odatda `[]`. Muhitdagi proksi hisobga olinmaydi.
 - `http.stream(usul, url, sarlavhalar, tana, timeout) -> Result[Stream]`: sarlavhalar kelishi bilan qaytadi, tana bo'lak-bo'lak o'qiladi. `timeout` bu yerda umumiy vaqt emas, server jim turishi mumkin bo'lgan eng uzoq vaqt; hajm cheklanmagan. `Stream`: `status headers`, `read() -> Result[Option[Bytes]]` (kelgan baytlar), `line() -> Result[Option[str]]`, `event() -> Result[Option[Event]]` (Server-Sent Events: `name data`), `text()` (qolgani). Tugasa `none`, aloqa uzilsa `err`. Oxirigacha o'qilmasa, `close()` chaqiring. Namuna: `examples/ai_chat.rv`.
 
 ### 9.7. `sqlite`
@@ -302,6 +303,7 @@ let users: List[User] = db.select("select id, name from users where id > ?", [0]
 - `select` bazada yo'q tiplarni ochadi: `List`, `Map` va struct maydonlari JSON matndan, `bool` 0 va 1 dan, `float` va `int` aniq o'nlik sondan (`numeric`). `query` da `numeric` va sana matn bo'lib qoladi. `BLOB` o'qilmaydi.
 - Ulanishlar UTF-8 va UTC vaqtda. SQLite'da `foreign_keys` yoqilgan, o'qish parallel, yozish navbat bilan; `:memory:` bitta ulanishda ishlaydi.
 - Ochiq tranzaksiya uni boshlagan oqimniki, oqim uni yopmay tugasa, bekor bo'ladi. MySQL'da `create table` kabi gaplar tranzaksiyani o'zi saqlab yopadi, bunday `tx` xato qaytaradi.
+- Kuzatuv: `sql.watch(ms)` shu oqimdagi so'rovlarni yoza boshlaydi (`ms` dan sekinlari va xatolari, 1000 tagacha), `sql.seen() -> List[Seen]` ularni qaytarib, yozishni to'xtatadi. `Seen`: `sql ms error`, qiymatlar yozilmaydi. `sql.stats() -> Stats`: butun dasturdagi `queries errors ms`.
 - `"nom"` uchala bazada ham jadval yoki ustun nomi, satr esa `'...'` bilan yoziladi (MySQL ulanishlarida `ANSI_QUOTES` yoqiladi).
 
 ### 9.9. `crypto`
@@ -312,6 +314,8 @@ let users: List[User] = db.select("select id, name from users where id > ?", [0]
 - `sha256(matn)`, `hmac(kalit, matn)` (HMAC-SHA-256): 16 lik kichik harflarda. Parol uchun emas.
 - `base64(matn) -> str`: oddiy base64, `=` bilan.
 - `equal(a, b) -> bool`: imzo va tokenlarni solishtiradi, vaqti farq joyini oshkor qilmaydi.
+- Baytlar bilan: `random(n)` (kalit uchun yaroqli tasodifiy baytlar), `sha256_bytes(b)`, `hmac_bytes(kalit, b)`, `hmac_sha1(kalit, b)` (faqat TOTP kabi eski standartlar uchun). Hammasi `bytes.Bytes`.
+- `seal(kalit, b, nima) -> Bytes` shifrlaydi (ChaCha20-Poly1305, RFC 8439), `open(kalit, quti, nima) -> Result[Bytes]` ochadi: bitta bayti o'zgarsa ham xato. Kalit 32 bayt, aks holda panic. `nima` shifrlanmaydi, lekin ochishda aynan o'zi berilishi kerak: masalan `user:7`, shunda quti boshqa foydalanuvchiga ko'chirilsa ochilmaydi. Nonce tasodifiy 96 bit, bitta kalit bilan 2^32 dan ko'p shifrlamang.
 
 ### 9.10. `web`
 
@@ -330,7 +334,7 @@ return app.run(8080)
 
 **Ilova.** `web.app(holat) -> App[S]`. Holat har ishchi oqimga nusxalanadi: umumiy narsa `Db` yoki `Channel` orqali.
 
-- Maydonlar (`start` dan oldin): `host` (`"127.0.0.1"`; `"0.0.0.0"` hammaga ochadi), `workers` (bir vaqtdagi so'rovlar, `max(16, 4 * yadro)`), `max_body` (10 MB, oshsa 413), `log` (`true`: har so'rov stderr'ga bir qator, `?` dan keyingisisiz), `cors`, `proxies`.
+- Maydonlar (`start` dan oldin): `host` (`"127.0.0.1"`; `"0.0.0.0"` hammaga ochadi), `workers` (bir vaqtdagi so'rovlar, `max(16, 4 * yadro)`), `max_body` (10 MB, oshsa 413), `log` (`true`: har so'rov stderr'ga bir qator, `?` dan keyingisisiz), `log_json` (har qator bitta JSON obyekt), `metrics`, `csp`, `hsts`, `cors`, `proxies`.
 - `get post put patch delete(yo'l, handler)`, handler `fn(web.Req, S) -> Result[web.Reply]`. Yo'l: `/notes/:id`, oxirida `/fayl/*rest`. Aniq so'z `:nom` dan, u `*nom` dan ustun, qo'shilgan tartib ahamiyatsiz. Takror yoki noto'g'ri yo'lni `start` xato qilib qaytaradi. `HEAD` va `OPTIONS` o'zi ishlaydi, boshqa usulga 405.
 - `use(f)`, `use_at(prefiks, f)`: middleware `fn(web.Req, S, web.Next[S]) -> Result[web.Reply]`, qo'shilgan tartibda. Davomi `next.run(r, s)`.
 - `static(prefiks, papka)`: `index.html`, `ETag`, `Range`. Nuqtali fayllar (`.well-known` dan tashqari) va symlink'lar berilmaydi.
@@ -356,6 +360,13 @@ return app.run(8080)
 - `web.keep(kalit, matn)`, `web.kept(kalit) -> Option[str]`, `web.drop(kalit)`: joriy so'rov tugaguncha eslab turiladi, boshqa so'rovlarga ko'rinmaydi. So'rovdan tashqarida va WebSocket ichida ta'siri yo'q.
 
 **Himoya.** Boshqa saytdan kelgan o'zgartiruvchi so'rov 403 (`Sec-Fetch-Site`, `Origin` bo'yicha), `cors` dagilar bundan mustasno. `cors = ["*"]` hamma saytga ruxsat beradi, lekin cookie'siz. `X-Forwarded-For` va `X-Forwarded-Proto` ga faqat `proxies` dan kelsa ishoniladi (IP yoki CIDR, odatda shu kompyuter).
+
+- `csp`: sahifalarga `Content-Security-Policy`. Undagi `'nonce'` o'rniga har javobda yangi belgi qo'yiladi, sahifada u `web.nonce()`: `app.csp = "default-src 'self'; script-src 'self' 'nonce'"`. Handler bu sarlavhani o'zi bersa, uniki qoladi.
+- `hsts`: soniya, HTTPS javoblarida `Strict-Transport-Security`. 0 bo'lsa yuborilmaydi.
+
+**Kuzatuv.** Har javobda `X-Request-Id` bor, `web.request_id()` shu raqam, JSON log'da ham yoziladi. Proksi yuborgan raqam faqat `proxies` dan kelsa olinadi.
+
+- `app.metrics = true` bo'lsa, `web.metrics() -> str` so'rovlar soni va vaqti (yo'l, usul va javob sinfi bo'yicha), ishchilar, WebSocket'lar, protsessor va xotirani Prometheus matni qilib beradi. Manzilini o'zingiz ochasiz va himoyalaysiz.
 
 **Shablonlar.** `app.templates(papka)` hamma `.html` ni (ichki papkalarda ham) o'qiydi va tekshiradi. `web.render(nom, qiymat) -> Result[str]`.
 

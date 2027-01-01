@@ -1,0 +1,47 @@
+import http
+import sql
+
+fn serve(s: http.Server) {
+    while true {
+        let r = s.next()
+        if r.path == "/stop" {
+            r.text(200, "ok")
+            return }
+        if r.path == "/go" { r.send(302, {"Location": r.param("to").or_else("/")}, "") } else { r.text(200, "ichki {r.method} {r.body}") }
+    }
+}
+fn show(r: Result[http.Response]) { match r {
+    ok(x) => { print(x.status, x.body) }
+    err(e) => { print("xato:", e) }
+} }
+fn main() -> Result[void] {
+    let s = http.listen_on("0.0.0.0", 0)?
+    let p = s.port()
+    spawn serve(s)
+    show(http.request("GET", "http://127.0.0.1:{p}/", {}, "", 5.0))
+    for h in ["127.0.0.1", "localhost", "127.1", "2130706433", "0x7f.1", "[::1]", "[::ffff:127.0.0.1]", "0.0.0.0", "10.0.0.1", "169.254.169.254", "[fe80::1]", "[fc00::1]", "[64:ff9b::7f00:1]", "[2002:7f00:1::]"] {
+        show(http.safe("GET", "http://{h}:{p}/", {}, "", 5.0, []))
+    }
+    let a = ["127.0.0.1"]
+    show(http.safe("PUT", "http://127.0.0.1:{p}/", {}, "tana", 5.0, a))
+    show(http.safe("GET", "http://127.0.0.1:{p}/go?to=/boshqa", {}, "", 5.0, a))
+    show(http.safe("GET", "http://127.0.0.1:{p}/go?to=http://127.0.0.2:{p}/", {}, "", 5.0, a))
+    show(http.safe("DELETE", "http://127.0.0.1:{p}/go?to=http://127.0.0.2:{p}/", {}, "", 5.0, a))
+    show(http.safe("GET", "http://127.0.0.1:{p}/go?to=file:///etc/passwd", {}, "", 5.0, a))
+    show(http.safe("GET", "http://127.0.0.2:{p}/", {}, "", 5.0, ["10.0.0.0/8", "127.0.0.0/30"]))
+    show(http.safe("GET", "http://127.0.0.2:{p}/", {}, "", 5.0, ["127.0.0.0/33"]))
+    show(http.safe("GET", "file:///etc/passwd", {}, "", 5.0, []))
+    let db = sql.open("sqlite::memory:")?
+    db.exec("create table t(id integer primary key)", [])?
+    sql.watch(0.0)
+    db.exec("insert into t(id) values(?)", [5])?
+    let bad = db.exec("select * from yoq", [])
+    db.tx(fn(d: sql.Db, a: int) { return d.exec("insert into t(id) values(?)", [a]) }, 6)?
+    for q in sql.seen() { print(q.sql, q.ms >= 0.0, q.error) }
+    print(sql.seen().len, sql.stats().queries, sql.stats().errors)
+    sql.watch(1000.0)
+    db.exec("insert into t(id) values(?)", [7])?
+    print(sql.seen().len)
+    http.get("http://127.0.0.1:{p}/stop")?
+    return ok()
+}

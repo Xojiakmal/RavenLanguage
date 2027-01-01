@@ -1,3 +1,4 @@
+import bytes
 import crypto
 
 fn check(name: str, ok: bool) { print(name, ok) }
@@ -28,4 +29,49 @@ fn main() {
     check("boshqa tuz", crypto.check_password("o'zbek 😀", a.replace("$MDEy", "$MDEz")))
     check("boshqa parametr", crypto.check_password("o'zbek 😀", a.replace("ln=4", "ln=5")))
     check("buzuq", crypto.check_password("o'zbek 😀", a + "="))
+    raw()
+}
+
+fn hex(s: str) -> bytes.Bytes {
+    match bytes.from_hex(s) {
+        ok(b) => { return b }
+        err(e) => { panic(e.message) }
+    }
+}
+
+fn opened(key: bytes.Bytes, box: bytes.Bytes, about: bytes.Bytes) -> str {
+    match crypto.open(key, box, about) {
+        ok(b) => { return b.text().or_else("matn emas") }
+        err(e) => { return e.message }
+    }
+}
+
+fn raw() {
+    // RFC 2202: 1, 2, 3 va 6-misollar.
+    print(crypto.hmac_sha1(hex("0b".repeat(20)), bytes.from("Hi There")).hex())
+    print(crypto.hmac_sha1(bytes.from("Jefe"), bytes.from("what do ya want for nothing?")).hex())
+    print(crypto.hmac_sha1(hex("aa".repeat(20)), hex("dd".repeat(50))).hex())
+    print(crypto.hmac_sha1(hex("aa".repeat(80)), bytes.from("Test Using Larger Than Block-Size Key - Hash Key First")).hex())
+    // RFC 4231: 3-misol.
+    print(crypto.hmac_bytes(hex("aa".repeat(20)), hex("dd".repeat(50))).hex())
+    print(crypto.sha256_bytes(hex("")).hex())
+    print(crypto.random(32).len, crypto.random(16).hex() != crypto.random(16).hex())
+
+    // RFC 8439, 2.8.2.
+    let key = hex("808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f")
+    let about = hex("50515253c0c1c2c3c4c5c6c7")
+    let box = "070000004041424344454647d31a8d34648e60db7b86afbc53ef7ec2a4aded51296e08fea9e2b5a736ee62d63dbea45e8ca9671282fafb69da92728b1a71de0a9e060b2905d6a5b67ecd3b3692ddbd7f2d778b8c9803aee328091b58fab324e4fad675945585808b4831d7bc3ff4def08e4b7a9de576d26586cec64b61161ae10b594f09e26a7e902ecbd0600691"
+    print(opened(key, hex(box), about))
+    print(opened(key, hex(box), hex("")))
+    print(opened(key, hex(box.replace("d31a8d34", "d31a8d35")), about))
+    print(opened(key, hex("070000004041"), about))
+    // Blok chegaralaridagi uzunliklar.
+    var good = 0
+    for n in 0..200 {
+        let text = "x".repeat(n)
+        let sealed = crypto.seal(key, bytes.from(text), about)
+        if sealed.len == n + 28 and opened(key, sealed, about) == text { good += 1 }
+    }
+    print(good)
+    print(crypto.seal(key, bytes.from("a"), about).hex() != crypto.seal(key, bytes.from("a"), about).hex())
 }

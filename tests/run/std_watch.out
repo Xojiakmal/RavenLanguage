@@ -1,0 +1,29 @@
+200 ichki GET 
+xato: Error(message: "http: ichki manzilga ulanish taqiqlangan: 127.0.0.1")
+xato: Error(message: "http: ichki manzilga ulanish taqiqlangan: 127.0.0.1")
+xato: Error(message: "http: ichki manzilga ulanish taqiqlangan: 127.0.0.1")
+xato: Error(message: "http: ichki manzilga ulanish taqiqlangan: 127.0.0.1")
+xato: Error(message: "http: ichki manzilga ulanish taqiqlangan: 127.0.0.1")
+xato: Error(message: "http: ichki manzilga ulanish taqiqlangan: ::1")
+xato: Error(message: "http: ichki manzilga ulanish taqiqlangan: ::ffff:127.0.0.1")
+xato: Error(message: "http: ichki manzilga ulanish taqiqlangan: 0.0.0.0")
+xato: Error(message: "http: ichki manzilga ulanish taqiqlangan: 10.0.0.1")
+xato: Error(message: "http: ichki manzilga ulanish taqiqlangan: 169.254.169.254")
+xato: Error(message: "http: ichki manzilga ulanish taqiqlangan: fe80::1")
+xato: Error(message: "http: ichki manzilga ulanish taqiqlangan: fc00::1")
+xato: Error(message: "http: ichki manzilga ulanish taqiqlangan: 64:ff9b::7f00:1")
+xato: Error(message: "http: ichki manzilga ulanish taqiqlangan: 2002:7f00:1::")
+200 ichki PUT tana
+200 ichki GET 
+xato: Error(message: "http: ichki manzilga ulanish taqiqlangan: 127.0.0.2")
+xato: Error(message: "http: ichki manzilga ulanish taqiqlangan: 127.0.0.2")
+xato: Error(message: "http: Protocol \"file\" is disabled (in redirect)")
+200 ichki GET 
+xato: Error(message: "http: istisno `10.0.0.1` yoki `10.0.0.0/8` ko'rinishida yoziladi")
+xato: Error(message: "http: Protocol \"file\" is disabled")
+insert into t(id) values(?) true 
+select * from yoq true sqlite: no such table: yoq
+insert into t(id) values(?) true 
+commit true 
+0 5 1
+0

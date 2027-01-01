@@ -12,6 +12,7 @@ extern "Raven" "raven/http.h" {
     fn _reply(srv: int, id: int, status: int, headers: str, body: str) -> void
     fn _decode(s: str, plus: bool) -> str
     fn _fetch(method: str, url: str, headers: str, body: str, timeout: float) -> int
+    fn _fetch_safe(method: str, url: str, headers: str, body: str, timeout: float, allow: str) -> int
     fn _stream_open(method: str, url: str, headers: str, body: str, timeout: float) -> int
     fn _stream_status(id: int) -> int
     fn _stream_next(id: int, line: bool) -> bool
@@ -186,7 +187,16 @@ fn post(url: str, body: json.Json) -> Result[Response] {
 
 // `timeout` soniyada, butun so'rov uchun.
 fn request(method: str, url: str, headers: Map[str, str], body: str, timeout: float) -> Result[Response] {
-    let status = _fetch(method, url, _lines(headers), body, timeout)
+    return _response(_fetch(method, url, _lines(headers), body, timeout))
+}
+
+// Manzilni foydalanuvchi bergan bo'lsa (webhook, rasm havolasi): ichki tarmoq va shu kompyuterga ulanmaydi, yo'naltirishda ham.
+// `allow`: ruxsat etilgan ichki manzillar, masalan `["10.0.5.0/24"]`. Muhitdagi proksi ishlatilmaydi.
+fn safe(method: str, url: str, headers: Map[str, str], body: str, timeout: float, allow: List[str]) -> Result[Response] {
+    return _response(_fetch_safe(method, url, _lines(headers), body, timeout, allow.join(",")))
+}
+
+fn _response(status: int) -> Result[Response] {
     let e = _error()
     if e != "" { return err(e) }
     return ok(Response(status: status, headers: _headers(_part(2)), body: _part(3), _raw: _raw_part()))

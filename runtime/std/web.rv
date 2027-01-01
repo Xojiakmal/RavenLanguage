@@ -18,6 +18,10 @@ extern "Raven" "raven/web.h" {
     fn _dir(app: int, path: str) -> int
     fn _allow_origin(app: int, site: str) -> bool
     fn _trust(app: int, net: str) -> bool
+    fn _options(app: int, log_json: bool, metrics: bool, csp: str, hsts: int) -> bool
+    fn _request_id() -> str
+    fn _nonce() -> str
+    fn _metrics() -> str
     fn _prefix_ok(prefix: str) -> bool
     fn _start(app: int, host: str, port: int, workers: int, max_body: int, log: bool) -> bool
     fn _port(app: int) -> int
@@ -346,6 +350,15 @@ fn kept(key: str) -> Option[str] { return if _has_note(key) { some(_note(key)) }
 
 fn drop(key: str) { _drop_note(key) }
 
+// Joriy so'rovning raqami: javobdagi `X-Request-Id` va log'dagi bilan bir xil. So'rovdan tashqarida bo'sh.
+fn request_id() -> str { return _request_id() }
+
+// Shu javobning bir martalik belgisi: `<script nonce="...">`. `csp` berilmagan bo'lsa, bo'sh.
+fn nonce() -> str { return _nonce() }
+
+// So'rovlar, vaqtlar va jarayon hisobi, Prometheus matni ko'rinishida. `app.metrics = true` bo'lishi kerak.
+fn metrics() -> str { return _metrics() }
+
 // ---- Ilova ----
 
 // Middleware'dan keyingi qadamlar: `next.run(r, s)`.
@@ -384,6 +397,14 @@ struct App[S] {
     // Bir vaqtda ochiq WebSocket'lar soni va bitta xabarning eng katta hajmi, bayt.
     max_sockets: int
     max_message: int
+    // Har log qatori bitta JSON obyekt: log yig'uvchi dasturlar uchun.
+    log_json: bool
+    // `web.metrics()` uchun so'rovlarni sanaydi.
+    metrics: bool
+    // Sahifalarga `Content-Security-Policy`. Undagi `'nonce'` o'rniga har javobda yangi `web.nonce()` qo'yiladi.
+    csp: str
+    // HTTPS javoblarida `Strict-Transport-Security` muddati, soniya. Brauzer shu vaqt ichida saytga HTTP bilan kirmaydi.
+    hsts: int
     _state: S
     _id: int
     _handlers: List[fn(Req, S) -> Result[Reply]]
@@ -405,6 +426,10 @@ fn app[S](state: S) -> App[S] {
         proxies: ["127.0.0.1", "::1"],
         max_sockets: 1000,
         max_message: 65536,
+        log_json: false,
+        metrics: false,
+        csp: "",
+        hsts: 0,
         _state: state,
         _id: _new(),
         _handlers: [],
@@ -472,8 +497,14 @@ fn App[S].start(self, port: int) -> Result[void] {
     if self.workers < 1 { return err("workers kamida 1 bo'lishi kerak") }
     for site in self.cors { _check(_allow_origin(self._id, site))? }
     for net in self.proxies { _check(_trust(self._id, net))? }
+    self._set()?
     _check(_start(self._id, self.host, port, self.workers, self.max_body, self.log))?
     for i in 0..self.workers { spawn _worker(self) }
+    return ok()
+}
+
+fn App[S]._set(self) -> Result[void] {
+    _check(_options(self._id, self.log_json, self.metrics, self.csp, self.hsts))?
     return ok()
 }
 
@@ -489,6 +520,7 @@ fn App[S].close(self) {
 // Shu oqimdagi ochiq tranzaksiya saqlanadi. `cors` va `proxies` faqat `start` dan keyin hisobga olinadi, WebSocket 426 beradi.
 fn App[S].call(self, method: str, url: str, headers: Map[str, str], body: str) -> Result[http.Response] {
     if self._wrong != "" { return err(self._wrong) }
+    self._set()?
     var lines = ""
     for k, v in headers {
         if not _token(k) or v.contains("\r") or v.contains("\n") or v.contains("\u{0}") { return err("sarlavha noto'g'ri: {k}") }
@@ -589,7 +621,7 @@ fn _fail[S](app: App[S], r: Req, e: Error) {
 
 fn _error_page(code: int, text: str) -> str {
     let style = "body\{font:18px/1.5 system-ui,sans-serif;max-width:40rem;margin:15vh auto;padding:0 1rem\}h1\{font-size:4rem;margin:0\}p\{white-space:pre-wrap\}"
-    return "<!doctype html><html lang=\"uz\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width\"><title>{code}</title><style>{style}</style><h1>{code}</h1><p>{_html(text)}</p></html>"
+    return "<!doctype html><html lang=\"uz\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width\"><title>{code}</title><style nonce=\"{_nonce()}\">{style}</style><h1>{code}</h1><p>{_html(text)}</p></html>"
 }
 
 // Panic bo'lsa, none: `_guard` ikkinchi marta false qaytaradi.

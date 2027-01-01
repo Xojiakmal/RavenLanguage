@@ -2,6 +2,7 @@
 // Har ishchi oqimda bittadan joriy so'rov bor (`web_cur`), Raven kodi uni raqami orqali taniydi.
 
 #include <sched.h>
+#include <stdarg.h>
 #include <signal.h>
 #include <sys/random.h>
 #include <sys/resource.h>
@@ -28,23 +29,54 @@ typedef struct {
     int n;
 } WebPath;
 
+// Bitta yo'lning hisobi. Yadrolar bitta katakni talashmasin: har oqim o'z bo'lagiga yozadi.
+#define WEB_SHARDS 16
+static const double web_le[] = {0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10};
+#define WEB_LE ((int)(sizeof web_le / sizeof *web_le))
+typedef struct {
+    _Alignas(64) uint64_t code[5], le[sizeof web_le / sizeof *web_le + 1], ns;
+} WebStat;
+
 enum { WEB_CALL, WEB_STATIC, WEB_NONE, WEB_METHOD, WEB_OPTIONS, WEB_SOCKET };
 typedef struct {
     WebPath path;
     char method[24];
     int kind;
     int64_t at;
+    // Yo'lning yozilgan ko'rinishi: metrikada shu chiqadi.
+    char* text;
+    WebStat* stat;
 } WebRoute;
 
+// Yo'llar daraxtining tuguni: shu yerda tugaydigan yo'llar va keyingi bo'laklar.
+typedef struct WebNode {
+    WebRoute** at;
+    int nat;
+    // `words` uzunligi va baytlari bo'yicha tartiblangan.
+    struct WebWord {
+        int len;
+        char* p;
+        struct WebNode* to;
+    } * words;
+    int nwords;
+    struct WebNode *param, *rest;
+} WebNode;
+
 typedef struct {
-    WebRoute* routes;
+    WebNode root;
+    // Hamma yo'l, qo'shilgan tartibda.
+    WebRoute** routes;
     int nroutes;
     // Statik papkalar deskriptorlari.
     int* dirs;
     int ndirs;
     char **cors, **proxies;
     int ncors, nproxies;
-    bool cors_any, log, dev;
+    bool cors_any, log, log_json, metrics, dev;
+    // `Content-Security-Policy` qiymati, yo'q bo'lsa NULL. `hsts`: soniya.
+    char* csp;
+    int64_t hsts;
+    WebStat* lost;
     int64_t srv;
     HtSrv* ht;
     int workers, sockets;
@@ -134,19 +166,6 @@ static const char* web_split(RvStr* s, WebPath* out) {
     return why;
 }
 
-// Manfiy: `a` aniqroq. 0: ikkalasi bir xil manzillarga mos.
-static int web_order(const WebPath* a, const WebPath* b) {
-    for (int i = 0; i < a->n && i < b->n; i++) {
-        if (a->segs[i].kind != b->segs[i].kind) return a->segs[i].kind - b->segs[i].kind;
-        if (a->segs[i].kind == WEB_WORD) {
-            int c = strcmp(a->segs[i].p, b->segs[i].p);
-            if (c) return c;
-        }
-    }
-    // `*nom` nol bo'lakka ham mos keladi: `/a` turganda `/a/*nom` uni to'smasin.
-    return a->n - b->n;
-}
-
 static bool web_running(WebApp* a) {
     // Ishchilar ro'yxatlarni qulfsiz o'qiydi.
     if (a->ht) rv_fail("", "ilova allaqachon ishga tushgan");
@@ -160,26 +179,91 @@ static bool web_bad_route(const char* method, RvStr* path, const char* why) {
     return false;
 }
 
+// So'zning `words` dagi o'rni yoki qo'yiladigan joyi.
+static int web_word_at(const WebNode* n, const char* p, int len, bool* found) {
+    int a = 0, b = n->nwords;
+    while (a < b) {
+        int m = (a + b) / 2;
+        const struct WebWord* w = &n->words[m];
+        int c = w->len != len ? w->len - len : memcmp(w->p, p, (size_t)len);
+        if (c == 0) {
+            *found = true;
+            return m;
+        }
+        if (c < 0) a = m + 1;
+        else b = m;
+    }
+    *found = false;
+    return a;
+}
+static WebNode* web_node(void) {
+    WebNode* n = rv_alloc(sizeof *n);
+    *n = (WebNode){0};
+    return n;
+}
+static WebNode* web_step_to(WebNode* n, const WebSeg* s) {
+    if (s->kind != WEB_WORD) {
+        WebNode** to = s->kind == WEB_PARAM ? &n->param : &n->rest;
+        if (!*to) *to = web_node();
+        return *to;
+    }
+    bool found;
+    int i = web_word_at(n, s->p, s->len, &found);
+    if (found) return n->words[i].to;
+    n->words = rv_realloc(n->words, (size_t)(n->nwords + 1) * sizeof *n->words);
+    memmove(n->words + i + 1, n->words + i, (size_t)(n->nwords - i) * sizeof *n->words);
+    n->nwords++;
+    char* t = strdup(s->p);
+    if (!t) rv_oom();
+    n->words[i] = (struct WebWord){s->len, t, web_node()};
+    return n->words[i].to;
+}
+
 static bool web_route(int64_t id, RvStr* method, RvStr* path, int64_t kind, int64_t at) {
     WebApp* a = web_app_of(id);
     if (web_running(a)) return false;
     WebRoute r = {.kind = (int)kind, .at = at};
-    snprintf(r.method, sizeof r.method, "%s", method->data);
+    snprintf(r.method, sizeof r.method, "%.23s", method->data);
     const char* why = web_split(path, &r.path);
     if (why) return web_bad_route(r.method, path, why);
-    int i = 0;
-    for (; i < a->nroutes; i++) {
-        int c = web_order(&r.path, &a->routes[i].path);
-        if (c == 0 && !strcmp(a->routes[i].method, r.method)) {
-            web_free_path(&r.path);
-            return web_bad_route(r.method, path, "bu yo'l avval qo'shilgan");
-        }
-        if (c < 0) break;
+    WebNode* n = &a->root;
+    for (int i = 0; i < r.path.n; i++) n = web_step_to(n, &r.path.segs[i]);
+    for (int i = 0; i < n->nat; i++) {
+        if (strcmp(n->at[i]->method, r.method)) continue;
+        web_free_path(&r.path);
+        return web_bad_route(r.method, path, "bu yo'l avval qo'shilgan");
     }
-    a->routes = rv_realloc(a->routes, (size_t)(a->nroutes + 1) * sizeof r);
-    memmove(a->routes + i + 1, a->routes + i, (size_t)(a->nroutes - i) * sizeof r);
-    a->routes[i] = r;
-    a->nroutes++;
+    r.text = strdup(path->data);
+    if (!r.text) rv_oom();
+    WebRoute* own = rv_alloc(sizeof r);
+    *own = r;
+    n->at = rv_realloc(n->at, (size_t)(n->nat + 1) * sizeof *n->at);
+    n->at[n->nat++] = own;
+    a->routes = rv_realloc(a->routes, (size_t)(a->nroutes + 1) * sizeof *a->routes);
+    a->routes[a->nroutes++] = own;
+    return true;
+}
+
+// Start'dan keyin ham, portsiz so'rovda ham bir xil sozlamalar.
+static bool web_options(int64_t id, bool log_json, bool metrics, RvStr* csp, int64_t hsts) {
+    WebApp* a = web_app_of(id);
+    for (int64_t i = 0; i < csp->len; i++) {
+        uint8_t c = (uint8_t)csp->data[i];
+        if (c >= 32 && c < 127) continue;
+        rv_fail("csp", "qoidada faqat oddiy belgilar va bo'sh joy bo'ladi, yangi qatorsiz");
+        return false;
+    }
+    web_lock();
+    if (!a->ht) {
+        a->log_json = log_json;
+        a->metrics = metrics;
+        a->hsts = hsts;
+        if (strcmp(a->csp ? a->csp : "", csp->data)) {
+            free(a->csp);
+            a->csp = csp->len ? strdup(csp->data) : NULL;
+        }
+    }
+    web_unlock();
     return true;
 }
 
@@ -221,46 +305,11 @@ static bool web_allow_origin(int64_t id, RvStr* s) {
     return true;
 }
 
-typedef struct {
-    int len;
-    uint8_t b[16];
-} WebIp;
-static bool web_ip(const char* s, WebIp* o) {
-    if (inet_pton(AF_INET, s, o->b) == 1) return o->len = 4, true;
-    if (inet_pton(AF_INET6, s, o->b) != 1) return false;
-    static const uint8_t v4[12] = {[10] = 0xFF, [11] = 0xFF};
-    o->len = 16;
-    if (!memcmp(o->b, v4, 12)) {
-        memmove(o->b, o->b + 12, 4);
-        o->len = 4;
-    }
-    return true;
-}
-// `10.0.0.1` yoki `10.0.0.0/8`.
-static bool web_net(const char* net, const WebIp* ip, bool* valid) {
-    char b[64];
-    snprintf(b, sizeof b, "%s", net);
-    char* slash = strchr(b, '/');
-    if (slash) *slash++ = 0;
-    WebIp n;
-    *valid = false;
-    if (!web_ip(b, &n)) return false;
-    int bits = n.len * 8;
-    if (slash) {
-        char* e;
-        long v = strtol(slash, &e, 10);
-        if (*e || e == slash || v < 0 || v > bits) return false;
-        bits = (int)v;
-    }
-    *valid = true;
-    if (!ip || ip->len != n.len || memcmp(ip->b, n.b, (size_t)bits / 8)) return false;
-    return bits % 8 == 0 || ((ip->b[bits / 8] ^ n.b[bits / 8]) >> (8 - bits % 8)) == 0;
-}
 static bool web_trust(int64_t id, RvStr* s) {
     WebApp* a = web_app_of(id);
     if (web_running(a)) return false;
     bool valid;
-    web_net(s->data, NULL, &valid);
+    ht_net(s->data, NULL, &valid);
     if (!valid) {
         rv_fail(s->data, "proxies ro'yxatida IP yoki `10.0.0.0/8` ko'rinishidagi tarmoq yoziladi");
         return false;
@@ -269,11 +318,11 @@ static bool web_trust(int64_t id, RvStr* s) {
     return true;
 }
 static bool web_trusted(WebApp* a, const char* ip) {
-    WebIp v;
+    HtIp v;
     bool valid;
-    if (!web_ip(ip, &v)) return false;
+    if (!ht_addr(ip, &v)) return false;
     for (int i = 0; i < a->nproxies; i++) {
-        if (web_net(a->proxies[i], &v, &valid)) return true;
+        if (ht_net(a->proxies[i], &v, &valid)) return true;
     }
     return false;
 }
@@ -372,7 +421,8 @@ static _Thread_local struct {
     struct timespec at;
     RvStr *method, *path, *rest, *query, *lines;
     char ip[INET6_ADDRSTRLEN];
-    bool https, html;
+    bool https, html, proxied;
+    char rid[65], nonce[25];
     const char* refused;
     WebHead* heads;
     int nheads, cap_heads;
@@ -499,7 +549,8 @@ static void web_split_heads(void) {
 static void web_client(void) {
     memcpy(web_cur.ip, web_cur.t.ip, sizeof web_cur.ip);
     web_cur.https = false;
-    if (!web_trusted(web_cur.app, web_cur.ip)) return;
+    web_cur.proxied = web_trusted(web_cur.app, web_cur.ip);
+    if (!web_cur.proxied) return;
     WebHead* h = web_find_last("x-forwarded-proto");
     if (h) {
         const char* c = memrchr(h->value, ',', h->nvalue);
@@ -518,11 +569,11 @@ static void web_client(void) {
             while (p < q && *p == ' ') p++;
             while (q > p && q[-1] == ' ') q--;
             char one[INET6_ADDRSTRLEN];
-            WebIp v;
+            HtIp v;
             if (q - p >= (int64_t)sizeof one) return;
             memcpy(one, p, (size_t)(q - p));
             one[q - p] = 0;
-            if (!web_ip(one, &v)) return;
+            if (!ht_addr(one, &v)) return;
             memcpy(web_cur.ip, one, sizeof one);
             if (!web_trusted(web_cur.app, one)) return;
             if (!c) break;
@@ -626,32 +677,95 @@ static bool web_match(const WebPath* w, bool prefix) {
     return prefix || w->n == web_cur.nsegs;
 }
 
-static void web_find_route(void) {
-    WebApp* a = web_cur.app;
+// Aniqroq yo'l oldin: so'z, `:nom`, keyin `*nom`. Usuli mos kelmaganlari `allow` ga yoziladi.
+typedef struct {
+    size_t n, w;
+    bool head;
+} WebWalk;
+static bool web_ends(const WebNode* x, WebWalk* k) {
     const char* m = web_cur.t.in;
-    size_t n = web_cur.t.method_len;
-    bool head = n == 4 && !memcmp(m, "HEAD", 4), options = n == 7 && !memcmp(m, "OPTIONS", 7);
-    web_cur.kind = WEB_NONE;
-    web_cur.route = NULL;
-    size_t w = 0;
-    web_cur.allow[0] = 0;
-    for (int i = 0; !web_cur.lost && i < a->nroutes; i++) {
-        WebRoute* r = &a->routes[i];
-        if (!web_match(&r->path, false)) continue;
-        if ((strlen(r->method) == n && !memcmp(r->method, m, n)) || (head && r->kind != WEB_SOCKET && !strcmp(r->method, "GET"))) {
+    for (int i = 0; x && i < x->nat; i++) {
+        WebRoute* r = x->at[i];
+        if ((strlen(r->method) == k->n && !memcmp(r->method, m, k->n)) || (k->head && r->kind != WEB_SOCKET && !strcmp(r->method, "GET"))) {
             web_cur.route = r;
             web_cur.kind = r->kind;
-            return;
+            return true;
         }
         char one[32];
-        int k = snprintf(one, sizeof one, "%s, ", r->method);
-        if (!strstr(web_cur.allow, one) && w + (size_t)k + 24 < sizeof web_cur.allow) {
-            w += (size_t)snprintf(web_cur.allow + w, sizeof web_cur.allow - w, "%s%s", one, !strcmp(r->method, "GET") ? "HEAD, " : "");
+        int c = snprintf(one, sizeof one, "%s, ", r->method);
+        if (!strstr(web_cur.allow, one) && k->w + (size_t)c + 24 < sizeof web_cur.allow) {
+            k->w += (size_t)snprintf(web_cur.allow + k->w, sizeof web_cur.allow - k->w, "%s%s", one, !strcmp(r->method, "GET") ? "HEAD, " : "");
         }
     }
-    if (!w) return;
-    snprintf(web_cur.allow + w, sizeof web_cur.allow - w, "OPTIONS");
-    web_cur.kind = options ? WEB_OPTIONS : WEB_METHOD;
+    return false;
+}
+// Har tugunga ko'pi bilan bir marta kiriladi.
+static bool web_walk(const WebNode* x, int i, WebWalk* k) {
+    if (i == web_cur.nsegs) return web_ends(x, k) || web_ends(x->rest, k);
+    RvStr* v = web_cur.segs[i];
+    if (x->nwords && v->len <= INT32_MAX) {
+        bool found;
+        int w = web_word_at(x, v->data, (int)v->len, &found);
+        if (found && web_walk(x->words[w].to, i + 1, k)) return true;
+    }
+    if (x->param && v->len && web_walk(x->param, i + 1, k)) return true;
+    return web_ends(x->rest, k);
+}
+
+static void web_find_route(void) {
+    const char* m = web_cur.t.in;
+    size_t n = web_cur.t.method_len;
+    WebWalk k = {.n = n, .head = n == 4 && !memcmp(m, "HEAD", 4)};
+    web_cur.kind = WEB_NONE;
+    web_cur.route = NULL;
+    web_cur.allow[0] = 0;
+    if (web_cur.lost || web_walk(&web_cur.app->root, 0, &k) || !k.w) return;
+    snprintf(web_cur.allow + k.w, sizeof web_cur.allow - k.w, "OPTIONS");
+    web_cur.kind = n == 7 && !memcmp(m, "OPTIONS", 7) ? WEB_OPTIONS : WEB_METHOD;
+}
+
+// Mijoz ko'rsatadigan va log'dagi raqam. Sir emas, faqat takrorlanmasligi kerak.
+static void web_number(void) {
+    static uint64_t base;
+    web_cur.rid[0] = 0;
+    WebHead* h = web_cur.proxied ? web_find_last("x-request-id") : NULL;
+    if (h && h->nvalue && h->nvalue < sizeof web_cur.rid) {
+        size_t i = 0;
+        for (; i < h->nvalue; i++) {
+            char c = h->value[i];
+            if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '-' || c == '_' || c == '.')) break;
+        }
+        if (i == h->nvalue) {
+            memcpy(web_cur.rid, h->value, i);
+            web_cur.rid[i] = 0;
+            return;
+        }
+    }
+    uint64_t b = __atomic_load_n(&base, __ATOMIC_RELAXED);
+    if (!b) {
+        uint64_t zero = 0;
+        if (getrandom(&b, sizeof b, 0) != sizeof b || !b) b = (uint64_t)ht_now() << 20 | (uint64_t)getpid() | 1;
+        if (!__atomic_compare_exchange_n(&base, &zero, b, false, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) b = zero;
+    }
+    // splitmix64: bir-biriga teskari amallar, shuning uchun takror chiqmaydi.
+    uint64_t z = b + (uint64_t)web_cur.serial * 0x9E3779B97F4A7C15u;
+    z = (z ^ z >> 30) * 0xBF58476D1CE4E5B9u;
+    z = (z ^ z >> 27) * 0x94D049BB133111EBu;
+    z ^= z >> 31;
+    for (int i = 0; i < 16; i++) web_cur.rid[i] = "0123456789abcdef"[z >> (60 - 4 * i) & 15];
+    web_cur.rid[16] = 0;
+}
+static RvStr* web_request_id(void) { return rv_str_of(web_cur.active ? web_cur.rid : "", web_cur.active ? (int64_t)strlen(web_cur.rid) : 0); }
+
+// Shu javobning CSP nonce'i. Qoida berilmagan bo'lsa, bo'sh.
+static RvStr* web_nonce(void) {
+    if (!web_cur.active || !web_cur.app->csp) return retain_str(RV_EMPTY);
+    if (!web_cur.nonce[0]) {
+        uint8_t b[18];
+        if (getrandom(b, sizeof b, 0) != sizeof b) return retain_str(RV_EMPTY);
+        web_cur.nonce[rv_b64(b, sizeof b, web_cur.nonce, true)] = 0;
+    }
+    return rv_str_of(web_cur.nonce, (int64_t)strlen(web_cur.nonce));
 }
 
 static int web_note_at(RvStr* key) {
@@ -710,6 +824,8 @@ static void web_begin(void) {
     web_target();
     web_split_heads();
     web_client();
+    web_number();
+    web_cur.nonce[0] = 0;
     web_find_route();
     WebHead* accept = web_find("accept");
     web_cur.html = accept && memmem(accept->value, accept->nvalue, "text/html", 9);
@@ -1209,7 +1325,7 @@ static bool web_open(RvStr* path) {
 
 // ---- Javob ----
 
-enum { WEB_S_TYPE = 1, WEB_S_CACHE = 2, WEB_S_SNIFF = 4, WEB_S_FRAME = 8, WEB_S_REFERRER = 16, WEB_S_ETAG = 32, WEB_S_JSON = 64 };
+enum { WEB_S_TYPE = 1, WEB_S_CACHE = 2, WEB_S_SNIFF = 4, WEB_S_FRAME = 8, WEB_S_REFERRER = 16, WEB_S_ETAG = 32, WEB_S_JSON = 64, WEB_S_HTML = 128, WEB_S_CSP = 256, WEB_S_HSTS = 512 };
 
 static void web_puts(const char* s) { ht_add(&web_cur.out, s, strlen(s)); }
 
@@ -1218,12 +1334,16 @@ static void web_header(RvStr* name, RvStr* value) {
         const char* name;
         unsigned bit;
     } own[] = {{"content-type", WEB_S_TYPE},         {"cache-control", WEB_S_CACHE},      {"x-content-type-options", WEB_S_SNIFF},
-               {"x-frame-options", WEB_S_FRAME},     {"referrer-policy", WEB_S_REFERRER}, {"etag", WEB_S_ETAG}};
+               {"x-frame-options", WEB_S_FRAME},     {"referrer-policy", WEB_S_REFERRER}, {"etag", WEB_S_ETAG},
+               {"content-security-policy", WEB_S_CSP}, {"strict-transport-security", WEB_S_HSTS}};
     if (!ht_token(name->data, (size_t)name->len)) return;
     for (size_t i = 0; i < sizeof own / sizeof *own; i++) {
         if (web_same(name->data, (size_t)name->len, own[i].name)) web_cur.set |= own[i].bit;
     }
-    if (web_same(name->data, (size_t)name->len, "content-type") && !strncasecmp(value->data, "application/json", 16)) web_cur.set |= WEB_S_JSON;
+    if (web_same(name->data, (size_t)name->len, "content-type")) {
+        if (!strncasecmp(value->data, "application/json", 16)) web_cur.set |= WEB_S_JSON;
+        if (!strncasecmp(value->data, "text/html", 9)) web_cur.set |= WEB_S_HTML;
+    }
     ht_add(&web_cur.out, name->data, (size_t)name->len);
     web_puts(": ");
     size_t at = web_cur.out.len;
@@ -1236,15 +1356,71 @@ static void web_header(RvStr* name, RvStr* value) {
     web_puts("\r\n");
 }
 
+static _Thread_local int web_shard;
+static WebStat* web_stat_of(WebStat** at) {
+    WebStat* s = __atomic_load_n(at, __ATOMIC_ACQUIRE);
+    if (s) return s;
+    size_t n = WEB_SHARDS * sizeof *s;
+    s = aligned_alloc(64, n);
+    if (!s) rv_oom();
+    memset(s, 0, n);
+    WebStat* old = NULL;
+    if (__atomic_compare_exchange_n(at, &old, s, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) return s;
+    free(s);
+    return old;
+}
+static void web_count(int status, uint64_t ns) {
+    static int next;
+    if (!web_shard) web_shard = __atomic_fetch_add(&next, 1, __ATOMIC_RELAXED) % WEB_SHARDS + 1;
+    // Yo'li yo'q so'rovlar bitta joyga: aks holda har xil manzil so'rab, xotirani to'ldirish mumkin.
+    WebStat* s = web_stat_of(web_cur.route ? &web_cur.route->stat : &web_cur.app->lost) + web_shard - 1;
+    int i = 0;
+    while (i < WEB_LE && (double)ns > web_le[i] * 1e9) i++;
+    __atomic_fetch_add(&s->code[status / 100 - 1], 1, __ATOMIC_RELAXED);
+    __atomic_fetch_add(&s->le[i], 1, __ATOMIC_RELAXED);
+    __atomic_fetch_add(&s->ns, ns, __ATOMIC_RELAXED);
+}
+
+// JSON satri, qo'shtirnoqlari bilan.
+static void web_json_put(RvStr** b, const char* p, int64_t n) {
+    rv_putc(b, '"');
+    for (int64_t i = 0; i < n; i++) {
+        uint8_t c = (uint8_t)p[i];
+        char u[8];
+        if (c == '"' || c == '\\') rv_putc(b, '\\');
+        if (c >= 32 && c != 127) {
+            rv_putc(b, (char)c);
+        } else {
+            snprintf(u, sizeof u, "\\u%04x", c);
+            rv_puts(b, u);
+        }
+    }
+    rv_putc(b, '"');
+}
+static void web_json_line(RvStr** b, const char* level) {
+    char t[96];
+    struct timespec now;
+    struct tm tm;
+    clock_gettime(CLOCK_REALTIME, &now);
+    size_t n = strftime(t, sizeof t, "{\"time\":\"%Y-%m-%dT%H:%M:%S", gmtime_r(&now.tv_sec, &tm));
+    snprintf(t + n, sizeof t - n, ".%03ldZ\",\"level\":\"%s\"", now.tv_nsec / 1000000, level);
+    rv_puts(b, t);
+}
+static void web_json_add(RvStr** b, const char* key, const char* p, int64_t n) {
+    rv_puts(b, ",\"");
+    rv_puts(b, key);
+    rv_puts(b, "\":");
+    web_json_put(b, p, n);
+}
+
 static void web_log(int status) {
-    if (!web_cur.app->log) return;
+    if (!web_cur.app->log && !web_cur.app->metrics) return;
     struct timespec now;
     clock_gettime(CLOCK_MONOTONIC, &now);
-    double ms = (double)(now.tv_sec - web_cur.at.tv_sec) * 1e3 + (double)(now.tv_nsec - web_cur.at.tv_nsec) / 1e6;
-    char when[32];
-    time_t t = time(NULL);
-    struct tm tm;
-    strftime(when, sizeof when, "%Y-%m-%d %H:%M:%S", localtime_r(&t, &tm));
+    int64_t ns = (int64_t)(now.tv_sec - web_cur.at.tv_sec) * 1000000000 + (now.tv_nsec - web_cur.at.tv_nsec);
+    double ms = (double)ns / 1e6;
+    if (web_cur.app->metrics) web_count(status, (uint64_t)ns);
+    if (!web_cur.app->log) return;
     // Manzil xom holda: `?` dan keyingisi yozilmaydi, unda token bo'lishi mumkin.
     const char* p = web_cur.t.in + web_cur.t.target;
     const char* q = memchr(p, '?', web_cur.t.target_len);
@@ -1257,18 +1433,47 @@ static void web_log(int status) {
         k += (size_t)snprintf(path + k, sizeof path - k, c > 32 && c < 127 ? "%c" : "\\x%02x", c);
     }
     path[k] = 0;
+    if (web_cur.app->log_json) {
+        RvStr* b = retain_str(RV_EMPTY);
+        char end[96];
+        web_json_line(&b, status >= 500 ? "error" : "info");
+        web_json_add(&b, "id", web_cur.rid, (int64_t)strlen(web_cur.rid));
+        web_json_add(&b, "method", web_cur.method->data, web_cur.method->len);
+        web_json_add(&b, "path", path, (int64_t)k);
+        if (web_cur.route) web_json_add(&b, "route", web_cur.route->text, (int64_t)strlen(web_cur.route->text));
+        web_json_add(&b, "ip", web_cur.ip, (int64_t)strlen(web_cur.ip));
+        snprintf(end, sizeof end, ",\"status\":%d,\"ms\":%.3f}\n", status, ms);
+        rv_puts(&b, end);
+        fputs(b->data, stderr);
+        release_str(b);
+        return;
+    }
+    char when[32];
+    time_t t = time(NULL);
+    struct tm tm;
+    strftime(when, sizeof when, "%Y-%m-%d %H:%M:%S", localtime_r(&t, &tm));
     fprintf(stderr, "%s %s %s %d %.1fms %s\n", when, web_cur.method->data, path, status, ms, web_cur.ip);
 }
 
 // Xatoni log'ga bitta qatorda yozadi.
 static void web_log_at(RvStr* method, RvStr* path, RvStr* text) {
     RvStr* b = retain_str(RV_EMPTY);
-    rv_puts(&b, "xato: ");
-    rv_put(&b, method->data, method->len);
-    rv_putc(&b, ' ');
-    rv_put(&b, path->data, path->len);
-    rv_puts(&b, ": ");
-    rv_put(&b, text->data, text->len);
+    WebApp* a = web_cur.active ? web_cur.app : web_home;
+    if (a && a->log_json) {
+        web_json_line(&b, "error");
+        if (web_cur.active) web_json_add(&b, "id", web_cur.rid, (int64_t)strlen(web_cur.rid));
+        web_json_add(&b, "method", method->data, method->len);
+        web_json_add(&b, "path", path->data, path->len);
+        web_json_add(&b, "error", text->data, text->len);
+        rv_putc(&b, '}');
+    } else {
+        rv_puts(&b, "xato: ");
+        rv_put(&b, method->data, method->len);
+        rv_putc(&b, ' ');
+        rv_put(&b, path->data, path->len);
+        rv_puts(&b, ": ");
+        rv_put(&b, text->data, text->len);
+    }
     for (int64_t i = 0; i < b->len; i++) {
         uint8_t c = (uint8_t)b->data[i];
         if (c < 32 || c == 127) b->data[i] = ' ';
@@ -1281,7 +1486,33 @@ static void web_log_at(RvStr* method, RvStr* path, RvStr* text) {
 
 static void web_log_error(RvStr* text) { web_log_at(web_cur.method, web_cur.path, text); }
 
+// `'nonce'` o'rniga shu javobniki. Sahifa uni so'ramagan bo'lsa, olib tashlanadi: qoida faqat qattiqlashadi.
+static void web_policy(void) {
+    web_puts("Content-Security-Policy: ");
+    const char *p = web_cur.app->csp, *q;
+    while ((q = strstr(p, "'nonce'"))) {
+        ht_add(&web_cur.out, p, (size_t)(q - p));
+        if (web_cur.nonce[0]) {
+            web_puts("'nonce-");
+            web_puts(web_cur.nonce);
+            web_puts("'");
+        }
+        p = q + 7;
+    }
+    web_puts(p);
+    web_puts("\r\n");
+}
+
 static void web_common(bool json) {
+    web_puts("X-Request-Id: ");
+    web_puts(web_cur.rid);
+    web_puts("\r\n");
+    bool page = web_cur.set & WEB_S_HTML || (web_cur.file && !(web_cur.set & WEB_S_TYPE) && (!strncmp(web_cur.mime, "text/html", 9) || !strcmp(web_cur.mime, "image/svg+xml")));
+    if (page && web_cur.app->csp && !(web_cur.set & WEB_S_CSP)) web_policy();
+    if (web_cur.https && web_cur.app->hsts > 0 && !(web_cur.set & WEB_S_HSTS)) {
+        char b[64];
+        ht_add(&web_cur.out, b, (size_t)snprintf(b, sizeof b, "Strict-Transport-Security: max-age=%lld\r\n", (long long)web_cur.app->hsts));
+    }
     if (!(web_cur.set & WEB_S_SNIFF)) web_puts("X-Content-Type-Options: nosniff\r\n");
     if (!(web_cur.set & WEB_S_FRAME)) web_puts("X-Frame-Options: SAMEORIGIN\r\n");
     if (!(web_cur.set & WEB_S_REFERRER)) web_puts("Referrer-Policy: strict-origin-when-cross-origin\r\n");
@@ -1547,5 +1778,115 @@ static RvStr* web_html(RvStr* s) {
         if (e) rv_puts(&b, e);
         else rv_putc(&b, c);
     }
+    return b;
+}
+
+// ---- Metrika ----
+
+static void web_say(RvStr** b, const char* fmt, ...) __attribute__((format(printf, 2, 3)));
+static void web_say(RvStr** b, const char* fmt, ...) {
+    char t[256];
+    va_list a;
+    va_start(a, fmt);
+    vsnprintf(t, sizeof t, fmt, a);
+    va_end(a);
+    rv_puts(b, t);
+}
+// Prometheus yorlig'i: `\`, `"` va yangi qator ekranlanadi.
+static void web_labels(RvStr** b, const WebRoute* r) {
+    rv_puts(b, "{method=\"");
+    rv_puts(b, r ? r->method : "");
+    rv_puts(b, "\",route=\"");
+    for (const char* p = r ? r->text : ""; *p; p++) {
+        if (*p == '"' || *p == '\\') rv_putc(b, '\\');
+        if (*p == '\n') rv_puts(b, "\\n");
+        else rv_putc(b, *p);
+    }
+    rv_putc(b, '"');
+}
+static bool web_sum(WebStat* from, WebStat* to) {
+    *to = (WebStat){0};
+    uint64_t all = 0;
+    for (int k = 0; from && k < WEB_SHARDS; k++) {
+        for (int i = 0; i < 5; i++) to->code[i] += __atomic_load_n(&from[k].code[i], __ATOMIC_RELAXED);
+        for (int i = 0; i <= WEB_LE; i++) to->le[i] += __atomic_load_n(&from[k].le[i], __ATOMIC_RELAXED);
+        to->ns += __atomic_load_n(&from[k].ns, __ATOMIC_RELAXED);
+    }
+    for (int i = 0; i < 5; i++) all += to->code[i];
+    return all;
+}
+static void web_process(RvStr** b) {
+    char t[1024];
+    FILE* f = fopen("/proc/self/stat", "re");
+    size_t n = f ? fread(t, 1, sizeof t - 1, f) : 0;
+    if (f) fclose(f);
+    t[n] = 0;
+    // Dastur nomida qavs va bo'sh joy bo'lishi mumkin: oxirgi qavsdan keyin sanaladi.
+    char* p = strrchr(t, ')');
+    unsigned long long user, sys, start;
+    long pages;
+    if (!p || sscanf(p + 2, "%*c %*d %*d %*d %*d %*d %*u %*u %*u %*u %*u %llu %llu %*d %*d %*d %*d %*d %*d %llu %*u %ld", &user, &sys, &start, &pages) != 4) return;
+    double hz = (double)sysconf(_SC_CLK_TCK);
+    struct timespec now, up;
+    clock_gettime(CLOCK_REALTIME, &now);
+    clock_gettime(CLOCK_BOOTTIME, &up);
+    double began = (double)now.tv_sec - (double)up.tv_sec + (double)start / hz;
+    web_say(b, "# HELP process_cpu_seconds_total Protsessor vaqti.\n# TYPE process_cpu_seconds_total counter\nprocess_cpu_seconds_total %.2f\n", (double)(user + sys) / hz);
+    web_say(b, "# HELP process_resident_memory_bytes Band xotira.\n# TYPE process_resident_memory_bytes gauge\nprocess_resident_memory_bytes %lld\n", (long long)pages * sysconf(_SC_PAGESIZE));
+    web_say(b, "# HELP process_start_time_seconds Ishga tushgan vaqt.\n# TYPE process_start_time_seconds gauge\nprocess_start_time_seconds %.0f\n", began);
+}
+// Joriy so'rov ilovasining hisobi, Prometheus matni ko'rinishida.
+static RvStr* web_metrics(void) {
+    RvStr* b = retain_str(RV_EMPTY);
+    WebApp* a = web_cur.active ? web_cur.app : web_home;
+    if (!a) return b;
+    size_t n = (size_t)a->nroutes + 1;
+    WebStat* all = aligned_alloc(64, n * sizeof *all);
+    if (!all) rv_oom();
+    bool* any = rv_alloc(n);
+#define WEB_AT(i) ((i) < (size_t)a->nroutes ? a->routes[i] : NULL)
+    for (size_t i = 0; i < n; i++) any[i] = web_sum(__atomic_load_n(WEB_AT(i) ? &WEB_AT(i)->stat : &a->lost, __ATOMIC_ACQUIRE), &all[i]);
+    rv_puts(&b, "# HELP http_requests_total Javob berilgan so'rovlar.\n# TYPE http_requests_total counter\n");
+    for (size_t i = 0; i < n; i++) {
+        for (int c = 0; any[i] && c < 5; c++) {
+            if (!all[i].code[c]) continue;
+            rv_puts(&b, "http_requests_total");
+            web_labels(&b, WEB_AT(i));
+            web_say(&b, ",status=\"%dxx\"} %llu\n", c + 1, (unsigned long long)all[i].code[c]);
+        }
+    }
+    rv_puts(&b, "# HELP http_request_duration_seconds Javob vaqti.\n# TYPE http_request_duration_seconds histogram\n");
+    for (size_t i = 0; i < n; i++) {
+        uint64_t sum = 0;
+        for (int k = 0; any[i] && k <= WEB_LE; k++) {
+            sum += all[i].le[k];
+            rv_puts(&b, "http_request_duration_seconds_bucket");
+            web_labels(&b, WEB_AT(i));
+            if (k < WEB_LE) web_say(&b, ",le=\"%g\"} %llu\n", web_le[k], (unsigned long long)sum);
+            else web_say(&b, ",le=\"+Inf\"} %llu\n", (unsigned long long)sum);
+        }
+        if (!any[i]) continue;
+        rv_puts(&b, "http_request_duration_seconds_sum");
+        web_labels(&b, WEB_AT(i));
+        web_say(&b, "} %.9f\n", (double)all[i].ns / 1e9);
+        rv_puts(&b, "http_request_duration_seconds_count");
+        web_labels(&b, WEB_AT(i));
+        web_say(&b, "} %llu\n", (unsigned long long)sum);
+    }
+#undef WEB_AT
+    free(all);
+    free(any);
+    web_lock();
+    int workers = a->workers, sockets = a->sockets;
+    web_unlock();
+    int idle = workers;
+    if (a->ht) {
+        ht_lock(a->ht);
+        idle = a->ht->waiting;
+        ht_unlock(a->ht);
+    }
+    web_say(&b, "# HELP http_workers Ishchi oqimlar.\n# TYPE http_workers gauge\nhttp_workers{state=\"busy\"} %d\nhttp_workers{state=\"idle\"} %d\n", workers > idle ? workers - idle : 0, idle);
+    web_say(&b, "# HELP websocket_connections Ochiq WebSocket'lar.\n# TYPE websocket_connections gauge\nwebsocket_connections %d\n", sockets);
+    web_process(&b);
     return b;
 }

@@ -16,7 +16,7 @@ static inline uint32_t cr_le32(uint32_t x) {
     return x;
 }
 
-// ---- SHA-1 (RFC 3174): faqat WebSocket uchun, imzoga yaramaydi ----
+// ---- SHA-1 (RFC 3174): WebSocket va bir martalik kodlar (TOTP) uchun, imzoga yaramaydi ----
 
 static void cr_sha1_block(uint32_t h[5], const uint8_t* p) {
     uint32_t w[80], a = h[0], b = h[1], c = h[2], d = h[3], e = h[4];
@@ -260,6 +260,141 @@ static void cr_scrypt(const void* pw, size_t pn, const CrPhc* h, uint8_t* out) {
     if (m == MAP_FAILED) rv_oom();
 }
 
+// ---- HMAC-SHA-1 (RFC 2202): bir martalik kodlar shuni talab qiladi ----
+
+static void cr_mac_sha1(const void* key, size_t kn, const void* data, size_t n, uint8_t out[20]) {
+    uint8_t k[64 + 20] = {0};
+    uint8_t* b = rv_alloc(64 + n);
+    if (kn > 64) cr_sha1(key, kn, k);
+    else if (kn) memcpy(k, key, kn);
+    for (int i = 0; i < 64; i++) b[i] = k[i] ^ 0x36;
+    if (n) memcpy(b + 64, data, n);
+    cr_sha1(b, 64 + n, out);
+    explicit_bzero(b, 64 + n);
+    free(b);
+    for (int i = 0; i < 64; i++) k[i] ^= 0x5c;
+    memcpy(k + 64, out, 20);
+    cr_sha1(k, sizeof k, out);
+    explicit_bzero(k, sizeof k);
+}
+
+// ---- ChaCha20-Poly1305 (RFC 8439) ----
+
+static inline uint32_t cr_get_le32(const uint8_t* p) {
+    return p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24;
+}
+static inline void cr_put_le32(uint8_t* p, uint32_t x) {
+    p[0] = (uint8_t)x, p[1] = (uint8_t)(x >> 8), p[2] = (uint8_t)(x >> 16), p[3] = (uint8_t)(x >> 24);
+}
+
+static void cr_chacha_block(const uint32_t in[16], uint8_t out[64]) {
+    uint32_t s[16];
+    memcpy(s, in, sizeof s);
+#define CR_Q(a, b, c, d)                                                        \
+    s[a] += s[b], s[d] = cr_rol(s[d] ^ s[a], 16), s[c] += s[d], s[b] = cr_rol(s[b] ^ s[c], 12), \
+        s[a] += s[b], s[d] = cr_rol(s[d] ^ s[a], 8), s[c] += s[d], s[b] = cr_rol(s[b] ^ s[c], 7)
+    for (int i = 0; i < 10; i++) {
+        CR_Q(0, 4, 8, 12), CR_Q(1, 5, 9, 13), CR_Q(2, 6, 10, 14), CR_Q(3, 7, 11, 15);
+        CR_Q(0, 5, 10, 15), CR_Q(1, 6, 11, 12), CR_Q(2, 7, 8, 13), CR_Q(3, 4, 9, 14);
+    }
+#undef CR_Q
+    for (int i = 0; i < 16; i++) cr_put_le32(out + 4 * i, s[i] + in[i]);
+    explicit_bzero(s, sizeof s);
+}
+static void cr_chacha_init(uint32_t s[16], const uint8_t key[32], const uint8_t nonce[12]) {
+    s[0] = 0x61707865, s[1] = 0x3320646e, s[2] = 0x79622d32, s[3] = 0x6b206574;
+    for (int i = 0; i < 8; i++) s[4 + i] = cr_get_le32(key + 4 * i);
+    s[12] = 0;
+    for (int i = 0; i < 3; i++) s[13 + i] = cr_get_le32(nonce + 4 * i);
+}
+
+typedef struct {
+    uint32_t r[5], h[5], pad[4];
+} CrPoly;
+
+static void cr_poly_init(CrPoly* p, const uint8_t key[32]) {
+    *p = (CrPoly){{cr_get_le32(key) & 0x3ffffff, (cr_get_le32(key + 3) >> 2) & 0x3ffff03, (cr_get_le32(key + 6) >> 4) & 0x3ffc0ff,
+                   (cr_get_le32(key + 9) >> 6) & 0x3f03fff, (cr_get_le32(key + 12) >> 8) & 0x00fffff}};
+    for (int i = 0; i < 4; i++) p->pad[i] = cr_get_le32(key + 16 + 4 * i);
+}
+// 16 baytlik to'liq blok: AEAD'da hamma qism nol bilan to'ldiriladi.
+static void cr_poly_block(CrPoly* p, const uint8_t m[16]) {
+    const uint32_t *r = p->r, M = 0x3ffffff;
+    uint32_t* h = p->h;
+    uint64_t d[5];
+    h[0] += cr_get_le32(m) & M;
+    h[1] += (cr_get_le32(m + 3) >> 2) & M;
+    h[2] += (cr_get_le32(m + 6) >> 4) & M;
+    h[3] += (cr_get_le32(m + 9) >> 6) & M;
+    h[4] += cr_get_le32(m + 12) >> 8 | 1 << 24;
+    for (int i = 0; i < 5; i++) {
+        d[i] = 0;
+        for (int j = 0; j < 5; j++) d[i] += (uint64_t)h[j] * (j <= i ? r[i - j] : 5 * r[5 + i - j]);
+    }
+    uint64_t c = 0;
+    for (int i = 0; i < 5; i++) {
+        d[i] += c;
+        h[i] = (uint32_t)d[i] & M;
+        c = d[i] >> 26;
+    }
+    c = h[0] + c * 5;
+    h[0] = (uint32_t)c & M;
+    h[1] += (uint32_t)(c >> 26);
+}
+static void cr_poly_add(CrPoly* p, const uint8_t* m, size_t n) {
+    for (; n >= 16; n -= 16, m += 16) cr_poly_block(p, m);
+    if (!n) return;
+    uint8_t b[16] = {0};
+    memcpy(b, m, n);
+    cr_poly_block(p, b);
+}
+static void cr_poly_end(CrPoly* p, uint8_t tag[16]) {
+    const uint32_t M = 0x3ffffff;
+    uint32_t *h = p->h, c = 0, g[5];
+    for (int k = 0; k < 2; k++) {
+        for (int i = 0; i < 5; i++) h[i] += c, c = h[i] >> 26, h[i] &= M;
+        c *= 5;
+    }
+    h[0] += c;
+    // h >= 2^130 - 5 bo'lsa, ayiriladi. Shart emas, niqob bilan: vaqti qiymatga bog'liq emas.
+    c = 5;
+    for (int i = 0; i < 5; i++) g[i] = h[i] + c, c = g[i] >> 26, g[i] &= M;
+    uint32_t keep = c - 1;
+    for (int i = 0; i < 5; i++) h[i] = (h[i] & keep) | (g[i] & ~keep);
+    uint32_t w[4] = {h[0] | h[1] << 26, h[1] >> 6 | h[2] << 20, h[2] >> 12 | h[3] << 14, h[3] >> 18 | h[4] << 8};
+    uint64_t f = 0;
+    for (int i = 0; i < 4; i++) {
+        f += (uint64_t)w[i] + p->pad[i];
+        cr_put_le32(tag + 4 * i, (uint32_t)f);
+        f >>= 32;
+    }
+    explicit_bzero(p, sizeof *p);
+}
+
+static void cr_aead_tag(const uint32_t s[16], const uint8_t* about, size_t an, const uint8_t* p, size_t n, uint8_t tag[16]) {
+    uint8_t b[64];
+    CrPoly m;
+    cr_chacha_block(s, b);
+    cr_poly_init(&m, b);
+    cr_poly_add(&m, about, an);
+    cr_poly_add(&m, p, n);
+    for (int i = 0; i < 8; i++) b[i] = (uint8_t)((uint64_t)an >> 8 * i), b[8 + i] = (uint8_t)((uint64_t)n >> 8 * i);
+    cr_poly_add(&m, b, 16);
+    cr_poly_end(&m, tag);
+    explicit_bzero(b, sizeof b);
+}
+static void cr_chacha(uint32_t s[16], const uint8_t* in, uint8_t* out, size_t n) {
+    uint8_t b[64];
+    while (n) {
+        size_t k = n < 64 ? n : 64;
+        s[12]++;
+        cr_chacha_block(s, b);
+        for (size_t i = 0; i < k; i++) out[i] = in[i] ^ b[i];
+        in += k, out += k, n -= k;
+    }
+    explicit_bzero(b, sizeof b);
+}
+
 // ---- Yordamchilar ----
 
 static bool cr_random(void* p, size_t n) {
@@ -383,3 +518,78 @@ static RvStr* crypto_hmac(RvStr* key, RvStr* text) {
 
 static bool crypto_equal(RvStr* a, RvStr* b) { return a->len == b->len && cr_same(a->data, b->data, (size_t)a->len); }
 static RvStr* crypto_base64(RvStr* text) { return rv_base64(text->data, (size_t)text->len); }
+
+// ---- Baytlar bilan ishlaydiganlari: natija matn emas ----
+
+static RvStr* crypto_random_bytes(int64_t n) {
+    uint8_t* b = rv_alloc((size_t)n + 1);
+    RvStr* s = cr_random(b, (size_t)n) ? rv_str_of((char*)b, n) : retain_str(RV_EMPTY);
+    explicit_bzero(b, (size_t)n);
+    free(b);
+    return s;
+}
+
+static RvStr* crypto_sha256_raw(RvStr* data) {
+    uint8_t h[32];
+    cr_sha256(data->data, (size_t)data->len, h);
+    return rv_str_of((char*)h, 32);
+}
+
+static RvStr* crypto_hmac_raw(RvStr* key, RvStr* data) {
+    CrMac m;
+    uint8_t h[32];
+    cr_mac_init(&m, key->data, (size_t)key->len);
+    cr_sha_add(&m.in, data->data, (size_t)data->len);
+    cr_mac_end(&m, h);
+    return rv_str_of((char*)h, 32);
+}
+
+static RvStr* crypto_hmac_sha1_raw(RvStr* key, RvStr* data) {
+    uint8_t h[20];
+    cr_mac_sha1(key->data, (size_t)key->len, data->data, (size_t)data->len, h);
+    return rv_str_of((char*)h, 20);
+}
+
+// Natija: nonce (12), shifr matni, belgi (16).
+static RvStr* crypto_seal_raw(RvStr* key, RvStr* data, RvStr* about) {
+    size_t n = (size_t)data->len;
+    uint8_t* b = rv_alloc(n + 28);
+    RvStr* r = NULL;
+    if (cr_random(b, 12)) {
+        uint32_t s[16], first[16];
+        cr_chacha_init(s, (uint8_t*)key->data, b);
+        memcpy(first, s, sizeof s);
+        cr_chacha(s, (uint8_t*)data->data, b + 12, n);
+        cr_aead_tag(first, (uint8_t*)about->data, (size_t)about->len, b + 12, n, b + 12 + n);
+        explicit_bzero(s, sizeof s);
+        explicit_bzero(first, sizeof first);
+        r = rv_str_of((char*)b, (int64_t)n + 28);
+    }
+    free(b);
+    return r ? r : retain_str(RV_EMPTY);
+}
+
+static bool crypto_open_ok(RvStr* key, RvStr* box, RvStr* about) {
+    if (box->len < 28) return false;
+    size_t n = (size_t)box->len - 28;
+    const uint8_t* b = (uint8_t*)box->data;
+    uint32_t s[16];
+    uint8_t tag[16];
+    cr_chacha_init(s, (uint8_t*)key->data, b);
+    cr_aead_tag(s, (uint8_t*)about->data, (size_t)about->len, b + 12, n, tag);
+    explicit_bzero(s, sizeof s);
+    return cr_same(tag, b + 12 + n, 16);
+}
+// Faqat `crypto_open_ok` dan keyin.
+static RvStr* crypto_open_raw(RvStr* key, RvStr* box) {
+    size_t n = (size_t)box->len - 28;
+    uint8_t* out = rv_alloc(n + 1);
+    uint32_t s[16];
+    cr_chacha_init(s, (uint8_t*)key->data, (uint8_t*)box->data);
+    cr_chacha(s, (uint8_t*)box->data + 12, out, n);
+    explicit_bzero(s, sizeof s);
+    RvStr* r = rv_str_of((char*)out, (int64_t)n);
+    explicit_bzero(out, n);
+    free(out);
+    return r;
+}

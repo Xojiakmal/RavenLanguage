@@ -1210,11 +1210,130 @@ static int cu_setup(void* h, RvStr* method, RvStr* url, RvStr* lines, RvStr* bod
     return e;
 }
 
+typedef struct {
+    int len;
+    uint8_t b[16];
+} HtIp;
+static bool ht_addr(const char* s, HtIp* o) {
+    if (inet_pton(AF_INET, s, o->b) == 1) return o->len = 4, true;
+    if (inet_pton(AF_INET6, s, o->b) != 1) return false;
+    static const uint8_t v4[12] = {[10] = 0xFF, [11] = 0xFF};
+    o->len = 16;
+    if (!memcmp(o->b, v4, 12)) {
+        memmove(o->b, o->b + 12, 4);
+        o->len = 4;
+    }
+    return true;
+}
+// `10.0.0.1` yoki `10.0.0.0/8`.
+static bool ht_net(const char* net, const HtIp* ip, bool* valid) {
+    char b[64];
+    snprintf(b, sizeof b, "%s", net);
+    char* slash = strchr(b, '/');
+    if (slash) *slash++ = 0;
+    HtIp n;
+    *valid = false;
+    if (!ht_addr(b, &n)) return false;
+    int bits = n.len * 8;
+    if (slash) {
+        char* e;
+        long v = strtol(slash, &e, 10);
+        if (*e || e == slash || v < 0 || v > bits) return false;
+        bits = (int)v;
+    }
+    *valid = true;
+    if (!ip || ip->len != n.len || memcmp(ip->b, n.b, (size_t)bits / 8)) return false;
+    return bits % 8 == 0 || ((ip->b[bits / 8] ^ n.b[bits / 8]) >> (8 - bits % 8)) == 0;
+}
+
+// ---- Xavfsiz tashqi so'rov ----
+
+// Manzilni foydalanuvchi bergan: ichki tarmoqqa ulanib bo'lmaydi. `allow`: istisnolar, vergul bilan.
+typedef struct {
+    const char* allow;
+    char refused[INET6_ADDRSTRLEN];
+} CuGuard;
+// curl.h dagi `curl_sockaddr`.
+typedef struct {
+    int family, socktype, protocol;
+    unsigned addrlen;
+    struct sockaddr addr;
+} CuAddr;
+
+// Internetdagi oddiy manzilmi (IANA'ning maxsus manzillar ro'yxati).
+static bool ht_public(const HtIp* ip) {
+    static const char* const inner[] = {
+        "0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16", "172.16.0.0/12", "192.0.0.0/24", "192.0.2.0/24",
+        "192.88.99.0/24", "192.168.0.0/16", "198.18.0.0/15", "198.51.100.0/24", "203.0.113.0/24", "224.0.0.0/4", "240.0.0.0/4",
+        "2001::/23", "2001:db8::/32", "2002::/16", "3fff::/20",
+    };
+    bool valid;
+    if (ip->len == 16) {
+        // NAT64: ichida IPv4 manzil bor.
+        if (ht_net("64:ff9b::/96", ip, &valid)) {
+            HtIp v4 = {.len = 4};
+            memcpy(v4.b, ip->b + 12, 4);
+            return ht_public(&v4);
+        }
+        if (!ht_net("2000::/3", ip, &valid)) return false;
+    }
+    for (size_t i = 0; i < sizeof inner / sizeof *inner; i++) {
+        if (ht_net(inner[i], ip, &valid)) return false;
+    }
+    return true;
+}
+static bool cu_allowed(const char* list, const HtIp* ip, bool* valid) {
+    bool found = false;
+    *valid = true;
+    for (const char *p = list, *q; *p; p = *q ? q + 1 : q) {
+        q = p + strcspn(p, ",");
+        char one[64];
+        bool good = false;
+        if (q - p < (int)sizeof one) {
+            snprintf(one, sizeof one, "%.*s", (int)(q - p), p);
+            found |= ht_net(one, ip, &good);
+        }
+        *valid &= good;
+    }
+    return found;
+}
+// Nom emas, ulanilayotgan manzilning o'zi tekshiriladi: DNS javobi keyin o'zgarsa ham, yo'naltirishda ham shu yerdan o'tadi.
+static int cu_socket(void* to, int purpose, CuAddr* a) {
+    CuGuard* g = to;
+    HtIp ip;
+    bool valid;
+    (void)purpose;
+    void* raw = a->family == AF_INET ? (void*)&((struct sockaddr_in*)&a->addr)->sin_addr
+                : a->family == AF_INET6 ? (void*)&((struct sockaddr_in6*)&a->addr)->sin6_addr : NULL;
+    char text[INET6_ADDRSTRLEN] = "?";
+    if (!raw || !inet_ntop(a->family, raw, text, sizeof text) || !ht_addr(text, &ip) || !(ht_public(&ip) || cu_allowed(g->allow, &ip, &valid))) {
+        memcpy(g->refused, text, sizeof text);
+        return -1;
+    }
+    return socket(a->family, a->socktype | SOCK_CLOEXEC, a->protocol);
+}
+
+static int64_t cu_fetch(RvStr* method, RvStr* url, RvStr* lines, RvStr* body, double timeout, CuGuard* guard);
 static int64_t http_fetch(RvStr* method, RvStr* url, RvStr* lines, RvStr* body, double timeout) {
+    return cu_fetch(method, url, lines, body, timeout, NULL);
+}
+static int64_t http_fetch_safe(RvStr* method, RvStr* url, RvStr* lines, RvStr* body, double timeout, RvStr* allow) {
+    CuGuard g = {.allow = allow->data};
+    bool valid;
+    cu_allowed(allow->data, NULL, &valid);
+    if (!valid) {
+        rv_fail("http", "istisno `10.0.0.1` yoki `10.0.0.0/8` ko'rinishida yoziladi");
+        return 0;
+    }
+    return cu_fetch(method, url, lines, body, timeout, &g);
+}
+
+static int64_t cu_fetch(RvStr* method, RvStr* url, RvStr* lines, RvStr* body, double timeout, CuGuard* guard) {
     if (!cu_ready(method, url, timeout)) return 0;
     rv_flush();
     // Har oqimda bitta tutqich: ulanishlar qayta ishlatiladi.
-    void* h = pthread_getspecific(cu_key);
+    // Xavfsiz so'rovniki alohida: oddiy so'rov ochgan ichki ulanish qayta ishlatilmasin.
+    void* h = guard ? NULL : pthread_getspecific(cu_key);
     if (h) {
         cu.easy_reset(h);
     } else {
@@ -1223,7 +1342,7 @@ static int64_t http_fetch(RvStr* method, RvStr* url, RvStr* lines, RvStr* body, 
             rv_fail("http", "libcurl ishga tushmadi");
             return 0;
         }
-        pthread_setspecific(cu_key, h);
+        if (!guard) pthread_setspecific(cu_key, h);
     }
     HtBuf out = {0}, head = {0};
     char why[256] = "";
@@ -1237,6 +1356,13 @@ static int64_t http_fetch(RvStr* method, RvStr* url, RvStr* lines, RvStr* body, 
     cu.easy_setopt(h, 10001, &out);     // WRITEDATA
     cu.easy_setopt(h, 20079, cu_head);  // HEADERFUNCTION
     cu.easy_setopt(h, 10029, &head);    // HEADERDATA
+    if (guard) {
+        // Proksi o'rnatilgan bo'lsa, manzilni u ochadi va tekshiruv foydasiz bo'lardi.
+        cu.easy_setopt(h, 10004, "");         // PROXY
+        cu.easy_setopt(h, 10177, "*");        // NOPROXY
+        cu.easy_setopt(h, 20163, cu_socket);  // OPENSOCKETFUNCTION
+        cu.easy_setopt(h, 10164, guard);      // OPENSOCKETDATA
+    }
     double until = cu_now() + (double)ms;
     if (!e) e = cu_perform(h);
     long status = 0;
@@ -1270,9 +1396,14 @@ static int64_t http_fetch(RvStr* method, RvStr* url, RvStr* lines, RvStr* body, 
     }
     free(at);
     // Tutqichda lokal o'zgaruvchilarga ko'rsatkich qolmasin.
-    cu.easy_reset(h);
+    if (guard) cu.easy_cleanup(h);
+    else cu.easy_reset(h);
     cu.slist_free_all(list);
-    if (e) {
+    if (e && guard && guard->refused[0]) {
+        char t[128];
+        snprintf(t, sizeof t, "ichki manzilga ulanish taqiqlangan: %s", guard->refused);
+        rv_fail("http", t);
+    } else if (e) {
         rv_fail("http", e == 23 ? "javob juda katta" : why[0] ? why : cu.easy_strerror(e));
     } else {
         ht_part(2, rv_from_bytes(head.p ? head.p : "", (int64_t)head.len));

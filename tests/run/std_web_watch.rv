@@ -1,0 +1,77 @@
+import web
+
+struct St { a: int }
+
+fn page(r: web.Req, s: St) -> Result[web.Reply] { return web.html(200, "{web.request_id()} {web.nonce()}") }
+
+fn plain(r: web.Req, s: St) -> Result[web.Reply] { return web.html(200, "nonce so'ralmadi") }
+
+fn own(r: web.Req, s: St) -> Result[web.Reply] {
+    var rep = web.html(200, "")?
+    rep.headers["Content-Security-Policy"] = "default-src 'none'"
+    rep.headers["Strict-Transport-Security"] = "max-age=5"
+    return ok(rep)
+}
+
+fn show(r: web.Req, s: St) -> Result[web.Reply] { return web.json(200, r.params) }
+
+fn bad(r: web.Req, s: St) -> Result[web.Reply] { return err("ichki sabab") }
+
+fn stats(r: web.Req, s: St) -> Result[web.Reply] { return web.text(200, web.metrics()) }
+
+fn main() -> Result[void] {
+    print("[{web.request_id()}] [{web.nonce()}]")
+    var a = web.app(St(a: 1))
+    a.log = false
+    a.metrics = true
+    a.hsts = 100
+    a.proxies = ["127.0.0.1"]
+    a.csp = "default-src 'self'; script-src 'self' 'nonce'; style-src 'nonce'"
+    a.get("/", page)
+    a.get("/plain", plain)
+    a.get("/own", own)
+    a.get("/u/:id", show)
+    a.get("/u/new", plain)
+    a.get("/u/*rest", show)
+    a.post("/u/:id/x", show)
+    a.get("/bad", bad)
+    a.get("/metrics", stats)
+    // `proxies` faqat `start` dan keyin hisobga olinadi.
+    a.start(0)?
+    let https = {"X-Forwarded-Proto": "https"}
+
+    let r = a.call("GET", "/", https, "")?
+    let parts = r.body.split(" ")
+    print(parts[0].len, parts[0] == r.headers["x-request-id"], parts[1].len)
+    print(r.headers["content-security-policy"].replace(parts[1], "N"), r.headers["strict-transport-security"])
+    let again = a.call("GET", "/", {}, "")?
+    print(again.body.split(" ")[0] != parts[0], again.body.split(" ")[1] != parts[1], again.headers.get("strict-transport-security"))
+    print(a.call("GET", "/plain", {}, "")?.headers["content-security-policy"])
+    let o = a.call("GET", "/own", https, "")?
+    print(o.headers["content-security-policy"], o.headers["strict-transport-security"])
+    print(a.call("GET", "/u/5", https, "")?.headers.get("content-security-policy"))
+
+    for id in ["abc-1_2.Z", "a b", "<x>", "a".repeat(64), "a".repeat(65), ""] {
+        print(id, a.call("GET", "/u/5", {"X-Request-Id": id}, "")?.headers["x-request-id"] == id)
+    }
+
+    for u in ["/u/5", "/u/new", "/u", "/u/5/x", "/u/5/y", "/yoq", "/bad"] {
+        let x = a.call("GET", u, {}, "")?
+        print(u, x.status, if x.status == 200 { x.body } else { "" })
+    }
+    a.call("POST", "/u/1/x", {}, "")?
+    for line in a.call("GET", "/metrics", {}, "")?.body.split("\n") {
+        if line.starts_with("http_requests_total") or line.contains("_count") or line.contains("+Inf") { print(line) }
+    }
+
+    a.close()
+
+    var b = web.app(St(a: 1))
+    b.csp = "default-src 'self'\r\nX-Bad: 1"
+    b.get("/", plain)
+    match b.call("GET", "/", {}, "") {
+        ok(x) => { print("kutilmagan", x.status) }
+        err(e) => { print(e.message) }
+    }
+    return ok()
+}

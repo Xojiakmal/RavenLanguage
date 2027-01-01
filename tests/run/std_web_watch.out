@@ -1,0 +1,48 @@
+[] []
+16 true 24
+default-src 'self'; script-src 'self' 'nonce-N'; style-src 'nonce-N' max-age=100
+true true none
+default-src 'self'; script-src 'self' ; style-src 
+default-src 'none' max-age=5
+none
+abc-1_2.Z true
+a b false
+<x> false
+aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa true
+aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa false
+ false
+/u/5 200 {"id":"5"}
+/u/new 200 nonce so'ralmadi
+/u 200 {"rest":""}
+/u/5/x 200 {"rest":"5/x"}
+/u/5/y 200 {"rest":"5/y"}
+/yoq 404 
+/bad 500 
+http_requests_total{method="GET",route="/",status="2xx"} 2
+http_requests_total{method="GET",route="/plain",status="2xx"} 1
+http_requests_total{method="GET",route="/own",status="2xx"} 1
+http_requests_total{method="GET",route="/u/:id",status="2xx"} 8
+http_requests_total{method="GET",route="/u/new",status="2xx"} 1
+http_requests_total{method="GET",route="/u/*rest",status="2xx"} 3
+http_requests_total{method="POST",route="/u/:id/x",status="2xx"} 1
+http_requests_total{method="GET",route="/bad",status="5xx"} 1
+http_requests_total{method="",route="",status="4xx"} 1
+http_request_duration_seconds_bucket{method="GET",route="/",le="+Inf"} 2
+http_request_duration_seconds_count{method="GET",route="/"} 2
+http_request_duration_seconds_bucket{method="GET",route="/plain",le="+Inf"} 1
+http_request_duration_seconds_count{method="GET",route="/plain"} 1
+http_request_duration_seconds_bucket{method="GET",route="/own",le="+Inf"} 1
+http_request_duration_seconds_count{method="GET",route="/own"} 1
+http_request_duration_seconds_bucket{method="GET",route="/u/:id",le="+Inf"} 8
+http_request_duration_seconds_count{method="GET",route="/u/:id"} 8
+http_request_duration_seconds_bucket{method="GET",route="/u/new",le="+Inf"} 1
+http_request_duration_seconds_count{method="GET",route="/u/new"} 1
+http_request_duration_seconds_bucket{method="GET",route="/u/*rest",le="+Inf"} 3
+http_request_duration_seconds_count{method="GET",route="/u/*rest"} 3
+http_request_duration_seconds_bucket{method="POST",route="/u/:id/x",le="+Inf"} 1
+http_request_duration_seconds_count{method="POST",route="/u/:id/x"} 1
+http_request_duration_seconds_bucket{method="GET",route="/bad",le="+Inf"} 1
+http_request_duration_seconds_count{method="GET",route="/bad"} 1
+http_request_duration_seconds_bucket{method="",route="",le="+Inf"} 1
+http_request_duration_seconds_count{method="",route=""} 1
+csp: qoidada faqat oddiy belgilar va bo'sh joy bo'ladi, yangi qatorsiz
