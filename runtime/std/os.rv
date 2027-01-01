@@ -14,6 +14,8 @@ extern "Raven" "raven/os.h" {
     fn _write(text: str) -> void
     fn _exec(words: str) -> void
     fn _stopping() -> bool
+    fn _guard() -> bool
+    fn _unguard() -> void
     fn _error() -> str
 }
 
@@ -93,3 +95,15 @@ fn stopping() -> bool { return _stopping() }
 
 // Dasturni darhol tugatadi.
 fn exit(code: int) { _exit(code) }
+
+// `f` ni bajaradi, ichidagi panic dasturni tugatmaydi: xabari va joyi xato bo'lib qaytadi, stderr'ga ham yoziladi.
+// Uzoq ishlaydigan dasturda bitta ish yiqilsa, qolganlari davom etishi uchun. Yo'lda ochilgan tranzaksiyalar bekor bo'ladi,
+// `f` band qilgan xotira esa qaytmaydi. Ochiq tranzaksiya ichida chaqirilsa, ushlamaydi: panic tashqariga o'tadi.
+fn guard[T](f: fn() -> Result[T]) -> Result[T] {
+    if _guard() {
+        let r = f()
+        _unguard()
+        return r
+    }
+    return err(_error())
+}

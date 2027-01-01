@@ -2,7 +2,7 @@
 
 Statik tipli, C orqali native faylga yig'iladigan til. Fayl `.rv`. Bu matn butun tilni qamraydi: bu yerda yo'q sintaksis tilda ham yo'q.
 
-`raven f.rv` ishga tushiradi, `raven check --json f.rv` xatolarni (joyi va `fix` taklifi bilan) beradi, `raven test` testlarni, `raven fmt f.rv` formatlaydi, `raven build f.rv -o nom` bitta fayl yasaydi.
+`raven f.rv` ishga tushiradi, `raven check --json f.rv` xatolarni (`fix` taklifi bilan) beradi, `raven test` testlarni, `raven fmt f.rv` formatlaydi, `raven build f.rv -o nom` bitta fayl yasaydi.
 
 ## Hamma sintaksis bitta dasturda
 
@@ -108,7 +108,7 @@ xato: port noto'g'ri: 99999
 - Mantiq `and or not` (`&& || !` emas), `not (a == b)` da qavs shart. Shart faqat `bool`. `a ? b : c` o'rniga `if a { b } else { c }`.
 - `match` to'liq bo'lsin yoki `_ =>` bilan tugasin. Shoxlar yangi qatorda, vergulsiz. Shox: ifoda, bitta gap yoki `{ }` blok; qiymat beradigan `let x = match ...` va `if` da esa faqat bitta ifoda (`return` ni undan oldin yozing). Son va satr bo'yicha ham, ichma-ich ham ishlaydi: `some(0) =>`. `Result[void]` da `ok() =>`. Oddiy enum `==` bilan solishtiriladi.
 - `null`, exception, class, meros, trait, async, tuple yo'q. Bir nechta qiymat uchun struct qaytaring.
-- `f()?` `Result` yoki `Option` ni yuqoriga uzatadi, funksiya ham shuni qaytarishi kerak. `Result` natijasini tashlab bo'lmaydi: `let _ = f()`. Kodli xato: `err(Error(message: "yo'q", code: 404))`. `panic("...")` ushlanmaydi.
+- `f()?` `Result` yoki `Option` ni uzatadi, funksiya ham shuni qaytarsin. `Result` natijasini tashlab bo'lmaydi: `let _ = f()`. Kodli xato: `err(Error(message: "yo'q", code: 404))`. `panic` ni `os.guard(f)` ushlaydi.
 - Xom satr `"""..."""`: qochirish va `{}` yo'q, ko'p qatorli, umumiy chekinish olinadi.
 - Modul: `import lib/shape` shu fayl yonidagi `lib/shape.rv`, ishlatilishi `shape.area(r)`, `shape.Rect(w: 1)`. `_` bilan boshlangan nom yopiq. Generik cheklovlar: `Eq Ord Hash Json`.
 - C: `extern "C" "x.h" link "x" {` ichida qatorma-qator `struct P { x: int }`, `let K: int`, `fn f(p: P, inout n: int "int")`.
@@ -125,7 +125,7 @@ xato: port noto'g'ri: 99999
 
 - `fs`: `read(p) -> Result[str]`, `write(p, s) append(p, s) rename(a, b) mkdir(p) remove(p) -> Result[void]`, `list(p) -> Result[List[str]]`, `exists(p) is_dir(p)`, `copy(a, b) remove_all(p)`, `walk(p) -> Result[List[str]]`, `glob("src/**/*.rv") -> List[str]`.
 - `os`: `env(s) -> Option[str]`, `time() clock() -> float`, `sleep(s: float)`, `run(dastur, [arg]) -> Result[int]`, `capture(dastur, [arg]) -> Result[Output]` (`.code .out .err`), `write(s)` (yangi qatorsiz), `exit(kod)`.
-- `json`: `decode(s) -> Result[T]`, `parse(s) -> Result[Json]`, `encode(x) -> str`; `j.get("a").at(0).as_str()` (`as_int as_float as_bool as_list as_map`, Option).
+- `json`: `decode(s) -> Result[T]`, `parse(s) -> Result[Json]`, `encode(x) -> str`, `compact(x)` `null` siz; `j.get("a").at(0).as_str()` (`as_int as_float as_bool as_list as_map`, Option).
 - `http` mijoz: `get(url)`, `post(url, json)`, `request(usul, url, sarlavhalar, tana, 30.0)` `-> Result[Response]`: `.status .body .headers .data() .bytes()`. `stream(...)` bo'laklab o'qiydi: `while some(e) = s.event()? { e.data }`, `line()`.
 - `time` (lahza `int`): `now()`, `utc(t) local(t) -> Date`, `at(t, "Asia/Tashkent")? parse(s)? -> Date`; `d.year .weekday`, `d.format("%d.%m.%Y %H:%M") iso() unix() add_days(n) add_months(n)`, `days_between(a, b) duration(s)`.
 - `csv`: `parse(s)? -> List[List[str]]`, `records(s)? -> List[Map[str, str]]`, `format(rows)`. `bytes`: `read(p)? write(p, b)? from(s) from_hex(s)?`, `b.len at(i) slice(a, b) text()? hex() base64()`.

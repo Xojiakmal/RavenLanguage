@@ -292,6 +292,7 @@ static void sql_exit(void);
 static void sql_start(void) {
     pthread_key_create(&sql_key, sql_abandon_all);
     __atomic_store_n(&sq_more, sql_abandon, __ATOMIC_RELEASE);
+    __atomic_store_n(&rv_tx_cancel, sq_cancel, __ATOMIC_RELEASE);
     __atomic_store_n(&rv_at_exit[1], sql_exit, __ATOMIC_RELEASE);
 }
 
@@ -1112,7 +1113,10 @@ static SqlConn* sql_take(int64_t id, SqlPool** out) {
 }
 static void sql_give(SqlPool* p, SqlConn* c, SqlMine* m) {
     bool open = sql_in_tx(p, c);
-    if (open != !!m->tx) sql_nopen += open ? 1 : -1;
+    if (open != !!m->tx) {
+        sql_nopen += open ? 1 : -1;
+        rv_ntx += open ? 1 : -1;
+    }
     m->tx = open ? c : NULL;
     if (!open) {
         m->depth = m->floor = 0;

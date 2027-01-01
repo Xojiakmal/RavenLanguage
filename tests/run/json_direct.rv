@@ -110,6 +110,141 @@ fn show[T: Json](r: Result[T]) {
 
 fn deep(n: int) -> str { return "[".repeat(n) + "]".repeat(n) }
 
+struct Wide {
+    first: str
+    g0: Option[int] = none
+    g1: Option[int] = none
+    g2: Option[int] = none
+    g3: Option[int] = none
+    g4: Option[int] = none
+    g5: Option[int] = none
+    g6: Option[int] = none
+    g7: Option[int] = none
+    g8: Option[int] = none
+    g9: Option[int] = none
+    g10: Option[int] = none
+    g11: Option[int] = none
+    g12: Option[int] = none
+    g13: Option[int] = none
+    g14: Option[int] = none
+    g15: Option[int] = none
+    g16: Option[int] = none
+    g17: Option[int] = none
+    g18: Option[int] = none
+    g19: Option[int] = none
+    g20: Option[int] = none
+    g21: Option[int] = none
+    g22: Option[int] = none
+    g23: Option[int] = none
+    g24: Option[int] = none
+    g25: Option[int] = none
+    g26: Option[int] = none
+    g27: Option[int] = none
+    g28: Option[int] = none
+    g29: Option[int] = none
+    g30: Option[int] = none
+    g31: Option[int] = none
+    g32: Option[int] = none
+    g33: Option[int] = none
+    g34: Option[int] = none
+    g35: Option[int] = none
+    g36: Option[int] = none
+    g37: Option[int] = none
+    g38: Option[int] = none
+    g39: Option[int] = none
+    g40: Option[int] = none
+    g41: Option[int] = none
+    g42: Option[int] = none
+    g43: Option[int] = none
+    g44: Option[int] = none
+    g45: Option[int] = none
+    g46: Option[int] = none
+    g47: Option[int] = none
+    g48: Option[int] = none
+    g49: Option[int] = none
+    g50: Option[int] = none
+    g51: Option[int] = none
+    g52: Option[int] = none
+    g53: Option[int] = none
+    g54: Option[int] = none
+    g55: Option[int] = none
+    g56: Option[int] = none
+    g57: Option[int] = none
+    g58: Option[int] = none
+    g59: Option[int] = none
+    g60: Option[int] = none
+    g61: Option[int] = none
+    g62: Option[int] = none
+    g63: Option[int] = none
+    g64: Option[int] = none
+    g65: Option[int] = none
+    g66: Option[int] = none
+    g67: Option[int] = none
+    g68: Option[int] = none
+    g69: Option[int] = none
+    g70: Option[int] = none
+    g71: Option[int] = none
+    g72: Option[int] = none
+    g73: Option[int] = none
+    g74: Option[int] = none
+    g75: Option[int] = none
+    g76: Option[int] = none
+    g77: Option[int] = none
+    g78: Option[int] = none
+    g79: Option[int] = none
+    g80: Option[int] = none
+    g81: Option[int] = none
+    g82: Option[int] = none
+    g83: Option[int] = none
+    g84: Option[int] = none
+    g85: Option[int] = none
+    g86: Option[int] = none
+    g87: Option[int] = none
+    g88: Option[int] = none
+    g89: Option[int] = none
+    g90: Option[int] = none
+    g91: Option[int] = none
+    g92: Option[int] = none
+    g93: Option[int] = none
+    g94: Option[int] = none
+    g95: Option[int] = none
+    g96: Option[int] = none
+    g97: Option[int] = none
+    g98: Option[int] = none
+    g99: Option[int] = none
+    g100: Option[int] = none
+    g101: Option[int] = none
+    g102: Option[int] = none
+    g103: Option[int] = none
+    g104: Option[int] = none
+    g105: Option[int] = none
+    g106: Option[int] = none
+    g107: Option[int] = none
+    g108: Option[int] = none
+    g109: Option[int] = none
+    g110: Option[int] = none
+    g111: Option[int] = none
+    g112: Option[int] = none
+    g113: Option[int] = none
+    g114: Option[int] = none
+    g115: Option[int] = none
+    g116: Option[int] = none
+    g117: Option[int] = none
+    g118: Option[int] = none
+    g119: Option[int] = none
+    g120: Option[int] = none
+    g121: Option[int] = none
+    g122: Option[int] = none
+    g123: Option[int] = none
+    g124: Option[int] = none
+    g125: Option[int] = none
+    g126: Option[int] = none
+    g127: Option[int] = none
+    g128: Option[int] = none
+    g129: Option[int] = none
+    last: str
+}
+
 fn main() -> Result[void] {
     let p = Point(x: 1.0, y: -0.0)
     let tree = Node(name: "a\"\\\n\t\u{1}é", kids: [Node(name: "b", at: some(p)), Node(name: "", at: none)], at: none)
@@ -155,5 +290,17 @@ fn main() -> Result[void] {
     }
     let fs: Result[List[float]] = json.decode("[0.1, -0.0, 1e22, 1e23, 123456789012345.6, 9007199254740993.0, 5e-324, 1e-7, 4.35, 100, 1.50]")
     show(fs)
+
+    // 64 dan ortiq maydon ham tez yo'lda o'qiladi.
+    let w: Wide = json.decode("""{"last":"z","g129":5,"begona":[1,{}],"g64":7,"first":"a"}""")?
+    print(w.first, w.last, w.g129, w.g64, w.g63)
+    let w2: Result[Wide] = json.decode("""{"first":"a","g100":1}""")
+    print(w2)
+    let w3: Result[Wide] = json.decode("""{"first":"a","last":"b","g70":1,"g70":2}""")
+    print(w3.is_ok())
+
+    print(json.compact(w))
+    print(json.compact({"a": none, "b": [none, {"c": none}], "d": "\"x\\", "e:null": ":null,", "f": {"g": none, "h": 1, "i": none}}))
+    print(json.compact({"a": none, "b": none}), json.compact([]), json.compact(none), json.compact("a:null"))
     return ok()
 }

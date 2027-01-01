@@ -27,3 +27,9 @@ xato: obyekt kutilgan, bu yerda ro'yxat
 512 true
 513 false
 [0.1,-0.0,1e+22,1e+23,123456789012345.6,9007199254740992.0,5e-324,1e-07,4.35,100.0,1.5]
+a z some(5) some(7) none
+err(Error(message: "last: maydon yo'q"))
+true
+{"first":"a","g64":7,"g129":5,"last":"z"}
+{"b":[null,{}],"d":"\"x\\","e:null":":null,","f":{"h":1}}
+{} [] null "a:null"

@@ -1,0 +1,69 @@
+// `os.guard`: panic xatoga aylanadi, dastur davom etadi.
+import os
+import sqlite
+
+struct Count { n: int }
+
+fn divide(a: int, b: int) -> Result[int] { return ok(a / b) }
+
+fn main() -> Result[void] {
+    print(os.guard(fn() -> Result[int] { return divide(6, 2) }))
+    print(os.guard(fn() -> Result[int] { return err("oddiy xato") }))
+    let xs = [1, 2]
+    let big = os.guard(fn() -> Result[int] { return ok(xs[7]) })
+    match big {
+        ok(n) => print("kutilmagan", n)
+        err(e) => print(e.message.split("\n")[0])
+    }
+
+    // Ichma-ich: ichkarisi ushlaydi, tashqarisi ham ishlayveradi.
+    let nested = os.guard(fn() -> Result[str] {
+        let inner = os.guard(fn() -> Result[int] { return divide(1, 0) })
+        assert(inner.is_err())
+        panic("tashqi")
+    })
+    match nested {
+        ok(s) => print("kutilmagan", s)
+        err(e) => print(e.message.split("\n")[0])
+    }
+
+    // Har oqimning chegarasi o'ziniki.
+    let out: Channel[bool] = channel(4)
+    for i in 0..4 { spawn guarded(i, out) }
+    var bad = 0
+    for _ in 0..4 {
+        if out.recv().unwrap() { bad += 1 }
+    }
+    print(bad)
+
+    // Yarim qolgan tranzaksiya bekor bo'ladi.
+    let db = sqlite.open(":memory:")?
+    db.exec("create table t(n int)", [])?
+    let r = os.guard(fn() -> Result[void] {
+        db.exec("begin", [])?
+        db.exec("insert into t values(1)", [])?
+        panic("yarim yo'lda")
+    })
+    print(r.is_err())
+    db.exec("begin", [])?
+    db.exec("insert into t values(2)", [])?
+    db.exec("commit", [])?
+    let rows: List[Count] = db.select("select count(*) as n from t", [])?
+    print(rows[0].n)
+
+    // Ochiq tranzaksiya ichidagi `guard` ushlamaydi, tashqarisi hammasini bekor qiladi.
+    let whole = os.guard(fn() -> Result[void] {
+        db.exec("begin", [])?
+        db.exec("insert into t values(3)", [])?
+        let _ = os.guard(fn() -> Result[void] { panic("ichkarida") })
+        print("bu yerga yetmaydi")
+        return ok()
+    })
+    print(whole.is_err())
+    let after: List[Count] = db.select("select count(*) as n from t", [])?
+    print(after[0].n)
+    db.close()
+    panic("chegaradan tashqarida")
+}
+
+fn guarded(i: int, out: Channel[bool]) { out.send(os.guard(fn() -> Result[int] { return divide(i, i % 2) }).is_err()) }

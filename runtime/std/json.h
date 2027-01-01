@@ -220,6 +220,35 @@ static RvStr* json_encode(@J j) {
     return b;
 }
 
+// `json_encode` natijasidan `"kalit":null` larni olib tashlaydi. Matn bo'sh joysiz, shuning uchun bitta o'tish yetadi.
+static RvStr* json_compact(RvStr* s) {
+    const char *p = s->data, *end = p + s->len;
+    // Ko'pincha `null` yo'q.
+    if (!memmem(p, (size_t)s->len, ":null", 5)) return retain_str(s);
+    RvStr* r = rv_str_new(s->len);
+    char *o = r->data, *key = o;
+    while (p < end) {
+        if (*p == '"') {
+            const char* from = p++;
+            while (*p != '"') p += *p == '\\' ? 2 : 1;
+            p++;
+            key = o;
+            memcpy(o, from, (size_t)(p - from));
+            o += p - from;
+        } else if (*p == ':' && p[1] == 'n') {
+            p += 5;
+            o = key;
+            if (*p == ',') p++;
+            else if (o[-1] == ',') o--;
+        } else {
+            *o++ = *p++;
+        }
+    }
+    *o = 0;
+    r->len = o - r->data;
+    return r;
+}
+
 // ---- O'qish ----
 
 static bool json_bad(JsonIn* in, const char* msg) {

@@ -240,3 +240,43 @@ static void os_write(RvStr* s) {
     rv_write_all(1, s->data, (size_t)s->len);
     rv_out_unlock();
 }
+
+// ---- `guard` ----
+
+// Ichma-ich chegaralar: tashqarisi shu yerda saqlanib turadi.
+// `plain`: ochiq tranzaksiya ichida chegara qo'yilmagan, panic tashqarisiga o'tadi.
+typedef struct OsGuard {
+    struct OsGuard* prev;
+    bool plain;
+    char saved[sizeof rv_guard];
+} OsGuard;
+static _Thread_local OsGuard* os_guards;
+
+static bool os_guard_push(void) {
+    OsGuard* g = rv_alloc(sizeof *g);
+    g->prev = os_guards;
+    g->plain = rv_ntx > 0;
+    memcpy(g->saved, &rv_guard, sizeof rv_guard);
+    os_guards = g;
+    return g->plain;
+}
+static void os_unguard(void) {
+    OsGuard* g = os_guards;
+    os_guards = g->prev;
+    memcpy(&rv_guard, g->saved, sizeof rv_guard);
+    free(g);
+}
+// Panic ushlandi. Xabari `rv_err` da qoladi.
+static bool os_guard_hit(void) {
+    while (os_guards->plain) os_unguard();
+    os_unguard();
+    void (*cancel)(void) = __atomic_load_n(&rv_tx_cancel, __ATOMIC_ACQUIRE);
+    if (rv_ntx && cancel) {
+        char why[sizeof rv_err];
+        memcpy(why, rv_err, sizeof why);
+        cancel();
+        memcpy(rv_err, why, sizeof why);
+    }
+    return false;
+}
+#define os_guard() (os_guard_push() || rv_enter() || os_guard_hit())

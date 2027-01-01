@@ -49,6 +49,7 @@ static pthread_once_t sq_once = PTHREAD_ONCE_INIT;
 static pthread_key_t sq_key;
 static bool sq_old;
 static void sq_abandon_all(void* p);
+static void sq_cancel(void);
 static void sq_exit(void);
 
 static void sq_load(void) {
@@ -71,6 +72,7 @@ static void sq_load(void) {
     }
     pthread_key_create(&sq_key, sq_abandon_all);
     __atomic_store_n(&rv_at_exit[0], sq_exit, __ATOMIC_RELEASE);
+    __atomic_store_n(&rv_tx_cancel, sq_cancel, __ATOMIC_RELEASE);
     // https://sqlite.org/wal.html: 3.51.3 gacha ikki ulanish bir paytda yozsa, WAL bazani buzishi mumkin.
     int v = sq.libversion_number();
     sq_old = v < 3051003 && !(v >= 3044006 && v < 3045000) && !(v >= 3050007 && v < 3051000);
@@ -258,7 +260,10 @@ static void sq_mark(SqDb* d, bool open) {
 static void sq_give(SqDb* d, int64_t id) {
     bool open = !sq.get_autocommit(d->db);
     SqMine* m = sq_own(id);
-    if (open != m->open) sq_nopen += open ? 1 : -1;
+    if (open != m->open) {
+        sq_nopen += open ? 1 : -1;
+        rv_ntx += open ? 1 : -1;
+    }
     m->open = open;
     sq_mark(d, open);
     sq_leave(d->turn);
@@ -313,11 +318,13 @@ static int sq_abandon(bool held) {
             rv_err[0] = 0;
             sq_mine[i].open = false;
             sq_nopen--;
+            rv_ntx--;
         }
     }
     int (*more)(bool) = __atomic_load_n(&sq_more, __ATOMIC_ACQUIRE);
     return more ? n + more(false) : n;
 }
+static void sq_cancel(void) { sq_abandon(false); }
 // Hozir ochiq tranzaksiyalarni keyingi `sq_abandon` dan asraydi.
 static bool sq_floor(void) {
     int (*more)(bool) = __atomic_load_n(&sq_more, __ATOMIC_ACQUIRE);

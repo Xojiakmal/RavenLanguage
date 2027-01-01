@@ -1088,22 +1088,22 @@ impl<'a> Gen<'a> {
             Type::Struct(i, a) => {
                 let fields = self.p.defs.structs[*i].fields.clone();
                 let fs: Vec<Type> = fields.iter().map(|f| f.1.subst(a)).collect();
-                if fs.is_empty() || fs.len() > 64 {
+                if fs.is_empty() {
                     w!(s, "    return false;\n}}");
                     return;
                 }
                 let j = self.mangle(&Type::Enum(self.p.json.unwrap(), vec![]));
                 let keys: Vec<String> = fields.iter().map(|f| json_key(&f.0)).collect();
                 w!(s, "    static const JsonKey keys[] = {{{}}};", keys.join(", "));
-                w!(s, "    if (!json_open(in, '{{')) return false;\n    uint64_t seen = 0;\n    int at = 0, c = json_empty(in, '}}');");
+                w!(s, "    if (!json_open(in, '{{')) return false;\n    uint64_t seen[{}] = {{0}};\n    int at = 0, c = json_empty(in, '}}');", fs.len().div_ceil(64));
                 w!(s, "    while (c > 0) {{\n        int k = json_name(in, keys, {}, at);\n        if (k == -2 || !json_colon(in)) goto bad;", fs.len());
                 w!(s, "        if (k < 0) {{\n            {j} v;\n            if (!json_value(in, &v)) goto bad;\n            release_{j}(v);\n        }} else {{");
-                w!(s, "            if (seen >> k & 1) goto bad;\n            switch (k) {{");
+                w!(s, "            if (seen[k >> 6] >> (k & 63) & 1) goto bad;\n            switch (k) {{");
                 for (k, f) in fs.iter().enumerate() {
                     w!(s, "            case {k}:\n                if (!{}(in, &out->f{k})) goto bad;\n                break;", self.op("read", f));
                 }
-                w!(s, "            }}\n            seen |= (uint64_t)1 << k;\n            at = k + 1;\n        }}\n        c = json_next(in, '}}');\n    }}");
-                let (mut need, mut fill) = (0u64, String::new());
+                w!(s, "            }}\n            seen[k >> 6] |= (uint64_t)1 << (k & 63);\n            at = k + 1;\n        }}\n        c = json_next(in, '}}');\n    }}");
+                let (mut need, mut fill) = (vec![0u64; fs.len().div_ceil(64)], String::new());
                 for (k, f) in fs.iter().enumerate() {
                     let v = if let Some(&id) = self.p.defaults.get(&(*i, k)) {
                         format!("{}()", self.fn_name(id, a.clone()))
@@ -1112,15 +1112,16 @@ impl<'a> Gen<'a> {
                     } else if (*i, k) == (ERROR, ERROR_CODE) {
                         "0".into()
                     } else {
-                        need |= 1 << k;
+                        need[k >> 6] |= 1 << (k & 63);
                         continue;
                     };
-                    w!(fill, "    if (!(seen >> {k} & 1)) out->f{k} = {v};");
+                    w!(fill, "    if (!(seen[{}] >> {} & 1)) out->f{k} = {v};", k >> 6, k & 63);
                 }
-                w!(s, "    if (c < 0 || (seen & {need}u) != {need}u) goto bad;\n{fill}    in->depth--;\n    return true;\nbad:;");
+                let lost: String = need.iter().enumerate().filter(|n| *n.1 != 0).map(|(w, n)| format!(" || (seen[{w}] & {n}u) != {n}u")).collect();
+                w!(s, "    if (c < 0{lost}) goto bad;\n{fill}    in->depth--;\n    return true;\nbad:;");
                 for (k, f) in fs.iter().enumerate() {
                     if self.rc(f) {
-                        w!(s, "    if (seen >> {k} & 1) release_{}(out->f{k});", self.mangle(f));
+                        w!(s, "    if (seen[{}] >> {} & 1) release_{}(out->f{k});", k >> 6, k & 63, self.mangle(f));
                     }
                 }
                 w!(s, "    return false;");

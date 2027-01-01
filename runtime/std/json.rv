@@ -4,6 +4,7 @@ extern "Raven" "raven/json.h" {
     fn _error() -> str
     fn _parse(text: str) -> Json
     fn _encode(j: Json) -> str
+    fn _compact(text: str) -> str
 }
 
 enum Json {
@@ -26,6 +27,10 @@ fn parse(text: str) -> Result[Json] {
 
 // Bo'sh joysiz JSON matni.
 fn encode(j: Json) -> str { return _encode(j) }
+
+// `encode` kabi, lekin qiymati `null` bo'lgan kalitlar yozilmaydi: ixtiyoriy maydonlari ko'p so'rovlar uchun.
+// Ro'yxat ichidagi `null` qoladi.
+fn compact(j: Json) -> str { return _compact(_encode(j)) }
 
 // Matndan to'g'ridan-to'g'ri kerakli tipga: `let u: User = json.decode(text)?`.
 fn decode[T: Json](text: str) -> Result[T] {

@@ -148,7 +148,7 @@ match shape {
 
 - Kirish nuqtasi: `fn main()` yoki `fn main() -> Result[void]`. `main` xato qaytarsa, stderr'ga `xato: <message>` chiqadi, kod 1.
 - `Error` maydonlari: `message: str`, `code: int`. `err("matn")` da kod 0, kodlisi `err(Error(message: "matn", code: 404))`. `?` kodni saqlaydi. Kod 0 bo'lsa, chop etishda va JSON'da ko'rinmaydi. Kodni `sqlite` va `web` ishlatadi.
-- **Panic** tuzatib bo'lmaydigan xato: stderr'ga `panic: <xabar>` va `fayl:qator`, kod 101. Ushlab bo'lmaydi. Yagona chegara `web` (9.10): handler yoki middleware ichidagi panic faqat shu so'rovni 500 bilan tugatadi (`on_error` dagisida oddiy xato javobi ketadi). Handler `spawn` qilgan oqimdagi panic, stek to'lishi va xotira tugashi baribir butun dasturni to'xtatadi.
+- **Panic** tuzatib bo'lmaydigan xato: stderr'ga `panic: <xabar>` va `fayl:qator`, kod 101. Uni faqat ikki chegara ushlaydi. `os.guard(f)` (9.5) panicni xatoga aylantiradi. `web` (9.10) da handler yoki middleware ichidagi panic faqat shu so'rovni 500 bilan tugatadi (`on_error` dagisida oddiy xato javobi ketadi). Handler `spawn` qilgan oqimdagi panic, stek to'lishi va xotira tugashi baribir butun dasturni to'xtatadi.
 - Kompilyator xatosi: `E` kodi, o'zbekcha matn, `fayl:qator:ustun` va kod parchasi. Kodlar barqaror, matn o'zgarishi mumkin.
 - Generik funksiya o'zini tobora kattaroq tip bilan chaqirsa (`f([x])`), kompilyator E0601 beradi.
 - Tip parametri `void` bo'lishi mumkin emas (E0211), faqat `Result[T]` ichida mumkin. Unda ham `ok` ichidagi qiymat ishlatilmasligi kerak: `r?` gap sifatida bo'ladi, `let v = r?` esa E0211.
@@ -219,7 +219,7 @@ fn main() {
 - `send(x)` joy bo'lguncha, `recv() -> Option[T]` qiymat kelguncha kutadi. `try_recv()` kutmaydi. `close()` dan keyin `recv` qolgan qiymatlarni, so'ng `none` beradi; `send` panic.
 - Boshqa oqim qolmagan paytda abadiy kutish panic beradi (bir soniyagacha kechikishi mumkin). Bir necha oqim bir-birini kutib qolsa, aniqlanmaydi.
 - `xs.par_map(f)` `map` ning o'zi, lekin hamma yadroda; natija tartibi saqlanadi. `f` istalgan tartibda chaqiriladi, elementlar nusxalanadi: og'ir `f` uchun foydali, yengilida `map` tezroq.
-- Istalgan oqimdagi panic butun dasturni to'xtatadi (`web` handler'laridan tashqari, 8-bo'lim). `main` tugasa, qolgan oqimlar ham to'xtaydi.
+- Istalgan oqimdagi panic butun dasturni to'xtatadi (`web` handler'lari va `os.guard` dan tashqari, 8-bo'lim). `main` tugasa, qolgan oqimlar ham to'xtaydi.
 
 ### 9.4. `json`
 
@@ -230,6 +230,7 @@ fn main() {
 - Metodlar: `to() -> Result[T]`, `get(kalit)` va `at(i)` (topilmasa `null`), `is_null() as_bool() as_int() as_float() as_str() as_list() as_map()` (`Option` qaytaradi).
 - `int` ga sig'magan son `float` bo'ladi. Ichma-ichlik chegarasi 512.
 - `let s: json.Shape[User] = json.shape()` tip tavsifini beradi: `s.name`, `s.fields` (har birida `name` va `type`) va `s.type`. `json.Type`: `json bool int float str choice(List[str]) list(Type) map(Type) option(Type) object(str, List[Field]) ref(str)`. O'zini ichida saqlagan struct ikkinchi marta `ref(nom)` bo'lib keladi. Struct bo'lmasa, `name` va `fields` bo'sh.
+- `json.compact(j) -> str` `encode` kabi, lekin qiymati `null` bo'lgan kalitlarni yozmaydi (ro'yxat ichidagi `null` qoladi): ixtiyoriy maydonlari ko'p so'rovlar uchun.
 - `json.names(of: Option[T]) -> str` struct maydonlarining nomlarini bitta satrda beradi: `"id","title"`. Kompilyatsiyada tayyorlanadi, ish vaqtida narxi yo'q; `of` faqat tipni bildiradi, `none` bo'lsa ham bo'ladi.
 - `json.kinds(of: Option[T]) -> str` xuddi shunday, turlari bilan: `"id":int,"role":str,"tags":json,`. Turlar `int float bool str json`: `Option` ichidagi turda, enum `str`, ro'yxat, lug'at, struct va `json.Json` `json` bo'ladi.
 
@@ -238,6 +239,7 @@ fn main() {
 - `fs`: `read(yo'l) -> Result[str]`, `write append rename mkdir remove` (`Result[void]`), `list(yo'l) -> Result[List[str]]`, `exists`, `is_dir`. Faqat matn: `read` UTF-8 bo'lmagan faylda xato beradi, bunday faylni `bytes.read` (9.13) yoki `base64(yo'l) -> Result[str]` o'qiydi.
 - Papkalar bilan: `copy(a, b)` (bitta fayl, huquqlari bilan, `b` ustidan yozadi), `walk(yo'l) -> Result[List[str]]` (ichma-ich hamma fayl), `glob(naqsh) -> List[str]` (`*.rv`, `rasm?.png`, `[a-c]*`, `src/**/*.rv`), `remove_all(yo'l)` (papkani ichi bilan o'chiradi; `/`, bo'sh yo'l, `.` va `..` rad etiladi). `walk` va `remove_all` havola ortidan kirmaydi: havolaning o'zi olinadi yoki o'chadi.
 - `os`: `env(nom) -> Option[str]`, `time() -> float` (Unix vaqti, soniya), `clock()` (o'lchash uchun, orqaga yurmaydi), `sleep(soniya)`, `exit(kod)`, `run(dastur, argumentlar) -> Result[int]` (qobiqsiz ishga tushiradi, tugashini kutadi va chiqish kodini beradi; signaldan o'lsa 128 + signal), `capture(dastur, argumentlar) -> Result[Output]` (`run` kabi, lekin chiqishini yig'adi: `code out err`), `pipe(dastur, argumentlar, kirish)` (`capture`, kirishiga matn beriladi), `cwd() -> Result[str]`, `cpus() -> int` (shu dastur ishlata oladigan yadrolar), `write(matn)` (yangi qatorsiz va darhol chiqaradi), `exec(dastur, argumentlar) -> Result[void]` (shu jarayon o'rniga ishga tushiradi, faqat xato bo'lsa qaytadi), `stopping() -> bool` (to'xtatish so'raldimi: birinchi chaqiruvdan boshlab SIGTERM va Ctrl+C dasturni o'ldirmaydi, sikl shuni tekshirib chiqadi; ikkinchi signal darhol to'xtatadi).
+- `os.guard(f: fn() -> Result[T]) -> Result[T]` `f` ni bajaradi, ichidagi panicni xatoga aylantiradi: matni va joyi `e.message` da, stderr'ga ham yoziladi. Yo'lda ochilgan tranzaksiyalar bekor bo'ladi, `f` band qilgan xotira qaytmaydi. Ochiq tranzaksiya ichida chaqirilsa, ushlamaydi: panic tashqariga o'tadi. Uzoq ishlaydigan dasturda bitta ish qolganlarini yiqitmasligi uchun, oddiy xatolarga `Result` ishlating.
 - Tashqaridan kelgan boshqa satrlarda (`input`, `args`, `env`, fayl nomlari, HTTP, SQLite, C dan qaytgan matn) noto'g'ri UTF-8 baytlar U+FFFD bo'ladi.
 
 ### 9.6. `http`

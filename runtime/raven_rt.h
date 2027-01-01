@@ -136,6 +136,10 @@ static RV_COLD _Noreturn void rv_escape(void) {
     _longjmp(rv_guard.at, 1);
 }
 
+// Shu oqimdagi ochiq tranzaksiyalar soni va ularni bekor qiladigan funksiya (`sqlite.h`, `sql.h`).
+static _Thread_local int rv_ntx;
+static void (*rv_tx_cancel)(void);
+
 // Yadro (`core.rv`) metodi chaqirilgan qator.
 static __thread int rv_user;
 
