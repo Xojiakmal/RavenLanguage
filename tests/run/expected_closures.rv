@@ -1,0 +1,21 @@
+import sql
+struct R2 { id: int, o: Option[int] = some(3) }
+fn pick(b: bool) -> fn(int) -> int {
+    return match b {
+        true => fn(x) => x + 1
+        false => fn(x) => x - 1
+    }
+}
+fn main() -> Result[void] {
+    let db = sql.open("sqlite::memory:")?
+    db.exec("create table t (id int)", [])?
+    db.exec("insert into t values (1)", [])?
+    let q: Result[List[R2]] = db.select("select id from t", [])
+    print(q)
+    let b = args().len > 5
+    let f: fn(int) -> int = if b { fn(x) => x + 1 } else { fn(x) => x - 1 }
+    let fs: List[fn(int) -> int] = [fn(x) => x, fn(x) => x * 2]
+    print(f(5), fs[1](4), pick(true)(1))
+    print("7".pad_left(3, "ab"))
+    return ok()
+}

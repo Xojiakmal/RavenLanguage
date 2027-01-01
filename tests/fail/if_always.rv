@@ -1,0 +1,6 @@
+enum One { only(int) }
+
+fn main() {
+    if only(x) = One.only(3) { print(x) } // xato: E0505
+    while only(x) = One.only(3) { print(x) } // xato: E0505
+}

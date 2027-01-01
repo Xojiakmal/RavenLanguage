@@ -775,7 +775,11 @@ impl Checker {
             if matches!(self.resolve(&Type::Var(v)), Type::Var(_)) {
                 // Shu gapdagi xato tufayli aniqlanmagan bo'lsa, takror aytilmaydi.
                 if !self.diags.iter().any(|d| d.span.loc() == span.loc()) {
-                    self.error("E0303", span, "tip aniqlanmadi: uni yozib ko'rsating, masalan `var xs: List[int] = []`");
+                    let msg = match self.f.outer {
+                        Some(_) => "tip aniqlanmadi: uni yozib ko'rsating, masalan `var xs: List[int] = []` yoki `fn(x) -> Option[int]`",
+                        None => "tip aniqlanmadi: uni yozib ko'rsating, masalan `var xs: List[int] = []`",
+                    };
+                    self.error("E0303", span, msg);
                 }
                 self.f.vars[v] = Some(Type::Err);
             }
@@ -1177,7 +1181,13 @@ impl Checker {
             if pats_ok && before == self.diags.len() || r.1 {
                 let row = vec![r.0.clone()];
                 if pats_ok && ty != Type::Err && !exhaust::useful(&self.defs, &rows, &row, std::slice::from_ref(&ty)) {
-                    self.error("E0505", p.span, "bu shox hech qachon ishlamaydi: oldingilari hammasini qamragan");
+                    // `if some(x) =` ning yashirin `_` shoxi namuna bilan bir joyda turadi.
+                    let hidden = matches!(p.kind, PatKind::Wild) && arms.iter().any(|a| !std::ptr::eq(&a.0, p) && a.0.span == p.span);
+                    let msg = match hidden {
+                        true => "bu namuna har doim mos keladi, shart emas: `match` yozing",
+                        false => "bu shox hech qachon ishlamaydi: oldingilari hammasini qamragan",
+                    };
+                    self.error("E0505", p.span, msg);
                 }
                 rows.push(row);
             }
@@ -1253,7 +1263,7 @@ impl Checker {
     // ---- Ifodalar ----
 
     fn want(&mut self, e: &Expr, ty: &Type) -> TExpr {
-        if let Some(t) = self.json_literal(e, ty) {
+        if let Some(t) = self.expected(e, ty) {
             return t;
         }
         let mut t = match &e.kind {
@@ -1266,7 +1276,7 @@ impl Checker {
 
     /// Argument va maydon qiymati: `void` bo'lmaydi.
     fn value_for(&mut self, e: &Expr, ty: &Type) -> TExpr {
-        if let Some(t) = self.json_literal(e, ty) {
+        if let Some(t) = self.expected(e, ty) {
             return t;
         }
         if let ExprKind::Closure(_) = e.kind {
@@ -1281,11 +1291,12 @@ impl Checker {
         matches!(self.resolve(t), Type::Enum(i, _) if Some(i) == self.json)
     }
 
-    /// `Json` kutilgan joydagi literal: elementlari har xil tipda bo'lishi mumkin.
-    fn json_literal(&mut self, e: &Expr, ty: &Type) -> Option<TExpr> {
+    /// `Json` yoki funksiya kutilgan joy: kutilgan tip ifodaning ichigacha yetkaziladi.
+    /// `Json` da elementlar har xil tipda bo'lishi mumkin, closure esa parametr tiplarini shundan oladi.
+    fn expected(&mut self, e: &Expr, ty: &Type) -> Option<TExpr> {
         let json = Type::Enum(self.json?, vec![]);
         let ty = self.zonk(ty);
-        if !ty.any(&|t| *t == json) {
+        if !ty.any(&|t| *t == json || matches!(t, Type::Fn(..))) {
             return None;
         }
         let line = e.span.loc();
@@ -1295,7 +1306,7 @@ impl Checker {
                     ExprKind::List(_) => ("list", list(json.clone())),
                     _ => ("map", Type::Map(Box::new(Type::Str), Box::new(json.clone()))),
                 };
-                let v = self.json_literal(e, &inner)?;
+                let v = self.expected(e, &inner)?;
                 let i = self.defs.enums[self.json?].variants.iter().position(|v| v.0 == name)?;
                 Some(TExpr { kind: TKind::Variant(i, vec![v]), ty: json, line })
             }
@@ -1306,6 +1317,16 @@ impl Checker {
             (ExprKind::Map(kv), Type::Map(k, v)) => {
                 let kv = kv.iter().map(|(a, b)| (self.value_for(a, k), self.value_for(b, v))).collect();
                 Some(TExpr { kind: TKind::Map(kv), ty, line })
+            }
+            (ExprKind::If(c, a, b), _) => {
+                let c = self.want(c, &Type::Bool);
+                let (a, b) = (self.want(a, &ty), self.want(b, &ty));
+                Some(TExpr { kind: TKind::If(Box::new(c), Box::new(a), Box::new(b)), ty, line })
+            }
+            (ExprKind::Match(e, arms), _) => {
+                let t = self.expr(e);
+                let arms = self.arms(&t.ty.clone(), arms, e.span, |c, b| c.want(b, &ty));
+                Some(TExpr { kind: TKind::Match(Box::new(t), arms), ty, line })
             }
             (ExprKind::Call(f, args), Type::Enum(id @ (OPTION | RESULT), a)) => {
                 let name = if *id == OPTION { "some" } else { "ok" };
@@ -1436,7 +1457,8 @@ impl Checker {
             ExprKind::Try(e) => {
                 let t = self.expr(e);
                 let Some(ret) = self.f.ret.clone() else {
-                    return self.fail("E0309", sp, "`?` uchun natija tipini yozing: `fn(x) -> Result[int] => ...`");
+                    let n = if matches!(self.resolve(&t.ty), Type::Enum(OPTION, _)) { "Option" } else { "Result" };
+                    return self.fail("E0309", sp, format!("`?` uchun funksiyaning natija tipini yozing: `fn(x) -> {n}[int]`"));
                 };
                 match (self.resolve(&t.ty), &ret) {
                     (Type::Enum(id @ (OPTION | RESULT), a), Type::Enum(r, _)) if id == *r => {

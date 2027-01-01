@@ -11,6 +11,7 @@ FLAGS: raven tanlovlari (odatda `--sanitize`).
 import math
 import os
 import random
+import re
 import struct
 import subprocess
 import sys
@@ -1332,8 +1333,14 @@ class Fn:
             if (t in (S, F) or t[0] == "list") and r.random() < 0.4:
                 def run(e):
                     st = pl[1](e)
-                    v = a[1](e)
-                    self.store(e, pl, st, self.get(e[pl[2]], st) + v)
+                    try:
+                        old = self.get(e[pl[2]], st)
+                    except Panic:
+                        # Yo'q joy o'ng tomondan keyin bilinadi, o'ng tomon uni o'zgartirmasa.
+                        if not re.search(rf"&{pl[2]}\b", a[0]):
+                            a[1](e)
+                        raise
+                    self.store(e, pl, st, old + a[1](e))
 
                 return f"{pl[0]} += {a[0]}", run
 

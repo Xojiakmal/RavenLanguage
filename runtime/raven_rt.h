@@ -134,8 +134,12 @@ static RV_COLD _Noreturn void rv_escape(void) {
     _longjmp(rv_guard.at, 1);
 }
 
+// Yadro (`core.rv`) metodi chaqirilgan qator.
+static __thread int rv_user;
+
 static RV_COLD _Noreturn void rv_die(const char* msg, size_t n, int line) {
     static const char* const files[] = RV_FILES;
+    if (rv_user && !strcmp(files[line >> RV_LINE_BITS], "<std>/core.rv")) line = rv_user;
     // Dastur tugasa qulf ochilmaydi: boshqa oqim xabarni aralashtirib yubormaydi.
     rv_out_lock();
     rv_flush_out();

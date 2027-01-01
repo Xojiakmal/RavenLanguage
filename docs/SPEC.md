@@ -121,7 +121,7 @@ match shape {
 ```
 
 - `if namuna = ifoda` namuna mos kelsa bajariladi va nomlarni faqat o'z blokida bog'laydi. Namuna variant bo'ladi: `some(x)`, `ok(x)`, `circle(some(r))`. `else if` va ifoda sifatidagi `if` da ham bo'ladi. `while namuna = ifoda` ifodani har aylanishda qayta hisoblaydi va mos kelmaganda tugaydi.
-- Shart faqat `bool`. `= += -= *= /= %=` gap, ifoda emas. `x += f(&x)` `x = x + f(&x)` bilan bir xil: `x` ning `f` dan oldingi qiymati olinadi.
+- Shart faqat `bool`. `= += -= *= /= %=` gap, ifoda emas. `x += f(&x)` `x = x + f(&x)` bilan bir xil: `x` ning `f` dan oldingi qiymati olinadi. `xs[i] += e` da joy yo'qligi (indeks, kalit) `e` hisoblangandan keyin, `e` ichida `&xs` bo'lsa undan oldin bilinadi.
 - `for` boshlanishdagi qiymatni aylanadi: ichida ro'yxat o'zgarsa ham aylanish o'zgarmaydi.
 - `match` shoxi: `namuna => ` dan keyin ifoda, bitta gap (`x += 1`, `return`, `break`, `continue`) yoki blok. Shoxlar yangi qator bilan ajraladi. Ifoda sifatidagi `match` da faqat ifoda.
 - `match` to'liq bo'lishi shart. Namuna: literal, `_`, nom (qiymatni bog'laydi), variant va ichma-ich namuna. Enum bo'yicha `match` ning yuqori darajasida yakka nom faqat variantni bildiradi, noma'lum nom xato. Ichma-ich namunada variant bo'lmagan nom qiymatni bog'laydi.
@@ -209,7 +209,7 @@ fn main() {
 - `json.Json`: `null bool(bool) int(int) float(float) str(str) list(List[Json]) map(Map[str, Json])`.
 - `Json` kutilgan joyda literal va mos qiymat o'zi aylanadi: `req.json(200, {"id": 1, "user": u, "tags": ["a", none]})`. Tiplar orasidagi yagona yashirin aylantirish shu.
 - `json.parse(matn) -> Result[Json]`, `json.encode(j) -> str`, `json.decode(matn) -> Result[T]`: tip kutilayotgan joydan olinadi, `let u: User = json.decode(s)?`. Xatoda joyi aytiladi: `tags[1]: satr kutilgan, bu yerda int`.
-- `decode` da ortiqcha maydonlar tashlab yuboriladi, maydon bo'lmasa boshlang'ich qiymati, u yozilmagan bo'lsa `Option` da `none`, boshqasida xato. Kalit bor, qiymati `null` bo'lsa, boshlang'ich qiymat olinmaydi.
+- `decode` da ortiqcha maydonlar tashlab yuboriladi, maydon bo'lmasa boshlang'ich qiymati, u yozilmagan bo'lsa `Option` da `none`, boshqasida xato. Kalit bor, qiymati `null` bo'lsa, boshlang'ich qiymat olinmaydi. Forma va so'rov satrida yuborilmagan `bool` doim `false`, ro'yxat doim `[]`: belgilanmagan katakcha brauzerdan kelmaydi. SQL natijasida yo'q ustun `Option` da `none`, boshqasida boshlang'ich qiymati bo'lsa ham xato.
 - Metodlar: `to() -> Result[T]`, `get(kalit)` va `at(i)` (topilmasa `null`), `is_null() as_bool() as_int() as_float() as_str() as_list() as_map()` (`Option` qaytaradi).
 - `int` ga sig'magan son `float` bo'ladi. Ichma-ichlik chegarasi 512.
 - `let s: json.Shape[User] = json.shape()` tip tavsifini beradi: `s.name`, `s.fields` (har birida `name` va `type`) va `s.type`. `json.Type`: `json bool int float str choice(List[str]) list(Type) map(Type) option(Type) object(str, List[Field]) ref(str)`. O'zini ichida saqlagan struct ikkinchi marta `ref(nom)` bo'lib keladi. Struct bo'lmasa, `name` va `fields` bo'sh.

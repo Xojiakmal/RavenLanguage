@@ -865,6 +865,9 @@ impl<'a> Gen<'a> {
                         if let Some(v) = &soft {
                             w!(s, "    if (!v && json_soft) out->f{k} = {v};\n    else");
                         }
+                        if let (Type::Enum(OPTION, _), Some(_)) = (f, &default) {
+                            w!(s, "    if (!v && json_row == 1) out->f{k} = mk_{}_1();\n    else", self.mangle(f));
+                        }
                         if let Some(d) = &default {
                             w!(s, "    if (!v && json_row != 1) out->f{k} = {d}();\n    else");
                         }
@@ -1382,6 +1385,11 @@ impl<'a> Gen<'a> {
                 let targs = targs.iter().map(|t| self.ty(t)).collect();
                 let f = self.fn_name(*id, targs);
                 let a = self.args(args);
+                // Yadro metodidagi panic o'sha fayl emas, chaqirilgan qatorni ko'rsatadi. Faqat satr metodlari panic qiladi.
+                let inside = self.p.core.clone().any(|i| std::ptr::eq(self.f, &self.p.fns[i]));
+                if self.p.core.contains(id) && !inside && args.first().is_some_and(|a| a.ty == Type::Str) {
+                    w!(self.out, "rv_user = {line};");
+                }
                 self.finish(format!("{f}({})", a.join(", ")), ty)
             }
             TKind::CallPtr(f, args) => {
