@@ -123,6 +123,8 @@ pub struct StructInfo {
     pub tparams: Vec<TParamInfo>,
     pub fields: Vec<(String, Type)>,
     pub file: u32,
+    /// C'dagi tipi, `extern "C"` da e'lon qilingan bo'lsa.
+    pub cname: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -149,6 +151,7 @@ impl Defs {
                 tparams: vec![],
                 fields: vec![("message".into(), Type::Str), ("code".into(), Type::Int)],
                 file: 0,
+                cname: None,
             }],
             enums: vec![
                 EnumInfo {

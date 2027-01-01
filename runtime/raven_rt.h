@@ -172,6 +172,38 @@ static RV_COLD _Noreturn void rv_oom(void) {
     rv_escape();
 }
 
+// ---- C struct'lari va massivlari ----
+
+// Tekshiruvlar C kompilyatorida: haqiqiy tiplarni faqat sarlavha biladi. Xato qatori `rv_user` da.
+#define RV_IS_FLOAT(T) ((T)0.5 == 0.5)
+#define RV_NEXT_TO(end, at, align) ((at) >= (end) && (at) - (end) < (align))
+#define RV_INT_TO_C(T, what, v) ({ \
+    _Static_assert(!RV_IS_FLOAT(T), what ": C tipi kasr son, `float` deb yozing"); \
+    int64_t v_ = (v); \
+    T t_ = (T)v_; \
+    if (rv_unlikely((int64_t)t_ != v_ || (v_ < 0 && (T)-1 > (T)0))) rv_c_range(v_); \
+    t_; \
+})
+#define RV_INT_OF_C(what, v) ({ \
+    _Static_assert(!RV_IS_FLOAT(__typeof__(v)), what ": C tipi kasr son, `float` deb yozing"); \
+    __auto_type t_ = (v); \
+    if (rv_unlikely((int64_t)t_ < 0 && t_ > 0)) rv_panic_c("C qiymati `int` ga sig'maydi", rv_user); \
+    (int64_t)t_; \
+})
+#define RV_FLOAT_TO_C(T, what, v) ({ \
+    _Static_assert(RV_IS_FLOAT(T), what ": C tipi butun son, `int` deb yozing"); \
+    (T)(v); \
+})
+#define RV_FLOAT_OF_C(what, v) ({ \
+    _Static_assert(RV_IS_FLOAT(__typeof__(v)), what ": C tipi butun son, `int` deb yozing"); \
+    (double)(v); \
+})
+static RV_COLD _Noreturn void rv_c_range(int64_t v) {
+    char b[96];
+    snprintf(b, sizeof b, "%lld C tipiga sig'maydi", (long long)v);
+    rv_panic_c(b, rv_user);
+}
+
 static inline void* rv_alloc(size_t n) {
     void* p = malloc(n);
     if (rv_unlikely(!p)) rv_oom();

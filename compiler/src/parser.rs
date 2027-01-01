@@ -194,7 +194,7 @@ impl Parser {
         let ty = |n: &str, args| TypeExpr { kind: TypeKind::Name(n.into(), args), span };
         let ret = Some(ty("Result", vec![ty("void", vec![])]));
         let body = self.block()?;
-        Ok(FnDecl { name, module: String::new(), owner: None, tparams: vec![], owner_tparams: 0, params: vec![], ret, body, ext: None, test: true })
+        Ok(FnDecl { name, module: String::new(), owner: None, tparams: vec![], owner_tparams: 0, params: vec![], ret, body, ext: None, test: true, value: false })
     }
 
     fn ident(&mut self, what: &str) -> R<Name> {
@@ -259,33 +259,84 @@ impl Parser {
                 libs.push(self.plain_str("kutubxona nomi")?);
             }
         }
+        let bare = header.is_none() || ext == Abi::Raven;
         out.push(Decl::Link { header, libs });
-        let fns = self.members(|p| {
-            p.expect("fn")?;
+        let all = self.members(|p| {
+            let at = p.span();
+            if bare && (p.is("struct") || p.is("let")) {
+                return Err(err("E0114", at, "C struct'i va konstantasi uchun sarlavha kerak: `extern \"C\" \"nom.h\" {`"));
+            }
+            if p.eat("struct") {
+                let s = p.struct_decl(true)?;
+                return match s.tparams.first() {
+                    Some(t) => Err(err("E0114", t.name.span, "C struct'ida tip parametri bo'lmaydi")),
+                    None => Ok(Decl::Struct(s)),
+                };
+            }
+            if p.eat("let") {
+                let name = p.ident("konstanta nomi")?;
+                p.expect(":")?;
+                let ret = Some(p.type_expr()?);
+                let f = FnDecl {
+                    name,
+                    module: String::new(),
+                    owner: None,
+                    tparams: vec![],
+                    owner_tparams: 0,
+                    params: vec![],
+                    ret,
+                    body: vec![],
+                    ext: Some(ext),
+                    test: false,
+                    value: true,
+                };
+                return Ok(Decl::Fn(f));
+            }
+            if !p.eat("fn") {
+                return p.unexpected("`fn`, `struct` yoki `let`");
+            }
             let f = p.fn_decl(Some(ext))?;
-            match (&f.owner, f.tparams.first(), f.params.iter().find(|a| a.inout)) {
+            match (&f.owner, f.tparams.first(), f.params.iter().find(|a| a.inout && ext == Abi::Raven)) {
                 (Some(n), _, _) => Err(err("E0114", n.span, "`extern` funksiya metod bo'la olmaydi")),
                 (_, Some(t), _) => Err(err("E0114", t.name.span, "`extern` funksiyada tip parametri bo'lmaydi")),
                 (_, _, Some(a)) => Err(err("E0114", a.name.span, "`extern` funksiyada `inout` bo'lmaydi")),
-                _ => Ok(f),
+                _ => Ok(Decl::Fn(f)),
             }
         })?;
-        out.extend(fns.into_iter().map(Decl::Fn));
+        out.extend(all);
         Ok(())
+    }
+
+    /// `"unsigned char"`: C kodga o'zgarishsiz tushadi.
+    fn c_type(&mut self) -> R<Name> {
+        let n = self.plain_str("C tipi")?;
+        if n.s.trim().is_empty() || !n.s.chars().all(|c| c.is_ascii_alphanumeric() || "_ *".contains(c)) {
+            return Err(err("E0114", n.span, format!("`{}` C tipi emas", n.s)));
+        }
+        Ok(n)
+    }
+
+    /// `struct` so'zidan keyin. C struct'ining boshqa nomi: `struct Tm "struct tm" { ... }`.
+    fn struct_decl(&mut self, c: bool) -> R<StructDecl> {
+        let name = self.type_name()?;
+        let tparams = self.tparams()?;
+        let cname = match self.peek() {
+            Tok::Str(_) if c => Some(self.c_type()?),
+            _ => c.then(|| name.clone()),
+        };
+        let fields = self.members(|p| {
+            let n = p.ident("maydon nomi")?;
+            p.expect(":")?;
+            let ty = p.type_expr()?;
+            let default = if p.eat("=") { Some(p.expr()?) } else { None };
+            Ok((n, ty, default))
+        })?;
+        Ok(StructDecl { name, tparams, fields, cname })
     }
 
     fn decl(&mut self) -> R<Decl> {
         if self.eat("struct") {
-            let name = self.type_name()?;
-            let tparams = self.tparams()?;
-            let fields = self.members(|p| {
-                let n = p.ident("maydon nomi")?;
-                p.expect(":")?;
-                let ty = p.type_expr()?;
-                let default = if p.eat("=") { Some(p.expr()?) } else { None };
-                Ok((n, ty, default))
-            })?;
-            return Ok(Decl::Struct(StructDecl { name, tparams, fields }));
+            return Ok(Decl::Struct(self.struct_decl(false)?));
         }
         if self.eat("enum") {
             let name = self.type_name()?;
@@ -418,14 +469,15 @@ impl Parser {
                 p.expect(":")?;
                 Some(p.type_expr()?)
             };
-            Ok(Param { name, ty, inout })
+            let cty = if ext == Some(Abi::C) && matches!(p.peek(), Tok::Str(_)) { Some(p.c_type()?) } else { None };
+            Ok(Param { name, ty, inout, cty })
         })?;
         if has_owner && params.is_empty() {
             return Err(err("E0111", name.span, "metodning birinchi parametri `self` bo'lishi kerak"));
         }
         let ret = if self.eat("->") { Some(self.type_expr()?) } else { None };
         let body = if ext.is_some() { Vec::new() } else { self.block()? };
-        Ok(FnDecl { name, module: String::new(), owner, tparams, owner_tparams, params, ret, body, ext, test: false })
+        Ok(FnDecl { name, module: String::new(), owner, tparams, owner_tparams, params, ret, body, ext, test: false, value: false })
     }
 
     fn type_expr(&mut self) -> R<TypeExpr> {
@@ -832,7 +884,7 @@ impl Parser {
                     }
                     let name = p.ident("parametr nomi")?;
                     let ty = if p.eat(":") { Some(p.type_expr()?) } else { None };
-                    Ok(Param { name, ty, inout: false })
+                    Ok(Param { name, ty, inout: false, cty: None })
                 })?;
                 let ret = if self.eat("->") { Some(self.type_expr()?) } else { None };
                 let arrow = self.eat("=>");

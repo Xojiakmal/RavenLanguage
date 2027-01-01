@@ -177,10 +177,26 @@ extern "C" "zlib.h" link "z" {
     fn crc32(start: int, data: str, n: int) -> int
 }
 extern "C" link "m" { fn cbrt(x: float) -> float }
+extern "C" "raylib.h" link "raylib" {
+    struct Color { r: int, g: int, b: int, a: int = 255 }
+    struct Vector2 { x: float, y: float }
+    let KEY_RIGHT: int
+    let RAYWHITE: Color
+    fn DrawCircleV(center: Vector2, radius: float, color: Color)
+    fn DrawLineStrip(points: List[Vector2], n: int, color: Color)
+    fn ComputeCRC32(data: List[int] "unsigned char", n: int) -> int
+    fn GetCodepoint(text: str, inout size: int "int") -> int
+}
 ```
 
 - Sarlavha (`./` bilan boshlansa, shu fayl yonidan) va `link` ixtiyoriy. Sarlavha bo'lsa, C kompilyatori tiplarni o'zi moslaydi. Bo'lmasa, prototip Raven tiplaridan olinadi: `int` = `int64_t`, `float` = `double`, `bool`, `str` = `const char*`, `Ptr` = `void*`. C `int` qaytaradigan funksiyaga sarlavha bering.
-- Faqat shu besh tip uzatiladi va qaytariladi. Qaytgan `char*` nusxalanadi, `NULL` bo'sh satr bo'ladi.
+- `int`, `float`, `bool`, `str`, `Ptr`, C struct'i va (faqat parametrda) ularning massivi uzatiladi. Oddiy parametr va natijadagi sonni C o'z qoidasi bilan aylantiradi: C `int` ga sig'magan qism jimgina kesiladi. Struct maydoni, massiv elementi, `inout`, konstanta va C tipi yozilgan parametrda esa sig'magan son panic beradi.
+- **`struct`** (sarlavha shart) C'dagi shu nomli tip, boshqa nomi yonida yoziladi: `struct Tm "struct tm" { ... }`. Maydonlari `int`, `float`, `bool`, `Ptr` yoki boshqa C struct'i; hammasi sarlavhadagi nomi va tartibi bilan yoziladi, mos kelmasa dastur yig'ilmaydi. Ichida massiv, `union` yoki `char*` bor struct e'lon qilinmaydi, `char*` o'rniga `Ptr` yoziladi. Boshqa jihatdan oddiy struct.
+- **`let NOM: tip`** (sarlavha shart) C konstantasi, makrosi yoki o'zgaruvchisi, har o'qilganda C'dan olinadi. Maydonning boshlang'ich qiymati bo'la oladi, global `let` niki yo'q.
+- **`List`** C'ga massiv nusxasi bo'lib boradi, uzunligi alohida beriladi. Son ro'yxatida elementning C tipi yoziladi: `xs: List[float] "float"`.
+- **`inout`** C'ga ko'rsatkich bo'lib boradi va chaqiruvdan keyin o'zgargan qiymat qaytadi: `inout n: int "int"`, `inout camera: Camera2D`, `inout xs: List[int] "short"`. C ko'rsatkichni saqlab qolmasligi kerak. Bitta massivga C uzunligidan ortiq yozsa, xotira buziladi.
+- C'dan Raven funksiyasini chaqirish (callback) yo'q.
+- Qaytgan `char*` nusxalanadi, `NULL` bo'sh satr bo'ladi.
 - `Ptr` faqat saqlanadi, uzatiladi va `is_null()` bilan tekshiriladi. C tomondagi xotira xavfsizligi dasturchi zimmasida.
 
 ### 9.3. Oqimlar va kanallar

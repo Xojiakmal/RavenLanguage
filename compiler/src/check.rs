@@ -28,6 +28,8 @@ struct Sig {
     ret: Type,
     file: u32,
     method: bool,
+    /// C konstantasi.
+    value: bool,
 }
 
 /// O'rnatilgan metod imzosi.
@@ -241,6 +243,7 @@ impl Checker {
                         tparams: vec![],
                         fields: vec![],
                         file: s.name.span.file,
+                        cname: s.cname.as_ref().map(|c| c.s.clone()),
                     });
                     (&s.name, Head::Struct(id))
                 }
@@ -286,6 +289,9 @@ impl Checker {
                             self.error("E0203", n.span, format!("`{}` maydoni takrorlangan", n.s));
                         }
                         let ty = self.value_type(t);
+                        if s.cname.is_some() && !matches!(ty, Type::Int | Type::Float | Type::Bool | Type::Ptr | Type::Err) && !self.is_c_struct(&ty) {
+                            self.error("E0217", t.span, "C struct'ining maydoni `int`, `float`, `bool`, `Ptr` yoki boshqa C struct'i bo'ladi");
+                        }
                         checks.push((ty.clone(), t.span, self.f.tparams.clone()));
                         fields.push((n.s.clone(), ty));
                     }
@@ -379,6 +385,8 @@ impl Checker {
             vars: st.vars,
             ext: None,
             link: 0,
+            ctys: vec![],
+            value: false,
             captures: None,
         });
     }
@@ -388,7 +396,7 @@ impl Checker {
         match &e.kind {
             ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_) => true,
             ExprKind::Str(p) => p.iter().all(|p| matches!(p, StrPart::Lit(_))),
-            ExprKind::Name(n) => n == "none" || self.consts.contains_key(&*self.global(n)),
+            ExprKind::Name(n) => n == "none" || self.consts.contains_key(&*self.global(n)) || self.c_const(&self.global(n)).is_some(),
             ExprKind::Unary(UnOp::Neg, a) => matches!(a.kind, ExprKind::Int(_) | ExprKind::Float(_)),
             ExprKind::List(v) => v.iter().all(|e| self.is_constant(e)),
             ExprKind::Map(v) => v.iter().all(|(a, b)| self.is_constant(a) && self.is_constant(b)),
@@ -555,18 +563,48 @@ impl Checker {
             }
         };
         if f.ext == Some(Abi::C) {
-            let plain = |t: &Type| matches!(t, Type::Int | Type::Float | Type::Bool | Type::Str | Type::Ptr | Type::Err);
             for (p, t) in f.params.iter().zip(&params) {
-                if !plain(&t.1) {
-                    let msg = "C funksiyaga faqat `int`, `float`, `bool`, `str` va `Ptr` uzatiladi";
+                if let Some(msg) = self.c_param(&t.1, p) {
                     self.error("E0217", p.name.span, msg);
                 }
             }
-            if !plain(&ret) && ret != Type::Void {
-                self.error("E0217", f.name.span, "C funksiya faqat `int`, `float`, `bool`, `str` yoki `Ptr` qaytaradi");
+            let plain = matches!(ret, Type::Int | Type::Float | Type::Bool | Type::Str | Type::Ptr | Type::Err);
+            if !plain && (ret != Type::Void || f.value) && !self.is_c_struct(&ret) {
+                let msg = if f.value { "C konstantasi" } else { "C funksiya natijasi" };
+                let msg = format!("{msg} faqat `int`, `float`, `bool`, `str`, `Ptr` yoki C struct'i bo'ladi");
+                self.error("E0217", f.name.span, msg);
             }
         }
-        self.sigs.push(Sig { name: f.name.s.clone(), tparams, params, ret, file: f.name.span.file, method: f.owner.is_some() });
+        let method = f.owner.is_some();
+        self.sigs.push(Sig { name: f.name.s.clone(), tparams, params, ret, file: f.name.span.file, method, value: f.value });
+    }
+
+    fn is_c_struct(&self, t: &Type) -> bool {
+        matches!(t, Type::Struct(i, _) if self.defs.structs[*i].cname.is_some())
+    }
+
+    fn c_const(&self, n: &str) -> Option<usize> {
+        self.fns.get(n).copied().filter(|&id| self.sigs[id].value)
+    }
+
+    fn c_param(&self, t: &Type, p: &Param) -> Option<&'static str> {
+        let number = |t: &Type| matches!(t, Type::Int | Type::Float);
+        Some(match t {
+            Type::List(e) if number(e) || self.is_c_struct(e) => match &p.cty {
+                None if number(e) => "massiv elementining C tipini yozing: `List[float] \"float\"`",
+                Some(c) if !number(e) => return self.c_param(e, p).filter(|_| !c.s.is_empty()),
+                _ => return None,
+            },
+            Type::Int | Type::Float | Type::Bool | Type::Ptr if p.inout && p.cty.is_none() => {
+                "`inout` C'ga ko'rsatkich bo'lib beriladi, tipini yozing: `inout n: int \"int\"`"
+            }
+            Type::Str if p.inout => "`str` C'ga `inout` bo'lib berilmaydi",
+            Type::Str | Type::Bool | Type::Ptr if p.cty.is_some() && !p.inout => "C tipi faqat son, ro'yxat va `inout` uchun yoziladi",
+            Type::Int | Type::Float | Type::Bool | Type::Str | Type::Ptr | Type::Err => return None,
+            t if self.is_c_struct(t) && p.cty.is_none() => return None,
+            t if self.is_c_struct(t) => "C tipi struct'ning o'zida yoziladi: `struct Tm \"struct tm\" { ... }`",
+            _ => "C funksiyaga faqat `int`, `float`, `bool`, `str`, `Ptr`, C struct'i va ularning `List` i uzatiladi",
+        })
     }
 
     // ---- Tiplar ----
@@ -854,7 +892,19 @@ impl Checker {
             self.error("E0501", f.name.span, format!("`{name}` ning har bir yo'li `return` bilan tugashi kerak"));
         }
         let st = std::mem::take(&mut self.f);
-        TFn { name, params: f.params.len(), ret, locals: st.locals, body, vars: st.vars, ext: f.ext, link: 0, captures: None }
+        TFn {
+            name,
+            params: f.params.len(),
+            ret,
+            locals: st.locals,
+            body,
+            vars: st.vars,
+            ext: f.ext,
+            link: 0,
+            ctys: f.params.iter().map(|p| p.cty.as_ref().map(|c| c.s.clone())).collect(),
+            value: f.value,
+            captures: None,
+        }
     }
 
     /// Tanasi alohida funksiya bo'lib tekshiriladi, tashqi nomlar `FnState::find` da ushlanadi.
@@ -941,6 +991,8 @@ impl Checker {
             vars: st.vars,
             ext: None,
             link: 0,
+            ctys: vec![],
+            value: false,
             captures: Some(st.captures.iter().map(|c| c.1).collect()),
         });
         TExpr { kind: TKind::Closure(id, from), ty: Type::Fn(tys, Box::new(ret)), line }
@@ -1650,6 +1702,9 @@ impl Checker {
         if let Some(&id) = self.fns.get(n) {
             self.see_fn(sp, id);
             let s = &self.sigs[id];
+            if s.value {
+                return TExpr { kind: TKind::Call(id, vec![], vec![]), ty: s.ret.clone(), line: sp.loc() };
+            }
             if s.params.iter().any(|p| p.2) {
                 return self.fail("E0311", sp, "`inout` parametrli funksiyani qiymat sifatida berib bo'lmaydi");
             }
@@ -1861,7 +1916,7 @@ impl Checker {
         match &f.kind {
             ExprKind::Name(n) if !self.f.has(n) => {
                 let n = &*self.global(n);
-                if let Some(&id) = self.fns.get(n) {
+                if let Some(&id) = self.fns.get(n).filter(|&&id| !self.sigs[id].value) {
                     self.see_fn(sp, id);
                     return self.call_fn(id, None, args, sp);
                 }

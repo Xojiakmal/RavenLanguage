@@ -32,6 +32,8 @@ pub struct StructDecl {
     pub tparams: Vec<TParam>,
     /// Nomi, tipi va boshlang'ich qiymati.
     pub fields: Vec<(Name, TypeExpr, Option<Expr>)>,
+    /// `extern "C"` ichidagi struct: C'dagi tipi.
+    pub cname: Option<Name>,
 }
 
 #[derive(Debug)]
@@ -47,6 +49,8 @@ pub struct Param {
     /// `self` uchun va nomsiz funksiyada tipi kutilayotgan joydan olinsa `None`.
     pub ty: Option<TypeExpr>,
     pub inout: bool,
+    /// `extern "C"` da yozilgan C tipi: `n: int "short"`.
+    pub cty: Option<Name>,
 }
 
 #[derive(Debug)]
@@ -65,6 +69,8 @@ pub struct FnDecl {
     pub ext: Option<Abi>,
     /// `test "nom" { ... }`: nomi `test nom`, kod uni chaqira olmaydi.
     pub test: bool,
+    /// `extern "C"` dagi `let NOM: tip`: chaqirilmaydi, nomi yozilgan joyda o'qiladi.
+    pub value: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]

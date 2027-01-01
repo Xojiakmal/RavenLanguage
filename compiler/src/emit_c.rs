@@ -623,6 +623,7 @@ impl<'a> Gen<'a> {
         match op {
             "json" | "unjson" => self.json_helper(op, t, &m, &mut s),
             "jsonw" => self.json_writer(t, &m, &mut s),
+            "toc" | "ofc" => self.c_converter(op, t, &m, &mut s),
             "read" => self.json_reader(t, &m, &mut s),
             "give" if matches!(t, Type::Struct(..) | Type::Enum(..) | Type::Fn(..)) => self.giver(t, &m, &mut s),
             // Umumiy qism uchun.
@@ -1244,37 +1245,138 @@ impl<'a> Gen<'a> {
         i < self.f.params && !l.inout && matches!(self.ty(&l.ty), Type::Fn(..))
     }
 
-    /// Foydalanuvchining `extern "C"` funksiyasi uchun o'ram: satrlar `char*` ga aylanadi.
+    /// Raven qiymatini `cty` tipidagi C qiymatiga aylantiradigan ifoda. Sig'magan son panic beradi.
+    /// `what` tip sarlavhaga mos kelmagandagi xabar uchun: `Color.r`.
+    fn c_from(&mut self, t: &Type, cty: &str, what: &str, v: &str) -> String {
+        match t {
+            Type::Int => format!("RV_INT_TO_C({cty}, \"`{what}`\", {v})"),
+            Type::Float => format!("RV_FLOAT_TO_C({cty}, \"`{what}`\", {v})"),
+            Type::Struct(..) => format!("{}({v})", self.op("toc", t)),
+            _ => v.to_string(),
+        }
+    }
+
+    fn c_into(&mut self, t: &Type, what: &str, v: &str) -> String {
+        match t {
+            Type::Int => format!("RV_INT_OF_C(\"`{what}`\", {v})"),
+            Type::Float => format!("RV_FLOAT_OF_C(\"`{what}`\", {v})"),
+            Type::Bool => format!("({v}) != 0"),
+            Type::Struct(..) => format!("{}({v})", self.op("ofc", t)),
+            _ => format!("(void*)({v})"),
+        }
+    }
+
+    /// C struct'ining nomi.
+    fn c_struct(&self, t: &Type) -> Option<String> {
+        if let Type::Struct(i, _) = t { self.p.defs.structs[*i].cname.clone() } else { None }
+    }
+
+    /// Raven struct'i va sarlavhadagi C struct'i orasidagi aylantirish.
+    fn c_converter(&mut self, op: &str, t: &Type, m: &str, s: &mut String) {
+        let Type::Struct(i, _) = t else { return };
+        let info = self.p.defs.structs[*i].clone();
+        let c = info.cname.unwrap();
+        let (from, to) = if op == "toc" { (m, &*c) } else { (&*c, m) };
+        w!(s, "static {to} {op}_{m}({from} x) {{");
+        // Yozilmagan maydon C'ga nol bo'lib borardi: oradagi bo'sh joy tekislashdan oshmasin.
+        let mut end = String::from("0");
+        let mut whole = Vec::new();
+        for (f, _) in &info.fields {
+            whole.push(format!("RV_NEXT_TO({end}, __builtin_offsetof({c}, {f}), _Alignof(__typeof__((({c}*)0)->{f})))"));
+            end = format!("__builtin_offsetof({c}, {f}) + sizeof((({c}*)0)->{f})");
+        }
+        whole.push(format!("RV_NEXT_TO({end}, sizeof({c}), _Alignof({c}))"));
+        let msg = format!("`{}`: C struct'ining hamma maydonini sarlavhadagi tartibda yozing", info.name);
+        w!(s, "    _Static_assert({}, {});\n    {to} r;", whole.join(" && "), c_str(msg.as_bytes()));
+        if op == "toc" {
+            w!(s, "    memset(&r, 0, sizeof r);");
+        }
+        for (k, (f, ft)) in info.fields.iter().enumerate() {
+            let cty = self.c_struct(ft).unwrap_or(format!("__typeof__((({c}*)0)->{f})"));
+            let what = format!("{}.{f}", info.name);
+            let (left, v) = match op {
+                "toc" => (f.clone(), self.c_from(ft, &cty, &what, &format!("x.f{k}"))),
+                _ => (format!("f{k}"), self.c_into(ft, &what, &format!("x.{f}"))),
+            };
+            w!(s, "    r.{left} = {v};");
+        }
+        w!(s, "    return r;\n}}");
+    }
+
+    /// Foydalanuvchining `extern "C"` funksiyasi uchun o'ram: qiymatlar C tiplariga aylanadi.
     fn c_wrapper(&mut self, name: &str) -> String {
         let f = self.f;
         let cname = f.name.rsplit('.').next().unwrap();
-        let c_ty = |g: &mut Self, t: &Type| if *t == Type::Str { "const char*".into() } else { g.cty(t) };
-        let mut ps = Vec::new();
-        let mut args = Vec::new();
-        let mut tys = Vec::new();
+        let (mut ps, mut args, mut tys) = (Vec::new(), Vec::new(), Vec::new());
+        // Chaqiruvdan oldingi va keyingi qism.
+        let (mut before, mut after) = (String::new(), String::new());
         for (i, l) in f.locals.iter().enumerate().take(f.params) {
-            let t = &l.ty;
-            ps.push(format!("{} a{i}", self.cty(t)));
-            tys.push(c_ty(self, t));
-            args.push(format!("a{i}{}", if *t == Type::Str { "->data" } else { "" }));
+            let (t, a) = (&l.ty, format!("a{i}"));
+            let star = if l.inout { "*" } else { "" };
+            ps.push(format!("{}{star} {a}", self.cty(t)));
+            let given = f.ctys[i].clone();
+            let what = format!("{}({})", f.name, l.name);
+            if let Type::List(e) = t {
+                let c = given.or(self.c_struct(e)).unwrap();
+                let list = if l.inout { format!("(*{a})") } else { a.clone() };
+                let v = self.c_from(e, &c, &what, &format!("{list}->data[i]"));
+                w!(before, "    {c}* c{i} = rv_alloc(rv_size(1, {list}->len, sizeof({c})));");
+                w!(before, "    for (int64_t i = 0; i < {list}->len; i++) c{i}[i] = {v};");
+                if l.inout {
+                    let (v, m) = (self.c_into(e, &what, &format!("c{i}[i]")), self.mangle(t));
+                    w!(after, "    uniq_{m}({a});\n    for (int64_t i = 0; i < {list}->len; i++) {list}->data[i] = {v};");
+                }
+                w!(after, "    free(c{i});");
+                args.push(format!("c{i}"));
+                tys.push(format!("{c}*"));
+            } else if l.inout {
+                let c = given.or(self.c_struct(t)).unwrap();
+                let (to, of) = (self.c_from(t, &c, &what, &format!("*{a}")), self.c_into(t, &what, &format!("c{i}")));
+                w!(before, "    {c} c{i} = {to};");
+                w!(after, "    *{a} = {of};");
+                args.push(format!("&c{i}"));
+                tys.push(format!("{c}*"));
+            } else {
+                let c = given.or(self.c_struct(t));
+                args.push(match &c {
+                    Some(c) => self.c_from(t, c, &what, &a),
+                    None if *t == Type::Str => format!("{a}->data"),
+                    None => a,
+                });
+                tys.push(c.unwrap_or_else(|| if *t == Type::Str { "const char*".into() } else { self.cty(t) }));
+            }
         }
         let void = |v: Vec<String>| if v.is_empty() { "void".into() } else { v.join(", ") };
-        let (ret, cret) = (self.cty(&f.ret), c_ty(self, &f.ret));
+        let ret = self.cty(&f.ret);
         let mut s = String::new();
         // Sarlavha berilmagan: prototip Raven tiplaridan olinadi va hech narsa bilan to'qnashmaydi.
-        let target = if self.p.links[f.link].header.is_none() {
+        let bare = self.p.links[f.link].header.is_none();
+        let target = if bare {
+            let cret = self.c_struct(&f.ret).unwrap_or(if f.ret == Type::Str { "const char*".into() } else { ret.clone() });
             w!(s, "extern {cret} c_{name}({}) __asm__({});", void(tys), c_str(cname.as_bytes()));
             format!("c_{name}")
         } else {
             cname.to_string()
         };
-        let call = format!("{target}({})", args.join(", "));
-        w!(s, "static {ret} {name}({}) {{", void(ps));
-        match f.ret {
-            Type::Void => w!(s, "    {call};\n}}"),
-            Type::Str => w!(s, "    const char* r = {call};\n    return r ? rv_from_bytes(r, (int64_t)strlen(r)) : retain_str(RV_EMPTY);\n}}"),
-            _ => w!(s, "    return {call};\n}}"),
+        let call = if f.value { target } else { format!("{target}({})", args.join(", ")) };
+        w!(s, "static {ret} {name}({}) {{\n{before}", void(ps));
+        if f.ret == Type::Void {
+            w!(s, "    {call};\n{after}}}");
+            return s;
         }
+        w!(s, "    __auto_type r = {call};");
+        if f.ret == Type::Int && !bare && !f.value {
+            let msg = format!("`{}`: C tipi kasr son, `float` deb yozing", f.name);
+            w!(s, "    _Static_assert(!RV_IS_FLOAT(__typeof__(r)), {});", c_str(msg.as_bytes()));
+        }
+        let r = match f.ret {
+            Type::Str => "r ? rv_from_bytes(r, (int64_t)strlen(r)) : retain_str(RV_EMPTY)".into(),
+            Type::Struct(..) => self.c_into(&f.ret, &f.name, "r"),
+            // Funksiya natijasi C qoidasi bilan o'tadi: `(size_t)-1` ko'pincha xato belgisi.
+            Type::Int if f.value => self.c_into(&f.ret, &f.name, "r"),
+            _ => "r".into(),
+        };
+        w!(s, "    {ret} out = {r};\n{after}    return out;\n}}");
         s
     }
 
@@ -1682,6 +1784,10 @@ impl<'a> Gen<'a> {
                 // Yadro metodidagi panic o'sha fayl emas, chaqirilgan qatorni ko'rsatadi. Faqat satr metodlari panic qiladi.
                 let inside = self.p.core.clone().any(|i| std::ptr::eq(self.f, &self.p.fns[i]));
                 if self.p.core.contains(id) && !inside && args.first().is_some_and(|a| a.ty == Type::Str) {
+                    w!(self.out, "rv_user = {line};");
+                }
+                // C tipiga sig'magan son shu qatorni ko'rsatadi.
+                if self.p.fns[*id].ext == Some(Abi::C) {
                     w!(self.out, "rv_user = {line};");
                 }
                 self.finish(format!("{f}({})", a.join(", ")), ty)

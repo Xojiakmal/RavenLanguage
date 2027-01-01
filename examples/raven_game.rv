@@ -1,0 +1,155 @@
+// Qarg'a o'yini: to'siqlar orasidan uchib o'ting.
+// Ishga tushirish: raven examples/raven_game.rv   (raylib kerak: sudo pacman -S raylib)
+
+import random
+
+extern "C" "raylib.h" link "raylib" {
+    struct Color { r: int, g: int, b: int, a: int = 255 }
+    struct Vector2 { x: float, y: float }
+    struct Rectangle { x: float, y: float, width: float, height: float }
+    let KEY_SPACE: int
+    let KEY_UP: int
+    let MOUSE_BUTTON_LEFT: int
+    let FLAG_VSYNC_HINT: int
+    let FLAG_MSAA_4X_HINT: int
+    let LOG_WARNING: int
+    let RAYWHITE: Color
+    fn SetTraceLogLevel(level: int)
+    fn SetConfigFlags(flags: int)
+    fn InitWindow(width: int, height: int, title: str)
+    fn CloseWindow()
+    fn WindowShouldClose() -> bool
+    fn SetTargetFPS(fps: int)
+    fn GetFrameTime() -> float
+    fn IsKeyPressed(key: int) -> bool
+    fn IsMouseButtonPressed(button: int) -> bool
+    fn BeginDrawing()
+    fn EndDrawing()
+    fn DrawRectangleGradientV(x: int, y: int, width: int, height: int, top: Color, bottom: Color)
+    fn DrawRectangleRec(rec: Rectangle, color: Color)
+    fn DrawCircleV(center: Vector2, radius: float, color: Color)
+    fn DrawTriangleFan(points: List[Vector2], n: int, color: Color)
+    fn DrawText(text: str, x: int, y: int, size: int, color: Color)
+    fn MeasureText(text: str, size: int) -> int
+    fn CheckCollisionCircleRec(center: Vector2, radius: float, rec: Rectangle) -> bool
+}
+
+let W = 800
+let H = 500
+let BIRD_X = 180.0
+let RADIUS = 17.0
+let GAP = 165.0
+let WALL = 70.0
+let SPEED = 230.0
+
+enum State { ready, flying, fallen }
+
+struct Wall { x: float, gap: float, passed: bool = false }
+
+struct Game {
+    state: State = State.ready,
+    y: float = 220.0,
+    vy: float = 0.0,
+    time: float = 0.0,
+    walls: List[Wall] = [],
+    score: int = 0,
+    best: int = 0,
+}
+
+fn Wall.parts(self) -> List[Rectangle] {
+    let below = self.gap + GAP
+    return [
+        Rectangle(x: self.x, y: 0.0, width: WALL, height: self.gap),
+        Rectangle(x: self.x, y: below, width: WALL, height: float(H) - below),
+    ]
+}
+
+fn Game.hit(self) -> bool {
+    let bird = Vector2(x: BIRD_X, y: self.y)
+    return self.y > float(H) - RADIUS or self.walls.any(fn(w) => w.parts().any(fn(r) => CheckCollisionCircleRec(bird, RADIUS, r)))
+}
+
+fn Game.step(inout self, dt: float, flap: bool) {
+    self.time += dt
+    if self.state != State.flying {
+        if flap {
+            self = Game(state: State.flying, vy: -330.0, best: self.best)
+        }
+        return
+    }
+    self.vy = if flap { -330.0 } else { self.vy + 1000.0 * dt }
+    self.y = max(self.y + self.vy * dt, RADIUS)
+    for i in 0..self.walls.len {
+        let w = self.walls[i]
+        self.walls[i].x = w.x - SPEED * dt
+        if not w.passed and w.x + WALL < BIRD_X {
+            self.walls[i].passed = true
+            self.score += 1
+        }
+    }
+    self.walls = self.walls.filter(fn(w) => w.x > -WALL)
+    if self.walls.all(fn(w) => w.x < float(W) - 270.0) {
+        self.walls.push(Wall(x: float(W), gap: float(random.range(50, H - int(GAP) - 50))))
+    }
+    if self.hit() {
+        self.state = State.fallen
+        self.best = max(self.best, self.score)
+    }
+}
+
+fn center(text: str, y: int, size: int) {
+    DrawText(text, (W - MeasureText(text, size)) / 2, y, size, RAYWHITE)
+}
+
+fn Game.draw(self) {
+    DrawRectangleGradientV(0, 0, W, H, Color(r: 28, g: 32, b: 64), Color(r: 226, g: 120, b: 92))
+    for w in self.walls {
+        for r in w.parts() {
+            DrawRectangleRec(r, Color(r: 38, g: 70, b: 83))
+        }
+    }
+
+    let black = Color(r: 18, g: 18, b: 26)
+    let x = BIRD_X
+    let y = self.y
+    // Qanot uchayotganda qoqiladi.
+    let wing = if self.state == State.fallen { -6.0 } else { sin(self.time * 16.0) * 20.0 }
+    DrawTriangleFan([Vector2(x: x - 10.0, y: y), Vector2(x: x - 38.0, y: y - 8.0), Vector2(x: x - 34.0, y: y + 9.0)], 3, black)
+    DrawCircleV(Vector2(x: x, y: y), RADIUS, black)
+    DrawTriangleFan([Vector2(x: x + 13.0, y: y - 6.0), Vector2(x: x + 13.0, y: y + 6.0), Vector2(x: x + 31.0, y: y + 2.0)], 3, Color(r: 244, g: 162, b: 97))
+    DrawCircleV(Vector2(x: x + 7.0, y: y - 5.0), 4.0, RAYWHITE)
+    DrawCircleV(Vector2(x: x + 8.0, y: y - 5.0), 2.0, black)
+    let tip = Vector2(x: x - 16.0, y: y - wing)
+    let wing_color = Color(r: 58, g: 58, b: 84)
+    // raylib uchburchakni faqat soat miliga teskari tartibda chizadi.
+    let left = Vector2(x: x - 12.0, y: y)
+    let right = Vector2(x: x + 6.0, y: y + 1.0)
+    DrawTriangleFan(if wing > 0.0 { [tip, left, right] } else { [tip, right, left] }, 3, wing_color)
+
+    DrawText("{self.score}", 24, 18, 44, RAYWHITE)
+    match self.state {
+        ready => center("Uchish uchun probel yoki sichqoncha", 380, 26)
+        fallen => {
+            center("Ochko: {self.score}   Rekord: {self.best}", 190, 38)
+            center("Yana uchish uchun probel", 245, 24)
+        }
+        flying => {}
+    }
+}
+
+fn main() {
+    SetTraceLogLevel(LOG_WARNING)
+    SetConfigFlags(FLAG_VSYNC_HINT | FLAG_MSAA_4X_HINT)
+    InitWindow(W, H, "Raven")
+    SetTargetFPS(60)
+    var game = Game()
+    while not WindowShouldClose() {
+        let flap = IsKeyPressed(KEY_SPACE) or IsKeyPressed(KEY_UP) or IsMouseButtonPressed(MOUSE_BUTTON_LEFT)
+        // Oyna surilganda kadr cho'zilib ketsa ham qush devordan sakrab o'tmaydi.
+        game.step(min(GetFrameTime(), 0.05), flap)
+        BeginDrawing()
+        game.draw()
+        EndDrawing()
+    }
+    CloseWindow()
+}

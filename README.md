@@ -81,6 +81,7 @@ raven examples/api.rv                              # JSON API, http://localhost:
 TELEGRAM_TOKEN=... raven examples/echo_bot.rv  # token @BotFather dan olinadi
 ANTHROPIC_API_KEY=... raven examples/ai_chat.rv  # AI bilan suhbat, javob yozilishi bilan chiqadi
 TELEGRAM_TOKEN=... raven examples/reminder_bot.rv  # eslatma boti: "10m choy", /list, /del 1
+raven examples/raven_game.rv                       # oynali o'yin, raylib kerak: sudo pacman -S raylib
 ```
 
 Yig'ilgan dastur `~/.cache/raven` da saqlanadi, shuning uchun ikkinchi marta u darhol ishga tushadi. `--native` shu protsessor uchun yig'adi, `--debug` debugger uchun, `--sanitize` xotira xatolarini qidirish uchun, `raven emit` C kodni ko'rsatadi.
@@ -121,7 +122,7 @@ C varianti yo'q testlar: matn yig'ish 3 ms (Python'dan 183 marta tez), CSV 350 m
 
 ## Hujjatlar
 
-- [docs/DARS.md](docs/DARS.md): **noldan dars**, 23 bob, mashqlar va javoblari bilan
+- [docs/DARS.md](docs/DARS.md): **noldan dars**, 24 bob, mashqlar va javoblari bilan
 - [docs/SPEC.md](docs/SPEC.md): til qoidalari
 - [docs/RESEARCH.md](docs/RESEARCH.md): qarorlar asosidagi tadqiqot
 - [tests/README.md](tests/README.md): testlar qanday ishlaydi

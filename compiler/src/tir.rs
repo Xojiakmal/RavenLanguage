@@ -116,6 +116,10 @@ pub struct TFn {
     pub ext: Option<Abi>,
     /// `extern` funksiya uchun `Program::links` dagi o'rni.
     pub link: usize,
+    /// `extern "C"`: parametrlarning yozilgan C tiplari.
+    pub ctys: Vec<Option<String>>,
+    /// C konstantasi.
+    pub value: bool,
     /// Closure tanasi: ushlangan qiymatlar turadigan lokallar.
     pub captures: Option<Vec<usize>>,
 }

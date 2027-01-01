@@ -205,6 +205,9 @@ impl Checker {
             })
             .collect();
         let ret = if s.ret == Type::Void { String::new() } else { format!(" -> {}", self.defs.show(&s.ret, &s.tparams)) };
+        if s.value {
+            return format!("let {}: {}", self.sig_key(id), self.defs.show(&s.ret, &s.tparams));
+        }
         format!("fn {}{}({}){ret}", self.sig_key(id), self.tparams_text(&s.tparams), ps.join(", "))
     }
 
@@ -375,7 +378,7 @@ impl Checker {
             f = st.outer.as_deref();
         }
         let main = |n: &str| !n.contains('.') && !seen.contains(n);
-        out.extend(self.fns.iter().filter(|(n, _)| main(n)).map(|(n, &id)| (n.clone(), Kind::Function, self.sig_text(id))));
+        out.extend(self.fns.iter().filter(|(n, _)| main(n)).map(|(n, &id)| (n.clone(), if self.sigs[id].value { Kind::Const } else { Kind::Function }, self.sig_text(id))));
         let consts = self.consts.iter().filter(|(n, _)| main(n));
         out.extend(consts.map(|(n, (_, t))| (n.clone(), Kind::Const, self.show(t))));
         out.extend(BUILTINS.iter().filter(|b| main(b.0)).map(|b| (b.0.to_string(), Kind::Function, b.1.to_string())));

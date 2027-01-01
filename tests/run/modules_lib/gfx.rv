@@ -1,0 +1,12 @@
+extern "C" "./shapes.h" {
+    struct Color { r: int, g: int, b: int, a: int = 255 }
+    struct Vector2 { x: float, y: float }
+    let RED: Color
+    let KEY_LEFT: int
+    fn Mix(a: Color, b: Color) -> Color
+    fn Flip(inout v: List[Vector2], n: int)
+}
+
+fn Color.dim(self) -> Color {
+    return Mix(self, Color(r: 0, g: 0, b: 0))
+}

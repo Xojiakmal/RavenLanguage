@@ -231,11 +231,33 @@ fn compile_c(code: &str, links: &[tir::Link], dir: &Path, out: &Path, o: Opts) -
                 }
                 let user = links.iter().any(|l| l.abi == ast::Abi::C);
                 let why = if user { "`extern \"C\"` e'lonlarini va kutubxonalarni tekshiring" } else { "bu Raven nuqsoni" };
+                let short = if user { c_errors(&e, &c) } else { String::new() };
+                let e = if short.is_empty() { &*e } else { &short };
                 return Err(format!("{cc} C kodni kompilyatsiya qilmadi ({why}):\n{e}"));
             }
         }
     }
     Err(format!("C kompilyatori topilmadi: {}\n{CC_HELP}", ccs.join(", ")))
+}
+
+/// Foydalanuvchining `extern "C"` xatosida yaratilgan C kod ko'rsatilmaydi, faqat xabarlar.
+fn c_errors(e: &str, file: &Path) -> String {
+    let file = file.to_string_lossy();
+    let mut out: Vec<String> = Vec::new();
+    for l in e.lines().filter(|l| ["error:", "undefined reference", "cannot find"].iter().any(|m| l.contains(m))) {
+        let l = match l.split_once("error: ") {
+            // clang: `...failed due to requirement '...': xabar`, gcc: `...failed: "xabar"`.
+            Some((_, m)) if m.contains("static assertion failed") => {
+                m.find('`').map_or(m, |i| &m[i..]).trim_end_matches('"').replace("\\'", "'")
+            }
+            Some((at, m)) if at.starts_with(&*file) => m.to_string(),
+            _ => l.to_string(),
+        };
+        if !out.contains(&l) {
+            out.push(l);
+        }
+    }
+    out.join("\n")
 }
 
 const CC_HELP: &str = "Uni o'rnating:

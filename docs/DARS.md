@@ -13,6 +13,7 @@ Darsdagi kodlar testlarda avtomatik ishga tushiriladi, ostidagi natijalar haqiqi
 | Amaliyot | [15. JSON](#15-json) · [16. SQLite](#16-sqlite) · [17. HTTP](#17-http-server-va-mijoz) |
 | Sayt | [18. Birinchi sayt](#18-birinchi-sayt) · [19. Kirish va fayllar](#19-kirish-parol-va-fayl-yuklash) · [20. Jonli aloqa](#20-jonli-aloqa) · [21. Serverga chiqarish](#21-serverga-chiqarish) |
 | Oqim va bot | [22. Oqimlar](#22-oqimlar) · [23. Telegram bot](#23-telegram-bot) |
+| C va o'yin | [24. C kutubxonalari](#24-c-kutubxonalari-va-oyin) |
 | Ilova | [Ko'p uchraydigan xatolar](#kop-uchraydigan-xatolar) · [Python bilan solishtirish](#python-bilan-solishtirish) |
 
 ---
@@ -2324,6 +2325,48 @@ salom -> Tushunmadim, /start yozing.
 Kattaroq namuna: [examples/reminder_bot.rv](../examples/reminder_bot.rv). U `10m choy` deb yozilsa, 10 daqiqadan keyin eslatadi (baza va oqim bilan).
 
 ---
+
+## 24. C kutubxonalari va o'yin
+
+C'da yozilgan har qanday kutubxonani chaqirish mumkin: sarlavha faylini va kerakli e'lonlarni yozing.
+
+```raven
+extern "C" "stdlib.h" {
+    struct Div "div_t" { quot: int, rem: int }
+    let RAND_MAX: int
+    fn div(a: int, b: int) -> Div
+}
+
+extern "C" "math.h" {
+    fn frexp(x: float, inout power: int "int") -> float
+}
+
+fn main() {
+    let d = div(17, 5)
+    print(d.quot, d.rem, RAND_MAX)
+    var power = 0
+    let part = frexp(40.0, &power)
+    print(part, power)
+}
+```
+
+```text
+3 2 2147483647
+0.625 6
+```
+
+- `struct` C struct'i. Maydonlari sarlavhadagi tartibda va to'liq yoziladi. C'dagi nomi boshqa bo'lsa, yonida: `"div_t"`.
+- `let` C konstantasi.
+- `inout` C'ga ko'rsatkich (`int*`) bo'lib boradi, yonida C tipi yoziladi. Ro'yxat ham shunday: `xs: List[float] "float"`.
+
+Son C tipiga sig'masa (masalan, rangga 256 yozilsa), dastur xato qatorini aytib to'xtaydi. C kodining o'zini esa Raven tekshira olmaydi.
+
+Shu yo'l bilan [raylib](https://www.raylib.com) kutubxonasida o'yin ham yoziladi. Tayyor namuna: `examples/raven_game.rv`, 160 qatorga yaqin.
+
+```
+sudo pacman -S raylib
+raven examples/raven_game.rv
+```
 
 ## Ko'p uchraydigan xatolar
 

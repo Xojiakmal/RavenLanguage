@@ -111,6 +111,7 @@ xato: port noto'g'ri: 99999
 - `f()?` `Result` yoki `Option` ni yuqoriga uzatadi, funksiya ham shuni qaytarishi kerak. `Result` natijasini tashlab bo'lmaydi: `let _ = f()`. Kodli xato: `err(Error(message: "yo'q", code: 404))`. `panic("...")` ushlanmaydi.
 - Xom satr `"""..."""`: qochirish va `{}` yo'q, ko'p qatorli, umumiy chekinish olinadi.
 - Modul: `import lib/shape` shu fayl yonidagi `lib/shape.rv`, ishlatilishi `shape.area(r)`, `shape.Rect(w: 1)`. `_` bilan boshlangan nom yopiq. Generik cheklovlar: `Eq Ord Hash Json`.
+- C: `extern "C" "x.h" link "x" {` ichida qatorma-qator `struct P { x: int }`, `let K: int`, `fn f(p: P, inout n: int "int")`.
 
 ## O'rnatilganlar
 

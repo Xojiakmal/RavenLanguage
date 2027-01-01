@@ -1,0 +1,29 @@
+import json
+import modules_lib/gfx
+
+struct Color { name: str }
+
+fn work(c: gfx.Color, out: Channel[gfx.Color]) {
+    out.send(c.dim())
+}
+
+fn main() {
+    print(gfx.RED.dim(), gfx.KEY_LEFT + 1, Color(name: "x"))
+    let out: Channel[gfx.Color] = channel(1)
+    spawn work(gfx.RED, out)
+    print(out.recv())
+    let c: Result[gfx.Color] = json.decode("\{\"r\": 1, \"g\": 2, \"b\": 3\}")
+    print(c, json.encode(gfx.RED))
+    var m = {gfx.RED: 1}
+    m[gfx.Color(r: 230, g: 41, b: 55)] = 5
+    print(m)
+    var v = {"a": [gfx.Vector2(x: 1.0, y: 2.0)]}
+    gfx.Flip(&v["a"], 1)
+    print(v)
+    let keys = [1, 2].map(fn(x) => x + gfx.KEY_LEFT)
+    print(keys)
+    match gfx.KEY_LEFT {
+        263 => print("chap")
+        _ => print("boshqa")
+    }
+}

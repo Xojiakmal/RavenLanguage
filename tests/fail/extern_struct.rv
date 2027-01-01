@@ -1,0 +1,13 @@
+extern "C" "stdlib.h" {
+    struct A { s: str } // xato: E0217
+    struct B { xs: List[int] } // xato: E0217
+    let X: List[int] // xato: E0217
+    let Y: void // xato: E0217
+    fn f(xs: List[int]) // xato: E0217
+    fn g(inout n: int) // xato: E0217
+    fn h(inout s: str) // xato: E0217
+    fn i(a: A "int") // xato: E0217
+    fn j(b: bool "int") // xato: E0217
+}
+
+fn main() { }

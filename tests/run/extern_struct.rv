@@ -1,0 +1,47 @@
+extern "C" "./modules_lib/shapes.h" {
+    struct Color { r: int, g: int, b: int, a: int = 255 }
+    struct Vector2 { x: float, y: float }
+    struct Ball { pos: Vector2, color: Color, id: int, on: bool, data: Ptr }
+    struct Pair "struct pair" { a: int, b: float }
+    let KEY_LEFT: int
+    let NULL: Ptr
+    let MODE_A: int
+    let TITLE: str
+    let SCALE: float
+    let RED: Color
+    fn Mix(a: Color, b: Color) -> Color
+    fn MoveBall(inout b: Ball, d: Vector2)
+    fn SumF(v: List[float] "float", n: int) -> float
+    fn SumX(v: List[Vector2], n: int) -> float
+    fn Double(inout v: List[int] "unsigned char", n: int)
+    fn Flip(inout v: List[Vector2], n: int)
+    fn Split(n: int, inout a: int "int", inout half: float "float") -> bool
+    fn MakePair(a: int) -> Pair
+    fn Huge() -> int
+}
+
+struct Theme { fill: Color = RED, key: int = KEY_LEFT }
+
+fn main() {
+    print(KEY_LEFT, MODE_A, TITLE, SCALE, RED)
+    print(Theme())
+    let blue = Color(r: 0, g: 0, b: 255)
+    print(Mix(RED, blue), blue == Color(r: 0, g: 0, b: 255))
+    var ball = Ball(pos: Vector2(x: 1.0, y: 2.0), color: blue, id: 7, on: false, data: NULL)
+    let old = ball
+    MoveBall(&ball, Vector2(x: 0.5, y: -1.0))
+    print(ball.pos, ball.id, ball.on, old.pos)
+    print(SumF([0.5, 1.5, 2.0], 3), SumX([ball.pos, old.pos], 2), SumF([], 0))
+    var bytes = [1, 2, 100]
+    let same = bytes
+    Double(&bytes, bytes.len)
+    print(bytes, same)
+    var points = [Vector2(x: 1.0, y: 2.0)]
+    Flip(&points, 1)
+    print(points)
+    var a = 0
+    var half = 0.0
+    print(Split(9, &a, &half), a, half)
+    print(MakePair(3))
+    print(Huge())
+}

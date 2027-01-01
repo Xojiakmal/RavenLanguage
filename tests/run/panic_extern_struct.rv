@@ -1,0 +1,10 @@
+extern "C" "./modules_lib/shapes.h" {
+    struct Color { r: int, g: int, b: int, a: int }
+    fn Mix(a: Color, b: Color) -> Color
+}
+
+fn main() {
+    let c = Color(r: 0, g: 0, b: 0, a: 255)
+    print(Mix(c, c))
+    print(Mix(c, Color(r: 0, g: 256, b: 0, a: 0)))
+}

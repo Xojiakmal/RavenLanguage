@@ -211,6 +211,7 @@ fn find_cursor(toks: &[Token]) -> Option<(&[Token], usize)> {
 
 fn name_of(d: &Decl) -> Option<(&crate::ast::Name, Kind)> {
     Some(match d {
+        Decl::Fn(f) if f.value => (&f.name, Kind::Const),
         Decl::Fn(f) if f.owner.is_none() => (&f.name, Kind::Function),
         Decl::Struct(s) => (&s.name, Kind::Struct),
         Decl::Enum(e) => (&e.name, Kind::Enum),

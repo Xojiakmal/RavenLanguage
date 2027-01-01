@@ -332,6 +332,21 @@ fn command_line() {
     std::fs::write(sub.join("c.rv"), "extern \"C\" \"./x.h\" { fn besh() -> int }\nfn main() { print(besh()) }\n").unwrap();
     assert_eq!(go(exe, &["ғ o'z/c.rv"], &path), (0, "5\n".into(), String::new()));
 
+    // Sarlavhaga mos kelmagan e'lon: yaratilgan C kod emas, sabab ko'rsatiladi.
+    std::fs::write(sub.join("y.h"), "typedef struct { short a; float b; } P;\n#define K 1.5\n#define Q (P){ 1, 2 }\n").unwrap();
+    for (decl, used, want) in [
+        ("let K: int", "K", "`K`: C tipi kasr son, `float` deb yozing"),
+        ("struct P { a: int } let Q: P", "Q", "`P`: C struct'ining hamma maydonini sarlavhadagi tartibda yozing"),
+        ("struct P { a: float, b: float } let Q: P", "Q", "`P.a`: C tipi butun son, `int` deb yozing"),
+        ("struct P { a: int, b: float, c: int } let Q: P", "Q", "'c'"),
+    ] {
+        let decl = decl.replace("} let", "}\nlet");
+        std::fs::write(sub.join("y.rv"), format!("extern \"C\" \"./y.h\" {{\n{decl}\n}}\nfn main() {{ print({used}) }}\n")).unwrap();
+        let (code, out, err) = go(exe, &["ғ o'z/y.rv"], &path);
+        // gcc boshqa qo'shtirnoq ishlatadi.
+        assert!(code == 2 && out.is_empty() && err.replace(['‘', '’'], "'").contains(want) && !err.contains("main.c"), "{decl}: {err}");
+    }
+
     // BOM xalaqit bermaydi, formatter uni olib tashlaydi.
     std::fs::write(d.join("bom.rv"), "\u{feff}fn main() { print(1) }\n").unwrap();
     assert_eq!(go(exe, &["bom.rv"], &path), (0, "1\n".into(), String::new()));
@@ -460,10 +475,12 @@ fn examples() {
     fs.extend(files("../examples/notes"));
     assert!(fs.len() >= 3);
     parallel(&fs, |f| {
+        // raylib hamma joyda ham o'rnatilmagan: u holda faqat Raven qismi tekshiriladi.
+        let bare = f.ends_with("raven_game.rv") && !Path::new("/usr/include/raylib.h").exists();
         let o = Command::new(env!("CARGO_BIN_EXE_raven"))
-            .arg("build")
+            .arg(if bare { "check" } else { "build" })
             .arg(f)
-            .args(["-o", "/dev/null"])
+            .args(if bare { &[][..] } else { &["-o", "/dev/null"] })
             .env("RAVEN_CFLAGS", "-fsyntax-only")
             .output()
             .unwrap();
@@ -1301,6 +1318,7 @@ fn lsp_session() {
         ("let xs = [[1.5]]\n    for x|s2 in xs { print(xs2) }", "xs2: List[float]"),
         ("print([t].m|ap(fn(x) => x.id))", "fn List.map[T, U](self, f: fn(T) -> U) -> List[U]"),
         ("print([t].map(fn(x|) => x.id))", "x: Task"),
+        ("print(K|X)\n}\n\nextern \"C\" \"stdlib.h\" {\n    let KX: int", "let KX: int"),
         ("if some(k|) = [t].last() { print(k) }", "k: Task"),
         // Boshqa joydagi xato ma'lumotni yo'q qilmaydi.
         ("let y: int = \"a\"\n    print(t|)", "t: Task"),
