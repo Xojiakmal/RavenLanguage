@@ -858,6 +858,32 @@ impl<'a> Gen<'a> {
         w!(s, "}}");
     }
 
+    /// Tip tavsifi JSON matnida, `json.rv` dagi `_type` o'qiydi. O'z ichida takrorlangan struct faqat nomi bilan.
+    fn shape(&self, t: &Type, open: &mut Vec<Type>) -> String {
+        let defs = &self.p.defs;
+        match t {
+            Type::List(e) => format!("[\"list\",{}]", self.shape(e, open)),
+            Type::Map(_, v) => format!("[\"map\",{}]", self.shape(v, open)),
+            Type::Enum(OPTION, a) => format!("[\"option\",{}]", self.shape(&a[0], open)),
+            Type::Enum(i, _) if Some(*i) == self.p.json => "[\"json\"]".into(),
+            Type::Enum(i, _) => {
+                let names: Vec<_> = defs.enums[*i].variants.iter().map(|v| format!("\"{}\"", v.0)).collect();
+                format!("[\"choice\",[{}]]", names.join(","))
+            }
+            Type::Struct(i, a) => {
+                let name = defs.show(t, &[]);
+                if open.contains(t) {
+                    return format!("[\"ref\",\"{name}\"]");
+                }
+                open.push(t.clone());
+                let fs: Vec<_> = defs.structs[*i].fields.iter().map(|f| format!("[\"{}\",{}]", f.0, self.shape(&f.1.subst(a), open))).collect();
+                open.pop();
+                format!("[\"object\",\"{name}\",[{}]]", fs.join(","))
+            }
+            _ => format!("[\"{}\"]", defs.show(t, &[])),
+        }
+    }
+
     fn payload_path(&mut self, base: &str, t: &Type, v: usize, k: usize) -> String {
         let b = if self.is_boxed(t, v, k) { "->v" } else { "" };
         format!("{base}.u.v{v}.f{k}{b}")
@@ -1686,6 +1712,12 @@ impl<'a> Gen<'a> {
                 let f = self.op("unjson", &a[0]);
                 let (m, em) = (self.mangle(&ty), self.mangle(&Type::Struct(ERROR, vec![])));
                 format!("{f}({all}, &{t}, &{e}) ? mk_{m}_0({t}) : mk_{m}_1(({em}){{rv_json_err(&{e})}})")
+            }
+            "_shape" => {
+                let Type::Enum(OPTION, a) = &recv else { unreachable!() };
+                let s = self.shape(&a[0], &mut vec![]);
+                let c = self.lit(&s);
+                return self.konst(c, ty);
             }
             "channel" => format!("new_{}({all}, {line})", self.mangle(&ty)),
             "is_null" => format!("{all} == NULL"),

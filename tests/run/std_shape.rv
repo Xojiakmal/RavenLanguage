@@ -1,0 +1,38 @@
+import json
+
+enum Role { admin, user }
+
+struct Address { city: str, zip: Option[int] }
+
+struct User {
+    id: int
+    name: str
+    score: float
+    active: bool
+    role: Role
+    tags: List[str]
+    home: Option[Address]
+    extra: json.Json
+    friends: List[User]
+    counts: Map[str, int]
+}
+
+struct Page[T] { items: List[T], next: Option[int] }
+
+fn columns[T: Json](example: T) -> List[str] {
+    let s: json.Shape[T] = json.shape()
+    var out: List[str] = []
+    for f in s.fields { out.push(f.name) }
+    return out
+}
+
+fn main() {
+    let s: json.Shape[User] = json.shape()
+    print(s.name)
+    for f in s.fields { print(f.name, f.type) }
+    let p: json.Shape[Page[Address]] = json.shape()
+    print(p.name, p.type)
+    let n: json.Shape[List[int]] = json.shape()
+    print(n.name == "", n.fields.len, n.type)
+    print(columns(Address(city: "a", zip: none)))
+}

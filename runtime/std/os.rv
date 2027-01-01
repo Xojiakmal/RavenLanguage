@@ -7,6 +7,8 @@ extern "Raven" "raven/os.h" {
     fn _clock() -> float
     fn _sleep(seconds: float) -> void
     fn _exit(code: int) -> void
+    fn _run(words: str) -> int
+    fn _error() -> str
 }
 
 // Muhit o'zgaruvchisi.
@@ -22,6 +24,16 @@ fn time() -> float { return _time() }
 fn clock() -> float { return _clock() }
 
 fn sleep(seconds: float) { _sleep(seconds) }
+
+// Dasturni ishga tushirib, tugashini kutadi va chiqish kodini beradi. Kirish va chiqish umumiy.
+// Qobiq (shell) qatnashmaydi: argumentlar qanday bo'lsa, shunday yetib boradi.
+fn run(program: str, args: List[str]) -> Result[int] {
+    var words = "{program.len}:{program}"
+    for a in args { words += "{a.len}:{a}" }
+    let code = _run(words)
+    if code < 0 { return err("{program}: {_error()}") }
+    return ok(code)
+}
 
 // Dasturni darhol tugatadi.
 fn exit(code: int) { _exit(code) }

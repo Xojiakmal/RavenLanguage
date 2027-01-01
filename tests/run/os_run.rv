@@ -1,0 +1,12 @@
+import os
+
+fn main() {
+    print("avval")
+    print(os.run("sh", ["-c", "printf '<%s>' \"$@\"; echo", "sh", "", "a b", "o'zbek", "$HOME", "3:x"]))
+    print(os.run("sh", ["-c", "exit 7"]), os.run("sh", ["-c", "kill -9 $$"]), os.run("true", []))
+    match os.run("bunday-dastur-yoq", ["a"]) {
+        ok(code) => print("kutilmagan", code)
+        err(e) => print(e.message)
+    }
+    print(os.run("echo", ["a\u{0}b"]))
+}

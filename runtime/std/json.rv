@@ -35,6 +35,70 @@ fn decode[T: Json](text: str) -> Result[T] {
 // Qiymatni kerakli tipga aylantiradi: `let u: User = j.to()?`.
 fn Json.to[T: Json](self) -> Result[T] { return _unjson(self) }
 
+// Tipning tavsifi. `object` ichida o'zi yana uchrasa, `ref` faqat nomini beradi.
+enum Type {
+    json
+    bool
+    int
+    float
+    str
+    choice(List[str])
+    list(Type)
+    map(Type)
+    option(Type)
+    object(str, List[Field])
+    ref(str)
+}
+
+struct Field {
+    name: str
+    type: Type
+}
+
+// Struct bo'lmagan tipda `name` bo'sh, `fields` ham bo'sh.
+struct Shape[T] {
+    name: str
+    fields: List[Field]
+    type: Type
+}
+
+// Tip tavsifi: `let s: json.Shape[User] = json.shape()`.
+fn shape[T: Json]() -> Shape[T] {
+    let of: Option[T] = none
+    let t = _type(parse(_shape(of)).unwrap())
+    match t {
+        object(name, fields) => return Shape(name: name, fields: fields, type: t)
+        _ => return Shape(name: "", fields: [], type: t)
+    }
+}
+
+fn _type(j: Json) -> Type {
+    let x = j.at(1)
+    match j.at(0).as_str().unwrap() {
+        "json" => return Type.json
+        "bool" => return Type.bool
+        "int" => return Type.int
+        "float" => return Type.float
+        "str" => return Type.str
+        "list" => return Type.list(_type(x))
+        "map" => return Type.map(_type(x))
+        "option" => return Type.option(_type(x))
+        "choice" => {
+            var names: List[str] = []
+            for n in x.as_list().unwrap() { names.push(n.as_str().unwrap()) }
+            return Type.choice(names)
+        }
+        "ref" => return Type.ref(x.as_str().unwrap())
+        _ => {
+            var fields: List[Field] = []
+            for f in j.at(2).as_list().unwrap() {
+                fields.push(Field(name: f.at(0).as_str().unwrap(), type: _type(f.at(1))))
+            }
+            return Type.object(x.as_str().unwrap(), fields)
+        }
+    }
+}
+
 // Kalit bo'yicha qiymat. Kalit yo'q yoki bu obyekt emas: `null`.
 fn Json.get(self, key: str) -> Json {
     match self {

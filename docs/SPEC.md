@@ -207,11 +207,12 @@ fn main() {
 - `decode` da ortiqcha maydonlar tashlab yuboriladi, `Option` maydon bo'lmasa `none`, boshqasi bo'lmasa xato.
 - Metodlar: `to() -> Result[T]`, `get(kalit)` va `at(i)` (topilmasa `null`), `is_null() as_bool() as_int() as_float() as_str() as_list() as_map()` (`Option` qaytaradi).
 - `int` ga sig'magan son `float` bo'ladi. Ichma-ichlik chegarasi 512.
+- `let s: json.Shape[User] = json.shape()` tip tavsifini beradi: `s.name`, `s.fields` (har birida `name` va `type`) va `s.type`. `json.Type`: `json bool int float str choice(List[str]) list(Type) map(Type) option(Type) object(str, List[Field]) ref(str)`. O'zini ichida saqlagan struct ikkinchi marta `ref(nom)` bo'lib keladi. Struct bo'lmasa, `name` va `fields` bo'sh.
 
 ### 9.5. `fs`, `os`
 
 - `fs`: `read(yo'l) -> Result[str]`, `write append rename mkdir remove` (`Result[void]`), `list(yo'l) -> Result[List[str]]`, `exists`, `is_dir`. Faqat matn: `read` UTF-8 bo'lmagan faylda xato beradi.
-- `os`: `env(nom) -> Option[str]`, `time() -> float` (Unix vaqti, soniya), `clock()` (o'lchash uchun, orqaga yurmaydi), `sleep(soniya)`, `exit(kod)`.
+- `os`: `env(nom) -> Option[str]`, `time() -> float` (Unix vaqti, soniya), `clock()` (o'lchash uchun, orqaga yurmaydi), `sleep(soniya)`, `exit(kod)`, `run(dastur, argumentlar) -> Result[int]` (qobiqsiz ishga tushiradi, tugashini kutadi va chiqish kodini beradi; signaldan o'lsa 128 + signal).
 - Tashqaridan kelgan boshqa satrlarda (`input`, `args`, `env`, fayl nomlari, HTTP, SQLite, C dan qaytgan matn) noto'g'ri UTF-8 baytlar U+FFFD bo'ladi.
 
 ### 9.6. `http`
