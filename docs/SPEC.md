@@ -336,7 +336,7 @@ return app.run(8080)
 
 **Ilova.** `web.app(holat) -> App[S]`. Holat har ishchi oqimga nusxalanadi: umumiy narsa `Db` yoki `Channel` orqali.
 
-- Maydonlar (`start` dan oldin): `host` (`"127.0.0.1"`; `"0.0.0.0"` hammaga ochadi), `workers` (bir vaqtdagi so'rovlar, `max(16, 4 * yadro)`), `max_body` (10 MB, oshsa 413), `log` (`true`: har so'rov stderr'ga bir qator, `?` dan keyingisisiz), `log_json` (har qator bitta JSON obyekt), `metrics`, `csp`, `hsts`, `cors`, `proxies`.
+- Maydonlar (`start` dan oldin): `host` (`"127.0.0.1"`; `"0.0.0.0"` hammaga ochadi), `workers` (bir vaqtdagi so'rovlar, `max(16, 4 * yadro)`), `max_body` (10 MB, oshsa 413), `max_upload` (faylli formaning chegarasi, 0: `max_body` bilan bir xil), `gzip` (`true`), `log` (`true`: har so'rov stderr'ga bir qator, `?` dan keyingisisiz), `log_json` (har qator bitta JSON obyekt), `metrics`, `csp`, `hsts`, `cors`, `proxies`.
 - `get post put patch delete(yo'l, handler)`, handler `fn(web.Req, S) -> Result[web.Reply]`. Yo'l: `/notes/:id`, oxirida `/fayl/*rest`. Aniq so'z `:nom` dan, u `*nom` dan ustun, qo'shilgan tartib ahamiyatsiz. Takror yoki noto'g'ri yo'lni `start` xato qilib qaytaradi. `HEAD` va `OPTIONS` o'zi ishlaydi, boshqa usulga 405.
 - `use(f)`, `use_at(prefiks, f)`: middleware `fn(web.Req, S, web.Next[S]) -> Result[web.Reply]`, qo'shilgan tartibda. Davomi `next.run(r, s)`.
 - `static(prefiks, papka)`: `index.html`, `ETag`, `Range`. Nuqtali fayllar (`.well-known` dan tashqari) va symlink'lar berilmaydi.
@@ -348,12 +348,31 @@ return app.run(8080)
 
 - `arg(nom) -> Result[str]`, `int(nom) -> Result[int]`: yo'ldan, bo'lmasa `?` dan. Yo'qligi 400, yo'ldagi son emas matn 404. `header(nom)`, `cookie(nom)`: `Option[str]`. `url()`: yo'l va `?` dan keyingisi, qayta ishlatsa bo'ladigan ko'rinishda.
 - `data() -> Result[T]` JSON yoki formadan (tana turi `Content-Type` dan), `args() -> Result[T]` `?` dan. Xatosi 400. Forma va `?` da: `on` `true`, yo'q `bool` `false`, bitta qiymat ro'yxatga, bo'sh matn `Option` da `none`.
-- `file(nom) -> Result[File]` (tanlanmasa 400), `files(nom) -> Result[List[File]]`. `File`: `name type size`, `text()`, `save(papka, [".png"]) -> Result[str]` tasodifiy nom qaytaradi, boshqa kengaytma 400. Fayl mazmuni tekshirilmaydi.
+- `file(nom) -> Result[File]` (tanlanmasa 400), `files(nom) -> Result[List[File]]`. `File`: `name type size`, `text()`, `save(papka, [".png"]) -> Result[str]` tasodifiy nom qaytaradi, boshqa kengaytma 400. `kind()` turini mazmuniga qarab aytadi (`"image/png"`, tanilmasa bo'sh), `web.kind(baytlar)` ham shunday: mijoz yozgan `type` va nomga ishonmang. `slice(boshi, uzunligi) -> bytes.Bytes` katta faylni bo'laklab o'qiydi.
+- 1 MB dan katta tana xotirada emas, nomsiz vaqtinchalik faylda yig'iladi (`TMPDIR`, `/var/tmp` yoki `/tmp`). Diskda joy yetmasa 503.
 
 **Javob.** `web.json text html(kod, qiymat)`, `page(kod, shablon, qiymat)`, `redirect(manzil)` (303), `file(yo'l)` (papkadan chiqmaydi, lekin symlink va nuqtali fayllarni ham beradi: mijoz bergan nomga faqat yuklangan fayllar papkasida ishlating). `Reply`: `status headers body`, `cookie(nom, qiymat, kun)` (0 brauzer yopilguncha, manfiy o'chiradi; `HttpOnly`, `SameSite=Lax`, HTTPS'da `Secure`).
 
 - Xato kodi 400..599 bo'lsa (`web.fail(kod, matn)`), matni mijozga ko'rinadi. Boshqasi 500 va umumiy matn, aslisi stderr'ga. Brauzerga sahifa, qolganlarga `{"error": matn}`. `web.found(option)` `none` da 404.
 - Handler ochiq qoldirgan tranzaksiya bekor bo'ladi.
+- Siqish: mijoz `gzip` ni qabul qilsa, 1 KB dan katta matnli javoblar va statik fayllar siqiladi. `libz` tizimda bo'lmasa, siqilmaydi. So'rovda cookie bo'lsa yoki javob cookie qo'ysa, sahifa siqilmaydi: aks holda uning hajmidan maxfiy qismini topib olish mumkin (BREACH).
+
+**Oqimli javob.** Tanasi tayyor bo'lgani sari yuboriladi, masalan katta hisobot yoki jonli xabarlar:
+
+```
+fn report(r: web.Req, s: State) -> Result[web.Reply] {
+    return web.stream("text/csv", fn(out: web.Stream) -> Result[void] {
+        for i in 0..1000000 { out.write("{i}\n") }
+        return ok()
+    })
+}
+```
+
+- `web.stream(tur, f)`, `web.events(f)` (Server-Sent Events, brauzerda `new EventSource(yo'l)`). `f: fn(web.Stream) -> Result[void]` o'z oqimida, handler va middleware tugagandan keyin ishlaydi. Sarlavhalar undan oldin ketadi, shuning uchun kirish va ruxsatni handlerning o'zida tekshiring.
+- `write(matn)`, `write_bytes(baytlar)` aynan yuboradi, mijoz o'qib ulgurguncha kutadi. SSE uchun `send(matn)`, `json(qiymat)`, `event(nom, matn, id)`.
+- `is_open()`: uzun sikl sharti, mijoz ketsa yoki server to'xtayotgan bo'lsa `false`. `join(mavzu)`, `leave(mavzu)`, `wait()`: `web.publish` xabarlarini mijoz ketguncha yuborib turadi, orada proksi uzib qo'ymasligi uchun 20 soniyada izoh qatori ketadi.
+- `f` xato qaytarsa yoki panic bo'lsa, xato stderr'ga yoziladi, ulanish esa oxirgi bo'laksiz uziladi: mijoz javob chala ekanini biladi. Mijoz 10 soniya hech narsa o'qimasa ham uziladi.
+- Oqimlar `max_sockets` hisobiga kiradi, oshsa 503. `a.call` da `f` shu zahoti oxirigacha ishlaydi, `is_open()` faqat birinchi marta `true`.
 
 **Kirish.** `web.auth(db) -> Result[Auth]` (`web_sessions` jadvali, tokenning faqat xeshi saqlanadi).
 

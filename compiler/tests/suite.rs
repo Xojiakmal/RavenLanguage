@@ -573,13 +573,22 @@ fn http_wire() {
             std::thread::sleep(Duration::from_millis(100));
         }
     };
-    let big = [&b"POST / HTTP/1.1\r\nHost: x\r\nContent-Length: 10000000\r\n\r\n"[..], &vec![b'b'; 8_500_000]].concat();
-    let mut held = Vec::new();
-    for _ in 0..16 {
-        let mut c = TcpStream::connect(("127.0.0.1", port)).unwrap();
-        c.write_all(&big).unwrap();
-        held.push(c);
-    }
+    let hold = |count: usize, len: usize| -> Vec<TcpStream> {
+        let req = [format!("POST / HTTP/1.1\r\nHost: x\r\nContent-Length: {}\r\n\r\n", len + 9).as_bytes(), &vec![b'b'; len]].concat();
+        let one = |_| {
+            let mut c = TcpStream::connect(("127.0.0.1", port)).unwrap();
+            c.write_all(&req).unwrap();
+            c
+        };
+        (0..count).map(one).collect()
+    };
+    // Katta tanalar diskda: xotira bo'sh qoladi.
+    let big = hold(16, 8_500_000);
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(send(mid.as_bytes(), all).starts_with("HTTP/1.1 200 "));
+    drop(big);
+    // Har biri 1 MiB bufer egallaydi, hammasi 256 MiB.
+    let held = hold(256, 1_000_000);
     until("HTTP/1.1 503 ");
     assert!(send(post.as_bytes(), all).starts_with("HTTP/1.1 200 "));
     drop(held);
@@ -956,6 +965,169 @@ fn web_socket() {
     let log = stop.join().unwrap();
     assert!(log.contains("xato: WS /live/c: maxfiy sabab") && log.contains("tranzaksiyani yopmadi"), "{log}");
     assert!(!log.contains("Sanitizer") && !log.contains("runtime error"), "{log}");
+}
+
+/// Oqimli javob, SSE, diskka yig'iladigan katta tana va gzip.
+#[test]
+fn web_flow() {
+    let d = temp("flow");
+    std::fs::create_dir_all(d.join("public")).unwrap();
+    let js = "let salom = 'dunyo';\n".repeat(500);
+    std::fs::write(d.join("public/a.js"), &js).unwrap();
+    let exe = site_exe("flow.rv", &d);
+    let s = Site::start(&exe, &d, "detect_leaks=0");
+    let open = |path: &str| {
+        let mut c = TcpStream::connect(("127.0.0.1", s.port)).unwrap();
+        c.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+        c.write_all(format!("GET {path} HTTP/1.1\r\nHost: x.uz\r\n\r\n").as_bytes()).unwrap();
+        BufReader::new(c)
+    };
+    // Bo'laklarni yig'adi. Ikkinchisi: oxirgi bo'lak kelganmi.
+    let body = |r: &str| {
+        let (head, mut b) = r.split_once("\r\n\r\n").unwrap();
+        assert!(head.contains("Transfer-Encoding: chunked") && !head.contains("Content-Length"), "{head}");
+        let mut out = String::new();
+        loop {
+            let Some((n, rest)) = b.split_once("\r\n") else { return (out, false) };
+            let n = usize::from_str_radix(n, 16).unwrap();
+            if n == 0 {
+                assert_eq!(rest, "\r\n");
+                return (out, true);
+            }
+            out += &rest[..n];
+            b = rest[n..].strip_prefix("\r\n").unwrap();
+        }
+    };
+
+    // Oqim: tartib, bo'sh bo'lak, xato va panic'da oxirgi bo'lak yo'q, HTTP/1.0, HEAD, middleware.
+    let r = s.expect("GET /rows/3", "", 200, &["Content-Type: text/csv", "nosniff", "Connection: close", "X-Request-Id: "]);
+    assert_eq!(body(&r), ("0,x\n1,x\n2,x\n".into(), true));
+    let (text, done) = body(&s.expect("GET /rows/300?len=50000", "", 200, &[]));
+    assert!(done && text.len() > 15_000_000 && text.lines().enumerate().all(|(i, l)| l.len() > 50_000 && l.starts_with(&format!("{i},"))));
+    assert_eq!(body(&s.expect("GET /rows/2?err=1", "", 200, &[])), ("0,x\n1,x\n".into(), false));
+    assert_eq!(body(&s.expect("GET /rows/2?panic=1", "", 200, &[])), ("0,x\n1,x\n".into(), false));
+    let r = s.expect("HEAD /rows/3", "", 200, &["Content-Type: text/csv"]);
+    assert!(r.ends_with("\r\n\r\n"), "{r}");
+    s.expect("GET /secret/rows/3", "", 403, &[]);
+    s.expect("GET /secret/rows/3\nX-Key: kalit", "", 200, &[]);
+    let old = |path: &str| {
+        let mut c = TcpStream::connect(("127.0.0.1", s.port)).unwrap();
+        c.write_all(format!("GET {path} HTTP/1.0\r\n\r\n").as_bytes()).unwrap();
+        let mut out = String::new();
+        let r = c.read_to_string(&mut out);
+        (out, r.is_ok())
+    };
+    let (r, clean) = old("/rows/2");
+    assert!(clean && !r.contains("chunked") && r.ends_with("\r\n\r\n0,x\n1,x\n"), "{r}");
+    assert!(!old("/rows/2?err=1").1);
+
+    // SSE: nomli xabar, mavzu, ko'p qatorli matn.
+    let line = |c: &mut BufReader<TcpStream>| {
+        let mut l = String::new();
+        c.read_line(&mut l).unwrap();
+        l
+    };
+    let until = |c: &mut BufReader<TcpStream>, want: &str| loop {
+        let l = line(c);
+        assert!(!l.is_empty(), "`{want}` kelmadi");
+        if l == want { return; }
+    };
+    let mut a = open("/live/a");
+    for want in ["Content-Type: text/event-stream; charset=utf-8\r\n", "Cache-Control: no-store\r\n", "X-Accel-Buffering: no\r\n"] {
+        let mut h = open("/live/h");
+        until(&mut h, want);
+    }
+    for want in ["id: 7\n", "event: boshlanish\n", "data: bir\n", "data: ikki\n", "\n"] { until(&mut a, want); }
+    s.expect("POST /say/a", "x\r\ny\rz", 200, &[]);
+    for want in ["data: x\n", "data: y\n", "data: z\n", "\n"] { until(&mut a, want); }
+
+    // Ketgan mijoz darrov seziladi, joyi bo'shaydi.
+    let mut gone = open("/live/ketdi");
+    until(&mut gone, "data: ikki\n");
+    drop(a);
+    until(&mut gone, "data: a\n");
+    let mut t = open("/ticks");
+    until(&mut t, "data: tik\n");
+    drop(t);
+    until(&mut gone, "data: tiklar\n");
+    let all: Vec<_> = (0..3).map(|_| { let mut c = open("/live/b"); until(&mut c, "data: ikki\n"); c }).collect();
+    s.expect("GET /live/b", "", 503, &[]);
+    drop(all);
+    for _ in 0..3 { until(&mut gone, "data: b\n"); }
+
+    // Katta fayl: max_body dan katta, lekin max_upload ichida. Oddiy tana esa max_body da to'xtaydi.
+    let data: Vec<u8> = b"\x89PNG\r\n\x1a\n".iter().copied().chain((0..20_000_000u32).map(|i| (i.wrapping_mul(2654435761) >> 13) as u8)).collect();
+    let form = |data: &[u8]| [b"--B\r\nContent-Disposition: form-data; name=\"f\"; filename=\"a.bin\"\r\n\r\n", data, b"\r\n--B--\r\n"].concat();
+    let up = "POST /upload\nContent-Type: multipart/form-data; boundary=B";
+    let name = |r: &str| r.split("\"name\":\"").nth(1).unwrap_or_else(|| panic!("{r}")).split('"').next().unwrap().to_string();
+    let tail: String = data[data.len() - 4..].iter().map(|b| format!("{b:02x}")).collect();
+    std::thread::scope(|t| {
+        for _ in 0..4 {
+            t.spawn(|| {
+                let r = s.ask(up, &form(&data));
+                assert!(r.contains(&format!("{{\"size\":{},\"kind\":\"image/png\",\"tail\":\"{tail}\",\"past\":0,", data.len())), "{r}");
+                assert!(std::fs::read(d.join("uploads").join(name(&r))).unwrap() == data);
+            });
+        }
+    });
+    // Bo'laklab kelgan tana ham diskda yig'iladi, ortidan kelgan so'rov yo'qolmaydi.
+    let mut c = TcpStream::connect(("127.0.0.1", s.port)).unwrap();
+    c.write_all(b"POST /upload HTTP/1.1\r\nHost: x\r\nContent-Type: multipart/form-data; boundary=B\r\nTransfer-Encoding: chunked\r\n\r\n").unwrap();
+    for part in form(&data).chunks(777_777) {
+        c.write_all(&[format!("{:x}\r\n", part.len()).as_bytes(), part, b"\r\n"].concat()).unwrap();
+    }
+    c.write_all(b"0\r\n\r\nGET /rows/1 HTTP/1.1\r\nHost: x\r\n\r\n").unwrap();
+    let mut out = String::new();
+    c.read_to_string(&mut out).unwrap();
+    assert!(out.ends_with("0,x\n\r\n0\r\n\r\n"), "{out}");
+    assert!(std::fs::read(d.join("uploads").join(name(&out))).unwrap() == data);
+    s.expect("POST /size", &"a".repeat(2 << 20), 200, &["\r\n\r\n2097152"]);
+    for (kind, n) in [("text/plain", (2 << 20) + 1), ("multipart/form-data; boundary=B", (64 << 20) + 1)] {
+        let mut c = TcpStream::connect(("127.0.0.1", s.port)).unwrap();
+        c.write_all(format!("POST /size HTTP/1.1\r\nHost: x\r\nContent-Type: {kind}\r\nContent-Length: {n}\r\n\r\n").as_bytes()).unwrap();
+        let mut b = [0; 12];
+        c.read_exact(&mut b).unwrap();
+        assert_eq!(&b, b"HTTP/1.1 413");
+    }
+
+    // gzip: kelishuv, cookie'li so'rov, rasm, statik fayl va uning ETag'i.
+    let gz = "\nAccept-Encoding: br, gzip;q=0.5";
+    let coded = "Content-Encoding: gzip";
+    for (head, want) in [(format!("GET /big{gz}"), true), (format!("GET /big{gz}\nAuthorization: Bearer x"), true), ("GET /big".into(), false),
+        ("GET /big\nAccept-Encoding: gzip;q=0.0, br".into(), false), (format!("GET /big{gz}\nCookie: a=1"), false), (format!("GET /big?cookie=1{gz}"), false),
+        (format!("GET /big?png=1{gz}"), false), (format!("GET /s/a.js{gz}"), true), (format!("GET /s/a.js{gz}\nCookie: a=1"), true),
+        (format!("GET /file{gz}"), false), (format!("GET /s/a.js{gz}\nRange: bytes=0-3"), false)] {
+        let r = s.ask(&head, b"");
+        assert_eq!(r.contains(coded), want, "{head}\n{r}");
+        assert_eq!(r.contains("Vary: Accept-Encoding"), !head.contains("png") && !head.contains("/file"), "{head}\n{r}");
+    }
+    for (path, want) in [("big", "salom dunyo ".repeat(1000)), ("s/a.js", js.clone()), ("s/a.js", js.clone())] {
+        let o = Command::new("curl").args(["-s", "--compressed", &format!("http://127.0.0.1:{}/{path}", s.port)]).output().unwrap();
+        assert!(o.stdout == want.as_bytes(), "{path}");
+    }
+    let tag = |r: &str| r.lines().find_map(|l| l.strip_prefix("ETag: ")).unwrap().to_string();
+    let (plain, packed) = (tag(&s.ask("GET /s/a.js", b"")), tag(&s.ask(&format!("GET /s/a.js{gz}"), b"")));
+    assert_ne!(plain, packed);
+    s.expect(&format!("GET /s/a.js{gz}\nIf-None-Match: {packed}"), "", 304, &[]);
+    s.expect(&format!("GET /s/a.js{gz}\nIf-None-Match: {plain}"), "", 200, &[coded]);
+    std::fs::write(d.join("public/a.js"), "x".repeat(5000)).unwrap();
+    let o = Command::new("curl").args(["-s", "--compressed", &format!("http://127.0.0.1:{}/s/a.js", s.port)]).output().unwrap();
+    assert_eq!(o.stdout, "x".repeat(5000).as_bytes());
+
+    // To'xtash: kutib turgan SSE yopiladi, boshlangan oqim oxirigacha yetadi.
+    let mut long = open("/rows/300?len=50000");
+    until(&mut long, "\r\n");
+    std::thread::scope(|t| {
+        let h = t.spawn(move || { let mut b = Vec::new(); long.read_to_end(&mut b).unwrap(); b });
+        let err = s.stop();
+        assert!(h.join().unwrap().ends_with(b"\r\n0\r\n\r\n"));
+        assert!(err.contains("GET /rows/2: maxfiy sabab"), "{err}");
+        assert!(!err.contains("Sanitizer") && !err.contains("runtime error"), "{err}");
+    });
+    let mut rest = String::new();
+    gone.read_to_string(&mut rest).unwrap();
+    assert!(rest.ends_with("0\r\n\r\n"), "{rest}");
+    std::fs::remove_dir_all(&d).unwrap();
 }
 
 /// `web` moduli: yo'llar, himoya, statik fayllar, formalar, yuklash, login, panic va buzilgan so'rovlar.

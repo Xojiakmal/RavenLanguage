@@ -1,4 +1,4 @@
-// WebSocket (RFC 6455) va mavzular. Har ulanish o'z oqimida ishlaydi: o'qish faqat o'sha oqimda kutadi,
+// WebSocket (RFC 6455), oqimli javoblar (Server-Sent Events ham) va mavzular. Har ulanish o'z oqimida ishlaydi: o'qish faqat o'sha oqimda kutadi,
 // yozish istalgan oqimdan, sig'magani navbatda turadi va uni ulanish egasi yuboradi.
 
 #include <poll.h>
@@ -16,7 +16,9 @@
 #define WS_LINGER 2000
 #define WS_BUCKETS 4096
 
-enum { WS_MORE, WS_TEXT = 1, WS_CLOSE = 8, WS_PING_OP, WS_PONG };
+enum { WS_MORE, WS_TEXT = 1, WS_RAW, WS_CLOSE = 8, WS_PING_OP, WS_PONG };
+// WS_BYTES: tanasi bo'laklab ketadigan javob, WS_EVENTS: shuning SSE ko'rinishi.
+enum { WS_SOCKET, WS_BYTES, WS_EVENTS };
 
 typedef struct Ws Ws;
 typedef struct WsTopic {
@@ -30,7 +32,9 @@ typedef struct WsTopic {
 struct Ws {
     WebApp* app;
     int64_t id, max;
-    int fd, ev, refs;
+    int fd, ev, refs, mode;
+    // Oqim: `chunked` HTTP/1.1 bo'laklari, `stop` server to'xtayapti.
+    bool chunked, stop;
     // Yozish tomoni. `closing`: Close yuborilgan, undan keyin hech narsa yozilmaydi.
     pthread_mutex_t mu;
     HtBuf out;
@@ -127,41 +131,78 @@ static void ws_flush(Ws* w) {
     }
 }
 
-// Bitta kadr yuboradi. `wait`: mijoz o'qib ulgurguncha kutadi, aks holda sekin mijoz uziladi.
-static void ws_put(Ws* w, int op, const char* p, size_t n, bool wait) {
-    char h[10] = {(char)(0x80 | op)};
+// Navbat `room` dan kichrayguncha kutadi. Mijoz WS_STALL davomida hech narsa o'qimasa, uziladi.
+static void ws_drain(Ws* w, size_t room) {
+    int64_t gone = w->gone, until = ht_now() + WS_STALL;
+    while (!w->dead && w->out.len - w->sent > room) {
+        int64_t left = until - ht_now();
+        if (left <= 0) {
+            ws_kill(w);
+            break;
+        }
+        ws_unlock(&w->mu);
+        struct pollfd f = {.fd = w->fd, .events = POLLOUT};
+        poll(&f, 1, (int)left);
+        ws_lock(&w->mu);
+        ws_flush(w);
+        if (w->gone != gone) gone = w->gone, until = ht_now() + WS_STALL;
+    }
+}
+
+static void ws_event_line(HtBuf* b, const char* field, const char* p, size_t n) {
+    ht_add(b, field, strlen(field));
+    ht_add(b, p, n);
+    ht_add(b, "\n", 1);
+}
+// SSE xabari: har qator alohida `data:`, `\r` ham qator oxiri hisoblanadi.
+static void ws_event(HtBuf* b, const char* p, size_t n) {
+    for (const char* end = p + n;;) {
+        const char* q = p;
+        while (q < end && *q != '\n' && *q != '\r') q++;
+        ws_event_line(b, "data: ", p, (size_t)(q - p));
+        if (q == end) break;
+        p = q + (*q == '\r' && q + 1 < end && q[1] == '\n' ? 2 : 1);
+    }
+    ht_add(b, "\n", 1);
+}
+
+// Xabarni ulanish turiga mos ko'rinishda navbatga qo'yadi.
+static void ws_frame(Ws* w, int op, const char* p, size_t n) {
+    HtBuf b = {0};
+    char h[24] = {(char)(0x80 | op)};
     size_t nh = 2;
-    if (n < 126) {
+    if (w->mode) {
+        if (w->mode == WS_EVENTS && op == WS_TEXT) {
+            ws_event(&b, p, n);
+            p = b.p, n = b.len;
+        }
+        // Nol uzunlikdagi bo'lak javob tugaganini bildiradi.
+        nh = w->chunked && (n || op == WS_CLOSE) ? (size_t)snprintf(h, sizeof h, "%zx\r\n", n) : 0;
+    } else if (n < 126) {
         h[1] = (char)n;
     } else {
         nh = n < 65536 ? 4 : 10;
         h[1] = n < 65536 ? 126 : 127;
         for (size_t i = nh; i-- > 2;) h[i] = (char)(n >> 8 * (nh - 1 - i));
     }
+    ht_room(&w->out, nh + n + 2);
+    ht_add(&w->out, h, nh);
+    ht_add(&w->out, p, n);
+    if (w->mode && nh) ht_add(&w->out, "\r\n", 2);
+    free(b.p);
+}
+
+// Bitta kadr yuboradi. `wait`: mijoz o'qib ulgurguncha kutadi, aks holda sekin mijoz uziladi.
+static void ws_put(Ws* w, int op, const char* p, size_t n, bool wait) {
     ws_lock(&w->mu);
     if (!w->dead && !w->closing) {
         bool had = w->sent < w->out.len;
         w->closing = op == WS_CLOSE;
-        ht_room(&w->out, nh + n);
-        ht_add(&w->out, h, nh);
-        ht_add(&w->out, p, n);
+        ws_frame(w, op, p, n);
         // Navbat bor bo'lsa ham: handler band paytda uni boshqa hech kim bo'shatmaydi.
         ws_flush(w);
         if (!wait && had && w->out.len - w->sent > WS_QUEUE) ws_kill(w);
-        int64_t gone = w->gone, until = ht_now() + WS_STALL;
-        while (wait && !w->dead && w->out.len - w->sent > WS_ROOM) {
-            int64_t left = until - ht_now();
-            if (left <= 0) {
-                ws_kill(w);
-                break;
-            }
-            ws_unlock(&w->mu);
-            struct pollfd f = {.fd = w->fd, .events = POLLOUT};
-            poll(&f, 1, (int)left);
-            ws_lock(&w->mu);
-            ws_flush(w);
-            if (w->gone != gone) gone = w->gone, until = ht_now() + WS_STALL;
-        }
+        if (wait) ws_drain(w, WS_ROOM);
         if (w->dead || w->closing || w->sent < w->out.len) ws_wake(w);
     }
     ws_unlock(&w->mu);
@@ -202,6 +243,9 @@ static void ws_fail(Ws* w, int code) {
 
 // O'qilgan baytlardan navbatdagi xabarni yig'adi. Baytlar yetmasa, false.
 static bool ws_parse(Ws* w) {
+    // Oqim mijozi yozgani o'qib tashlanadi, faqat ketgani muhim.
+    if (w->mode) w->in.len = w->at = 0;
+    if (w->mode) return w->ended;
     while (!w->ready && !w->ended) {
         size_t have = w->in.len - w->at;
         if (have < 2) return false;
@@ -339,7 +383,7 @@ static RvStr* web_ws_text(void) {
 static bool web_ws_is_open(int64_t id) {
     Ws* w = ws_ref(id);
     if (!w) return false;
-    bool open = !ws_shut(w);
+    bool open = !ws_shut(w) && !__atomic_load_n(&w->stop, __ATOMIC_RELAXED);
     // Boshqa oqim `recv` da kutayotgan bo'lsa, u hammasini o'zi kuzatadi.
     rv_guard.hold++;
     if (open && pthread_mutex_trylock(&w->rd) == 0) {
@@ -487,8 +531,8 @@ static void ws_left(WebApp* a) {
     web_unlock();
 }
 
-// Ulanishni serverdan ajratib, 101 yuboradi. -1: ulanishlar to'lgan yoki server to'xtayapti, -2: mijoz ketgan.
-static int64_t web_ws_open(int64_t most, int64_t max) {
+// Ulanishni serverdan ajratib, `head` ni yuboradi. -1: ulanishlar to'lgan yoki server to'xtayapti, -2: mijoz ketgan.
+static int64_t ws_open(int mode, int64_t most, int64_t max, const char* head, int status) {
     WebApp* a = web_cur.app;
     web_lock();
     bool full = a->sockets >= most || a->stopping || ht_signal;
@@ -501,13 +545,6 @@ static int64_t web_ws_open(int64_t most, int64_t max) {
         web_cur.set = 0;
         return -1;
     }
-    WebHead* k = web_find("sec-websocket-key");
-    char key[61], accept[32], head[160];
-    int nk = snprintf(key, sizeof key, "%.24s258EAFA5-E914-47DA-95CA-C5AB0DC85B11", k->value);
-    uint8_t sha[20];
-    cr_sha1(key, (size_t)nk, sha);
-    accept[rv_b64(sha, 20, accept, false)] = 0;
-    int nh = snprintf(head, sizeof head, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: %s\r\n", accept);
     HtBuf rest = {0};
     int fd = ht_detach(a->ht, web_cur.t.id, &rest);
     if (fd < 0) {
@@ -516,11 +553,13 @@ static int64_t web_ws_open(int64_t most, int64_t max) {
         return -2;
     }
     Ws* w = rv_alloc(sizeof *w);
-    *w = (Ws){.app = a, .max = max, .fd = fd, .ev = ev, .refs = 1, .in = rest, .heard = ht_now()};
+    *w = (Ws){.app = a, .max = max, .fd = fd, .ev = ev, .refs = 1, .mode = mode, .in = rest, .heard = ht_now()};
+    w->chunked = mode && web_cur.t.in[web_cur.t.target + web_cur.t.target_len + 8] != '0';
     pthread_mutex_init(&w->mu, NULL);
     pthread_mutex_init(&w->rd, NULL);
-    ht_add(&w->out, head, (size_t)nh);
+    ht_add(&w->out, head, strlen(head));
     ht_add(&w->out, web_cur.out.p, web_cur.out.len);
+    if (w->chunked) ht_add(&w->out, "Transfer-Encoding: chunked\r\n", 28);
     ht_add(&w->out, "\r\n", 2);
     ws_flush(w);
     ws_lock(&ws_mu);
@@ -535,8 +574,114 @@ static int64_t web_ws_open(int64_t most, int64_t max) {
     w->id = (int64_t)ws_all[i].gen << 32 | i;
     int64_t id = w->id;
     ws_unlock(&ws_mu);
-    web_log(101);
+    web_log(status);
     return id;
+}
+
+static int64_t web_ws_open(int64_t most, int64_t max) {
+    WebHead* k = web_find("sec-websocket-key");
+    char key[61], accept[32], head[160];
+    int nk = snprintf(key, sizeof key, "%.24s258EAFA5-E914-47DA-95CA-C5AB0DC85B11", k->value);
+    uint8_t sha[20];
+    cr_sha1(key, (size_t)nk, sha);
+    accept[rv_b64(sha, 20, accept, false)] = 0;
+    snprintf(head, sizeof head, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: %s\r\n", accept);
+    return ws_open(WS_SOCKET, most, max, head, 101);
+}
+
+// ---- Oqimli javob ----
+
+// Ulanishsiz oqim (`App.call`): yozilgani shu yerda yig'iladi.
+#define WS_LOCAL (-1)
+static _Thread_local HtBuf ws_local;
+static _Thread_local int ws_local_mode, ws_local_left;
+
+static bool web_stream_local(void) { return web_cur.local; }
+static bool web_stream_bare(int64_t status) { return web_same(web_cur.t.in, web_cur.t.method_len, "HEAD") || status == 204 || status == 304; }
+static void web_stream_begin(bool events) {
+    free(ws_local.p);
+    ws_local = (HtBuf){0};
+    ws_local_mode = events ? WS_EVENTS : WS_BYTES;
+    ws_local_left = 1;
+}
+static RvStr* web_stream_end(void) {
+    RvStr* s = rv_str_of(ws_local.p ? ws_local.p : "", (int64_t)ws_local.len);
+    free(ws_local.p);
+    ws_local = (HtBuf){0};
+    return s;
+}
+
+static int64_t web_stream_open(int64_t status, bool events, int64_t most) {
+    web_common(false);
+    char head[200];
+    snprintf(head, sizeof head, "HTTP/1.1 %d %s\r\nDate: %s\r\nConnection: close\r\n", (int)status, ht_reason(status), ht_date());
+    int64_t id = ws_open(events ? WS_EVENTS : WS_BYTES, most, 0, head, (int)status);
+    Ws* w = id < 0 ? NULL : ws_ref(id);
+    if (!w) return id;
+    // Aloqasi jimgina uzilgan mijozni TCP o'zi payqaydi.
+    int ms = WS_PING * 2;
+    if (web_stream_bare(status)) w->chunked = false;
+    setsockopt(w->fd, IPPROTO_TCP, TCP_USER_TIMEOUT, &ms, sizeof ms);
+    ws_unref(w);
+    return id;
+}
+
+static void web_stream_put(int64_t id, RvStr* text, bool raw) {
+    if (!text->len && raw) return;
+    if (id == WS_LOCAL) {
+        if (!raw && ws_local_mode == WS_EVENTS) ws_event(&ws_local, text->data, (size_t)text->len);
+        else ht_add(&ws_local, text->data, (size_t)text->len);
+        return;
+    }
+    Ws* w = ws_ref(id);
+    if (!w) return;
+    ws_put(w, raw ? WS_RAW : WS_TEXT, text->data, (size_t)text->len, true);
+    ws_unref(w);
+}
+
+// Nom va raqamdagi qator oxirlari tushirib qoldiriladi: aks holda matn orqali soxta xabar qo'shsa bo'lardi.
+static void ws_event_word(HtBuf* b, const char* field, RvStr* s) {
+    if (!s->len) return;
+    ht_add(b, field, strlen(field));
+    for (int64_t i = 0; i < s->len; i++) {
+        if (s->data[i] != '\n' && s->data[i] != '\r' && s->data[i]) ht_add(b, s->data + i, 1);
+    }
+    ht_add(b, "\n", 1);
+}
+static void web_stream_event(int64_t id, RvStr* name, RvStr* text, RvStr* mark) {
+    HtBuf b = {0};
+    ws_event_word(&b, "id: ", mark);
+    ws_event_word(&b, "event: ", name);
+    ws_event(&b, text->data, (size_t)text->len);
+    if (id == WS_LOCAL) {
+        ht_add(&ws_local, b.p, b.len);
+    } else {
+        Ws* w = ws_ref(id);
+        if (w) ws_put(w, WS_RAW, b.p, b.len, true);
+        if (w) ws_unref(w);
+    }
+    free(b.p);
+}
+
+static bool web_stream_is_open(int64_t id) {
+    // `while out.is_open()` sikli testda bir marta aylanadi.
+    return id == WS_LOCAL ? ws_local_left-- > 0 : web_ws_is_open(id);
+}
+
+// Mijoz ketguncha yoki server to'xtaguncha kutadi, SSE ulanishini oradagi proksilar uzib qo'ymasligi uchun tirik saqlaydi.
+static void web_stream_wait(int64_t id) {
+    Ws* w = id == WS_LOCAL ? NULL : ws_ref(id);
+    if (!w) return;
+    ws_lock(&w->rd);
+    int64_t at = ht_now();
+    while (!ws_parse(w) && !ws_shut(w) && !__atomic_load_n(&w->stop, __ATOMIC_RELAXED)) {
+        ws_step(w, at + WS_PING - ht_now());
+        if (ht_now() < at + WS_PING) continue;
+        at = ht_now();
+        if (w->mode == WS_EVENTS) ws_put(w, WS_RAW, ": ping\n\n", 8, false);
+    }
+    ws_unlock(&w->rd);
+    ws_unref(w);
 }
 
 // Ulanish oqimi boshlandi.
@@ -549,7 +694,7 @@ static void web_ws_begin(int64_t id) {
 // Handler tugadi: qolgan xabarlar va Close yuboriladi, mijozning javobi biroz kutiladi.
 static void web_ws_end(int64_t id, int64_t code, RvStr* why) {
     int n = sq_abandon(false);
-    if (n) fputs("ogohlantirish: WebSocket tranzaksiyani yopmadi, u bekor qilindi\n", stderr);
+    if (n) fputs("ogohlantirish: WebSocket yoki oqim tranzaksiyani yopmadi, u bekor qilindi\n", stderr);
     Ws* w = ws_ref(id);
     ws_lock(&ws_mu);
     while (w->ntopics) {
@@ -558,16 +703,32 @@ static void web_ws_end(int64_t id, int64_t code, RvStr* why) {
     }
     ws_all[id & UINT32_MAX].w = NULL;
     ws_unlock(&ws_mu);
-    ws_bye(w, (int)code, why->data, (size_t)why->len);
+    if (w->mode) {
+        ws_lock(&w->mu);
+        if (code != 1000 && !w->dead) {
+            // Oxirgi bo'laksiz uziladi: mijoz javob chala qolganini biladi.
+            struct linger now = {.l_onoff = 1};
+            if (!w->chunked) setsockopt(w->fd, SOL_SOCKET, SO_LINGER, &now, sizeof now);
+            w->closing = true;
+        }
+        ws_unlock(&w->mu);
+        ws_put(w, WS_CLOSE, "", 0, false);
+        ws_lock(&w->mu);
+        ws_drain(w, 0);
+        ws_unlock(&w->mu);
+    } else {
+        ws_bye(w, (int)code, why->data, (size_t)why->len);
+    }
     ws_lock(&w->rd);
+    if (w->mode) w->ended = true;
     int64_t until = ht_now() + WS_LINGER;
-    bool cut = false;
+    bool cut = false, torn = w->mode && !w->chunked && code != 1000;
     for (;;) {
         ws_lock(&w->mu);
         bool left = w->sent < w->out.len, dead = w->dead;
         ws_unlock(&w->mu);
         int64_t ms = until - ht_now();
-        if (dead || ms <= 0 || (w->bye && !left)) break;
+        if (dead || torn || ms <= 0 || (w->bye && !left)) break;
         // Mijoz qoidani buzgan: qolgan baytlari tashlanadi, aks holda Close unga yetmay qolishi mumkin.
         if (w->ended) {
             w->in.len = w->at = 0;
@@ -588,7 +749,7 @@ static void web_ws_end(int64_t id, int64_t code, RvStr* why) {
     ws_left(a);
 }
 
-// Server to'xtayapti: hamma mijozga 1001, `recv` none qaytaradi.
+// Server to'xtayapti: hamma mijozga 1001, `recv` none qaytaradi. Oqim esa boshlagan javobini tugatib oladi.
 static void ws_stop_app(WebApp* a) {
     ws_lock(&ws_mu);
     int n = 0;
@@ -601,7 +762,12 @@ static void ws_stop_app(WebApp* a) {
     }
     ws_unlock(&ws_mu);
     for (int i = 0; i < n; i++) {
-        ws_bye(who[i], 1001, "", 0);
+        if (who[i]->mode) {
+            __atomic_store_n(&who[i]->stop, true, __ATOMIC_RELAXED);
+            ws_wake(who[i]);
+        } else {
+            ws_bye(who[i], 1001, "", 0);
+        }
         ws_unref(who[i]);
     }
     free(who);

@@ -6,6 +6,7 @@
 #include <netinet/tcp.h>
 #include <sys/epoll.h>
 #include <sys/eventfd.h>
+#include <sys/mman.h>
 #include <sys/resource.h>
 #include <sys/sendfile.h>
 #include <sys/socket.h>
@@ -30,6 +31,10 @@
 #define HT_BODY 300000
 #define HT_REPLY 600000
 #define HT_RECV 65536
+// Tana shundan katta bo'lsa, xotirada emas, vaqtinchalik faylda yig'iladi.
+#define HT_SPILL (1 << 20)
+// Hamma yuklanayotgan fayllar diskda egallaydigan eng ko'p joy.
+#define HT_MAX_DISK ((int64_t)4 << 30)
 
 // Oxirgi so'rov yoki javob bo'laklari: usul, manzil, sarlavhalar, tana, matn bo'lmagan tananing asl baytlari.
 static _Thread_local RvStr* ht_parts[5];
@@ -94,6 +99,8 @@ static RvStr* http_decode(RvStr* s, bool plus) {
 typedef struct {
     char* p;
     size_t len, cap;
+    // Vaqtinchalik fayl deskriptori + 1, 0: xotirada. Bunday bufer faqat `ht_grow` bilan o'sadi.
+    int file;
 } HtBuf;
 static void ht_room(HtBuf* b, size_t n) {
     if (b->cap - b->len >= n) return;
@@ -105,6 +112,56 @@ static void ht_add(HtBuf* b, const char* p, size_t n) {
     ht_room(b, n);
     memcpy(b->p + b->len, p, n);
     b->len += n;
+}
+
+static void ht_free(HtBuf* b) {
+    if (b->file) {
+        munmap(b->p, b->cap);
+        close(b->file - 1);
+    } else {
+        free(b->p);
+    }
+    *b = (HtBuf){0};
+}
+
+// Nomsiz fayl: dastur yiqilsa ham diskda qolmaydi.
+static int ht_temp(void) {
+    const char* dirs[] = {getenv("TMPDIR"), "/var/tmp", "/tmp"};
+    for (int i = 0; i < 3; i++) {
+        if (!dirs[i] || !*dirs[i]) continue;
+        int fd = open(dirs[i], O_TMPFILE | O_RDWR | O_CLOEXEC, 0600);
+        if (fd >= 0) return fd;
+        char name[4200];
+        if (snprintf(name, sizeof name, "%s/raven-XXXXXX", dirs[i]) >= (int)sizeof name) continue;
+        fd = mkostemp(name, O_CLOEXEC);
+        if (fd >= 0) {
+            unlink(name);
+            return fd;
+        }
+    }
+    return -1;
+}
+
+// Buferni faylga ko'chiradi yoki fayldagisini kengaytiradi. Joy oldindan band qilinadi: aks holda disk to'lganda
+// yozish SIGBUS bilan yiqiladi. Joy yetmasa, false.
+static bool ht_grow(HtBuf* b) {
+    size_t cap = b->cap + (b->cap < (64u << 20) ? b->cap : 64u << 20);
+    cap = (cap + 65535) & ~(size_t)65535;
+    int fd = b->file ? b->file - 1 : ht_temp();
+    if (fd < 0) return false;
+    void* p = posix_fallocate(fd, 0, (off_t)cap) ? MAP_FAILED
+              : b->file                          ? mremap(b->p, b->cap, cap, MREMAP_MAYMOVE)
+                                                 : mmap(NULL, cap, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    if (p == MAP_FAILED) {
+        if (!b->file) close(fd);
+        return false;
+    }
+    if (!b->file) {
+        memcpy(p, b->p, b->len);
+        free(b->p);
+    }
+    *b = (HtBuf){.p = p, .len = b->len, .cap = cap, .file = fd + 1};
+    return true;
 }
 
 // READ: so'rov o'qilmoqda. WORK: dastur javob tayyorlamoqda. WRITE: javob yuborilmoqda.
@@ -121,6 +178,8 @@ typedef struct {
     size_t sent;
     // Sarlavha tahlilidan keyin: `head` tana boshi, `body` uning tayyor qismi oxiri, `raw` o'qilmagan baytlar boshi.
     size_t scan, head, body, raw, left;
+    // Shu so'rov tanasiga ruxsat etilgan hajm.
+    int64_t max;
     int chunk;
     bool chunked, close, is_head, http10;
     int64_t start, deadline;
@@ -137,6 +196,7 @@ typedef struct {
 typedef struct {
     int64_t id;
     char* in;
+    bool disk;
     size_t cap, method_len, target, target_len, lines, head, body;
     char ip[INET6_ADDRSTRLEN];
 } HtReq;
@@ -153,7 +213,8 @@ typedef struct {
     bool closed, polling, paused, stopping;
     // `sending`: hozir qulfsiz javob yuborayotgan oqimlar.
     int waiting, live, sending;
-    int64_t max_body, mem, stop_at;
+    // `max_file`: faylli forma (`multipart/form-data`) hajmi. `mem`, `disk`: so'rovlar egallagan joy.
+    int64_t max_body, max_file, mem, disk, stop_at;
     int64_t swept;
     HtConn** conns;
     int64_t len;
@@ -231,7 +292,7 @@ static int64_t http_listen(RvStr* host, int64_t port) {
     // `sendfile` uzilgan ulanishda SIGPIPE yuboradi.
     signal(SIGPIPE, SIG_IGN);
     HtSrv* s = rv_alloc(sizeof *s);
-    *s = (HtSrv){.max_body = HT_MAX_BODY, .fd = fd, .ep = epoll_create1(EPOLL_CLOEXEC), .ev = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC)};
+    *s = (HtSrv){.max_body = HT_MAX_BODY, .max_file = HT_MAX_BODY, .fd = fd, .ep = epoll_create1(EPOLL_CLOEXEC), .ev = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC)};
     struct epoll_event el = {EPOLLIN, {.u64 = HT_LISTEN}}, ew = {EPOLLIN, {.u64 = HT_WAKE}};
     if (s->ep < 0 || s->ev < 0 || epoll_ctl(s->ep, EPOLL_CTL_ADD, fd, &el) != 0 || epoll_ctl(s->ep, EPOLL_CTL_ADD, s->ev, &ew) != 0) {
         rv_fail(where, strerror(errno));
@@ -272,6 +333,7 @@ static void ht_want(HtSrv* s, int64_t i, uint32_t events) {
 }
 
 static void ht_mem(HtSrv* s, int64_t n) { __atomic_add_fetch(&s->mem, n, __ATOMIC_RELAXED); }
+static void ht_disk(HtSrv* s, int64_t n) { __atomic_add_fetch(&s->disk, n, __ATOMIC_RELAXED); }
 
 static void ht_file(HtConn* c, int file) {
     if (c->file) close(c->file - 1);
@@ -282,8 +344,8 @@ static void ht_drop(HtSrv* s, int64_t i) {
     HtConn* c = s->conns[i];
     if (c->fd >= 0) close(c->fd);
     ht_file(c, 0);
-    ht_mem(s, -(int64_t)c->in.cap);
-    free(c->in.p);
+    (c->in.file ? ht_disk : ht_mem)(s, -(int64_t)c->in.cap);
+    ht_free(&c->in);
     free(c->out.p);
     *c = (HtConn){.fd = -1, .gen = c->gen + 1};
     s->free[s->nfree++] = i;
@@ -496,7 +558,7 @@ static void ht_bad(HtSrv* s, int64_t i, int status) {
 }
 
 // Sarlavhani tekshiradi. 0: joyida, aks holda xato kodi.
-static int ht_head(HtConn* c, char* p, size_t n, int64_t max) {
+static int ht_head(HtConn* c, char* p, size_t n, int64_t max, int64_t max_file) {
     char *end = p + n, *q = memmem(p, n, "\r\n", 2);
     if (memchr(p, 0, n)) return 400;
     char* a = memchr(p, ' ', (size_t)(q - p));
@@ -562,11 +624,14 @@ static int ht_head(HtConn* c, char* p, size_t n, int64_t max) {
             }
         } else if (ht_is(p, k, "expect")) {
             expect = ht_is(v, m, "100-continue");
+        } else if (m >= 19 && ht_is(p, k, "content-type") && !strncasecmp(v, "multipart/form-data", 19)) {
+            max = max_file;
         }
     }
     if (hosts > 1 || (hosts == 0 && !c->http10)) return 400;
     if (c->chunked && has_len) return 400;
     if (len > (uint64_t)max) return 413;
+    c->max = max;
     c->left = len;
     if (expect && !c->http10 && (c->chunked || len > 0) && c->in.len == c->head) {
         static const char go[] = "HTTP/1.1 100 Continue\r\n\r\n";
@@ -653,14 +718,14 @@ static void ht_parse(HtSrv* s, int64_t i) {
             return;
         }
         c->head = c->body = c->raw = n + 2;
-        int st = ht_head(c, c->in.p, n, s->max_body);
+        int st = ht_head(c, c->in.p, n, s->max_body, s->max_file);
         if (st) {
             ht_bad(s, i, st);
             return;
         }
     }
     if (c->chunked) {
-        int r = ht_chunks(c, (uint64_t)s->max_body);
+        int r = ht_chunks(c, (uint64_t)c->max);
         if (r > 1) ht_bad(s, i, r);
         if (r != 1) return;
     } else {
@@ -683,6 +748,37 @@ static void ht_parse(HtSrv* s, int64_t i) {
     q->p[(q->head + q->len++) % q->cap] = (int64_t)(c->gen & 0x7FFFFFFF) << 32 | i;
 }
 
+// Katta tananing navbatdagi bo'lagi. Diskka yozish sekin bo'lishi mumkin, shuning uchun qulfsiz: HT_SEND da bo'lgan
+// ulanishga boshqalar tegmaydi, `polling` esa tarmoqni ikkinchi oqim kuzatishiga yo'l qo'ymaydi.
+// Natija `recv` dagidek, -2: joy yetmadi, -3: server yopildi.
+static ssize_t ht_recv_disk(HtSrv* s, HtConn* c) {
+    size_t was = c->in.file ? c->in.cap : 0, mem = c->in.cap;
+    c->state = HT_SEND;
+    s->sending++;
+    s->polling = true;
+    if (s->waiting && s->ready.len) pthread_cond_signal(&s->cv);
+    ht_unlock(s);
+    rv_guard.hold++;
+    int64_t most = s->max_file * 2 > HT_MAX_DISK ? s->max_file * 2 : HT_MAX_DISK;
+    ssize_t n = -2;
+    if ((was && c->in.cap - c->in.len >= 4096) || (__atomic_load_n(&s->disk, __ATOMIC_RELAXED) < most && ht_grow(&c->in))) {
+        size_t room = c->in.cap - c->in.len;
+        n = recv(c->fd, c->in.p + c->in.len, room < HT_RECV ? room : HT_RECV, 0);
+    }
+    int e = errno;
+    rv_guard.hold--;
+    ht_lock(s);
+    if (!was && c->in.file) ht_mem(s, -(int64_t)mem);
+    if (c->in.file) ht_disk(s, (int64_t)(c->in.cap - was));
+    s->polling = false;
+    s->sending--;
+    c->state = HT_READ;
+    errno = e;
+    if (!s->closed) return n;
+    if (!s->sending) pthread_cond_signal(&s->sent);
+    return -3;
+}
+
 static void ht_read(HtSrv* s, int64_t i) {
     HtConn* c = s->conns[i];
     if (c->state == HT_WORK || c->state == HT_SEND) {
@@ -697,17 +793,26 @@ static void ht_read(HtSrv* s, int64_t i) {
         return;
     }
     if (c->state != HT_READ) return;
-    size_t cap = c->in.cap;
-    ht_room(&c->in, 4096);
-    if (c->in.cap != cap) ht_mem(s, (int64_t)(c->in.cap - cap));
-    int64_t most = s->max_body * 2 > HT_MAX_MEM ? s->max_body * 2 : HT_MAX_MEM;
-    if (c->in.cap > HT_SMALL && __atomic_load_n(&s->mem, __ATOMIC_RELAXED) > most) {
-        ht_bad(s, i, 503);
-        return;
+    ssize_t n;
+    if (c->in.file || (c->head && c->in.len > HT_SPILL)) {
+        n = ht_recv_disk(s, c);
+        if (n == -3) return;
+        if (n == -2) {
+            ht_bad(s, i, 503);
+            return;
+        }
+    } else {
+        size_t cap = c->in.cap;
+        ht_room(&c->in, 4096);
+        if (c->in.cap != cap) ht_mem(s, (int64_t)(c->in.cap - cap));
+        if (c->in.cap > HT_SMALL && __atomic_load_n(&s->mem, __ATOMIC_RELAXED) > HT_MAX_MEM) {
+            ht_bad(s, i, 503);
+            return;
+        }
+        // Ortiqcha o'qilgan qism keyingi so'rovlarniki va har javobda suriladi, shuning uchun u kichik bo'lishi kerak.
+        size_t room = c->in.cap - c->in.len;
+        n = recv(c->fd, c->in.p + c->in.len, room < HT_RECV ? room : HT_RECV, 0);
     }
-    // Ortiqcha o'qilgan qism keyingi so'rovlarniki va har javobda suriladi, shuning uchun u kichik bo'lishi kerak.
-    size_t room = c->in.cap - c->in.len;
-    ssize_t n = recv(c->fd, c->in.p + c->in.len, room < HT_RECV ? room : HT_RECV, 0);
     if (n < 0 && (errno == EAGAIN || errno == EINTR)) return;
     if (n <= 0) {
         ht_drop(s, i);
@@ -719,7 +824,9 @@ static void ht_read(HtSrv* s, int64_t i) {
     ht_parse(s, i);
     if (c->state != HT_READ) return;
     c->deadline = c->start + HT_HEAD;
-    if (c->head) c->deadline = now + HT_STALL < c->start + HT_BODY ? now + HT_STALL : c->start + HT_BODY;
+    // Katta faylga qo'shimcha vaqt: soniyasiga kamida 64 KB.
+    int64_t until = c->start + HT_BODY + (int64_t)(c->in.len >> 6);
+    if (c->head) c->deadline = now + HT_STALL < until ? now + HT_STALL : until;
 }
 
 static void ht_ip(const struct sockaddr_storage* sa, char* out) {
@@ -815,6 +922,7 @@ static void ht_poll(HtSrv* s) {
         if (es[k].events & EPOLLERR || (es[k].events & EPOLLHUP && c->state != HT_READ)) ht_drop(s, i);
         else if (es[k].events & EPOLLOUT && c->state == HT_WRITE) ht_flush(s, i);
         else if (es[k].events & (EPOLLIN | EPOLLHUP)) ht_read(s, i);
+        if (s->closed) return;
     }
     // Yangi ulanish shu to'plamdagi eski hodisaning raqamini olib qo'ymasligi uchun oxirida.
     if (fresh) ht_accept(s);
@@ -920,6 +1028,8 @@ static bool ht_take(HtSrv* s, HtReq* t) {
     ht_mem(s, (int64_t)rest.cap);
     t->in = c->in.p;
     t->cap = c->in.cap;
+    t->disk = c->in.file;
+    if (t->disk) close(c->in.file - 1);
     t->method_len = c->method_len;
     t->target = c->target;
     t->target_len = c->target_len;
@@ -933,9 +1043,11 @@ static bool ht_take(HtSrv* s, HtReq* t) {
     return true;
 }
 static void ht_done(HtSrv* s, HtReq* t) {
-    ht_mem(s, -(int64_t)t->cap);
-    free(t->in);
+    (t->disk ? ht_disk : ht_mem)(s, -(int64_t)t->cap);
+    if (t->disk) munmap(t->in, t->cap);
+    else free(t->in);
     t->in = NULL;
+    t->disk = false;
     t->cap = 0;
 }
 

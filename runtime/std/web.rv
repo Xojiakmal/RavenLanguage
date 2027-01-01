@@ -1,4 +1,5 @@
 // Veb-framework: yo'llar, middleware, formalar, statik fayllar, kirish va fayl yuklash.
+import bytes
 import crypto
 import http
 import json as js
@@ -18,12 +19,12 @@ extern "Raven" "raven/web.h" {
     fn _dir(app: int, path: str) -> int
     fn _allow_origin(app: int, site: str) -> bool
     fn _trust(app: int, net: str) -> bool
-    fn _options(app: int, log_json: bool, metrics: bool, csp: str, hsts: int) -> bool
+    fn _options(app: int, log_json: bool, metrics: bool, gzip: bool, csp: str, hsts: int) -> bool
     fn _request_id() -> str
     fn _nonce() -> str
     fn _metrics() -> str
     fn _prefix_ok(prefix: str) -> bool
-    fn _start(app: int, host: str, port: int, workers: int, max_body: int, log: bool) -> bool
+    fn _start(app: int, host: str, port: int, workers: int, max_body: int, max_upload: int, log: bool) -> bool
     fn _port(app: int) -> int
     fn _signals(app: int) -> void
     fn _worker_end(app: int) -> void
@@ -63,6 +64,8 @@ extern "Raven" "raven/web.h" {
     fn _upload_type(i: int) -> str
     fn _upload_size(i: int) -> int
     fn _upload_text(id: int, i: int) -> str
+    fn _upload_part(id: int, i: int, from: int, len: int) -> str
+    fn _sniff(data: str) -> str
     fn _upload_save(id: int, i: int, dir: str, ext: str) -> str
     fn _limit(key: str, n: int, secs: int) -> bool
     fn _keep_note(key: str, value: str) -> void
@@ -87,6 +90,15 @@ extern "Raven" "raven/socket.h" {
     fn _ws_close(id: int) -> void
     fn _ws_begin(id: int) -> void
     fn _ws_end(id: int, code: int, why: str) -> void
+    fn _stream_local() -> bool
+    fn _stream_bare(status: int) -> bool
+    fn _stream_begin(events: bool) -> void
+    fn _stream_end() -> str
+    fn _stream_open(status: int, events: bool, most: int) -> int
+    fn _stream_put(id: int, text: str, raw: bool) -> void
+    fn _stream_event(id: int, name: str, text: str, mark: str) -> void
+    fn _stream_is_open(id: int) -> bool
+    fn _stream_wait(id: int) -> void
 }
 
 fn _check[T](value: T) -> Result[T] {
@@ -256,6 +268,18 @@ fn Req.files(self, name: str) -> Result[List[File]] {
 
 fn File.text(self) -> Result[str] { return _check(_upload_text(self._req, self._at)) }
 
+// `from` dan boshlab ko'pi bilan `len` bayt: katta faylni bo'laklab o'qish uchun. Fayl tugagan bo'lsa, bo'sh.
+fn File.slice(self, from: int, len: int) -> bytes.Bytes {
+    let raw = _upload_part(self._req, self._at, from, len)
+    return bytes.Bytes(len: raw.len, _raw: raw)
+}
+
+// Turi, tarkibiga qarab: "image/png". Mijoz yozgan `type` va nomga ishonib bo'lmaydi. Tanilmasa, bo'sh.
+fn File.kind(self) -> str { return kind(self.slice(0, 32)) }
+
+// Fayl turi uning birinchi baytlaridan.
+fn kind(data: bytes.Bytes) -> str { return _sniff(data._raw) }
+
 // Papkaga tasodifiy nom bilan saqlaydi va o'sha nomni qaytaradi. Kengaytma ro'yxatda bo'lmasa, 400.
 fn File.save(self, dir: str, allowed: List[str]) -> Result[str] {
     let name = self.name.lower()
@@ -274,9 +298,10 @@ struct Reply {
     headers: Map[str, str]
     body: str
     _cookies: List[str]
-    // Tana o'rnidagi fayl. `_kind`: 0 matn, 1 `_path`, 2 statik papkadan ochilgan.
+    // Tana o'rnidagi fayl. `_kind`: 0 matn, 1 `_path`, 2 statik papkadan ochilgan, 3 WebSocket, 4 oqim, 5 SSE.
     _kind: int
     _path: str
+    _run: Option[fn(Stream) -> Result[void]] = none
 }
 
 fn _reply(status: int, type: str, body: str) -> Result[Reply] {
@@ -317,6 +342,18 @@ fn redirect(to: str) -> Result[Reply] {
 fn file(path: str) -> Result[Reply] {
     if not _file_ok(path) { return fail(404, "Topilmadi") }
     return ok(Reply(status: 200, headers: {}, body: "", _cookies: [], _kind: 1, _path: path))
+}
+
+// Tanasi tayyor bo'lgani sari yuboriladigan javob: `web.stream("text/csv", fn(out: web.Stream) -> Result[void] {...})`.
+// `run` o'z oqimida, so'rov tugagandan keyin ishlaydi. U xato qaytarsa, mijoz javob chala qolganini biladi.
+fn stream(type: str, run: fn(Stream) -> Result[void]) -> Result[Reply] {
+    return ok(Reply(status: 200, headers: {"Content-Type": type}, body: "", _cookies: [], _kind: 4, _path: "", _run: some(run)))
+}
+
+// Server-Sent Events: brauzer `new EventSource("/yo'l")` bilan ulanadi va uzilsa, o'zi qayta ulanadi.
+fn events(run: fn(Stream) -> Result[void]) -> Result[Reply] {
+    let headers = {"Content-Type": "text/event-stream; charset=utf-8", "Cache-Control": "no-store", "X-Accel-Buffering": "no"}
+    return ok(Reply(status: 200, headers: headers, body: "", _cookies: [], _kind: 5, _path: "", _run: some(run)))
 }
 
 // Cookie qo'yadi. `days` 0 bo'lsa, brauzer yopilguncha saqlanadi, manfiy bo'lsa, o'chiriladi.
@@ -389,12 +426,16 @@ struct App[S] {
     workers: int
     // So'rov tanasining eng katta hajmi, bayt.
     max_body: int
+    // Faylli formaning eng katta hajmi, bayt. 0: `max_body` bilan bir xil. Katta tana xotirada emas, diskda yig'iladi.
+    max_upload: int
     log: bool
+    // Matnli javoblarni siqadi. Cookie'li so'rovning javobi siqilmaydi: hajmidan maxfiy qismini topib olish mumkin.
+    gzip: bool
     // Boshqa saytlardan so'rov yuborishi mumkin bo'lgan manzillar: ["https://sayt.uz"].
     cors: List[str]
     // `X-Forwarded-*` sarlavhalariga ishoniladigan proksilar.
     proxies: List[str]
-    // Bir vaqtda ochiq WebSocket'lar soni va bitta xabarning eng katta hajmi, bayt.
+    // Bir vaqtda ochiq WebSocket va oqimlar soni va bitta xabarning eng katta hajmi, bayt.
     max_sockets: int
     max_message: int
     // Har log qatori bitta JSON obyekt: log yig'uvchi dasturlar uchun.
@@ -421,7 +462,9 @@ fn app[S](state: S) -> App[S] {
         host: "127.0.0.1",
         workers: max(16, 4 * __cpus()),
         max_body: 10 * 1024 * 1024,
+        max_upload: 0,
         log: true,
+        gzip: true,
         cors: [],
         proxies: ["127.0.0.1", "::1"],
         max_sockets: 1000,
@@ -498,13 +541,13 @@ fn App[S].start(self, port: int) -> Result[void] {
     for site in self.cors { _check(_allow_origin(self._id, site))? }
     for net in self.proxies { _check(_trust(self._id, net))? }
     self._set()?
-    _check(_start(self._id, self.host, port, self.workers, self.max_body, self.log))?
+    _check(_start(self._id, self.host, port, self.workers, self.max_body, self.max_upload, self.log))?
     for i in 0..self.workers { spawn _worker(self) }
     return ok()
 }
 
 fn App[S]._set(self) -> Result[void] {
-    _check(_options(self._id, self.log_json, self.metrics, self.csp, self.hsts))?
+    _check(_options(self._id, self.log_json, self.metrics, self.gzip, self.csp, self.hsts))?
     return ok()
 }
 
@@ -581,7 +624,7 @@ fn _serve[S](app: App[S], r: Req) {
         some(x) => {
             match x {
                 ok(rep) => {
-                    if not _finish(r, rep) { _fail(app, r, Error(message: "Topilmadi", code: 404)) }
+                    if not _finish(app, r, rep) { _fail(app, r, Error(message: "Topilmadi", code: 404)) }
                 }
                 err(e) => { _fail(app, r, e) }
             }
@@ -602,7 +645,7 @@ fn _fail[S](app: App[S], r: Req, e: Error) {
                 some(x) => {
                     match x {
                         ok(rep) => {
-                            if _finish(r, rep) { return }
+                            if _finish(app, r, rep) { return }
                         }
                         err(bad) => { _log_error("on_error: {bad.message}") }
                     }
@@ -614,7 +657,7 @@ fn _fail[S](app: App[S], r: Req, e: Error) {
     }
     let plain = if _wants_html() { html(code, _error_page(code, text)) } else { json(code, {"error": text}) }
     match plain {
-        ok(rep) => { _finish(r, rep) }
+        ok(rep) => { _finish(app, r, rep) }
         err(bad) => {}
     }
 }
@@ -670,19 +713,103 @@ fn _no_route[S](r: Req, s: S) -> Result[Reply] {
 }
 
 // Javobni yuboradi. Fayl shu orada yo'qolgan bo'lsa, false.
-fn _finish(r: Req, rep: Reply) -> bool {
+fn _finish[S](app: App[S], r: Req, rep: Reply) -> bool {
     if rep.status < 200 or rep.status > 599 {
         _log_error("javob kodi 200..599 bo'lishi kerak: {rep.status}")
         _send(500, "")
         return true
     }
-    if rep._kind != 0 and not _open(rep._path) { return false }
+    if (rep._kind == 1 or rep._kind == 2) and not _open(rep._path) { return false }
     for k, v in rep.headers { _header(k, v) }
     let secure = if r.https { "; Secure" } else { "" }
     for c in rep._cookies { _header("Set-Cookie", "{c}{secure}") }
     if rep.status == 405 or _kind() == 4 { _header("Allow", _part(6)) }
-    if rep._kind == 0 { _send(rep.status, rep.body) } else { _send_file(rep.status) }
+    match rep._run {
+        some(run) => { _stream(app, r, rep, run) }
+        none => {
+            if rep._kind == 0 { _send(rep.status, rep.body) } else { _send_file(rep.status) }
+        }
+    }
     return true
+}
+
+// ---- Oqimli javob ----
+
+// Ochiq javob. Nusxalari ham shu ulanishning o'zi, boshqa oqimga berish mumkin.
+struct Stream { _id: int }
+
+// Matnni o'zgartirmay yuboradi, mijoz o'qib ulgurguncha kutadi. Mijoz ketgan bo'lsa, hech narsa qilmaydi.
+fn Stream.write(self, text: str) { _stream_put(self._id, text, true) }
+
+fn Stream.write_bytes(self, data: bytes.Bytes) { _stream_put(self._id, data._raw, true) }
+
+// SSE xabari, brauzerdagi `onmessage` oladi.
+fn Stream.send(self, text: str) { _stream_put(self._id, text, false) }
+
+fn Stream.json(self, data: js.Json) { self.send(js.encode(data)) }
+
+// Nomli SSE xabari: `addEventListener(name, ...)`. `id` berilsa, qayta ulangan brauzer uni `Last-Event-ID` da qaytaradi.
+fn Stream.event(self, name: str, text: str, id: str) { _stream_event(self._id, name, text, id) }
+
+// Uzoq sikl uchun: mijoz ketgan yoki server to'xtayotgan bo'lsa, false. `App.call` da faqat birinchi marta true.
+fn Stream.is_open(self) -> bool { return _stream_is_open(self._id) }
+
+// Mijoz ketguncha yoki server to'xtaguncha kutadi: `out.join("chat")` dan keyin chaqiriladi.
+fn Stream.wait(self) { _stream_wait(self._id) }
+
+// Mavzuga qo'shiladi: `web.publish(topic, ...)` xabarlari SSE xabari bo'lib boradi.
+fn Stream.join(self, topic: str) { _ws_join(self._id, topic) }
+
+fn Stream.leave(self, topic: str) { _ws_leave(self._id, topic) }
+
+// Sarlavhalar allaqachon yozilgan. Joy yo'q bo'lsa, 503.
+fn _stream[S](app: App[S], r: Req, rep: Reply, run: fn(Stream) -> Result[void]) {
+    if _stream_local() {
+        _stream_begin(rep._kind == 5)
+        let wrong = if _stream_bare(rep.status) { "" } else { _run_stream(run, Stream(_id: -1)).or_else(_error()) }
+        let body = _stream_end()
+        if wrong != "" { _log_error(wrong) }
+        _send(if wrong == "" { rep.status } else { 500 }, if wrong == "" { body } else { "" })
+        return
+    }
+    let id = _stream_open(rep.status, rep._kind == 5, app.max_sockets)
+    if id == -1 { _fail(app, r, Error(message: "Ulanishlar juda ko'p", code: 503)) }
+    if id < 0 { return }
+    // `HEAD` ga faqat sarlavhalar.
+    let nothing = fn(out: Stream) -> Result[void] { return ok() }
+    if not _start_stream(if _stream_bare(rep.status) { nothing } else { run }, r, id) {
+        _log_error(_error())
+        _ws_end(id, 1011, "")
+    }
+}
+
+fn _start_stream(run: fn(Stream) -> Result[void], r: Req, id: int) -> bool {
+    if _guard() {
+        spawn _streaming(run, r.method, r.path, id)
+        _unguard()
+        return true
+    }
+    return false
+}
+
+fn _streaming(run: fn(Stream) -> Result[void], method: str, path: str, id: int) {
+    _ws_begin(id)
+    let wrong = _run_stream(run, Stream(_id: id)).or_else(_error())
+    if wrong != "" { _log_at(method, path, wrong) }
+    _ws_end(id, if wrong == "" { 1000 } else { 1011 }, "")
+}
+
+// Xato matni yoki bo'sh satr. Panic bo'lsa, none.
+fn _run_stream(run: fn(Stream) -> Result[void], out: Stream) -> Option[str] {
+    if _guard() {
+        let text = match run(out) {
+            ok() => ""
+            err(e) => if e.message == "" { "xato" } else { e.message }
+        }
+        _unguard()
+        return some(text)
+    }
+    return none
 }
 
 // ---- WebSocket ----
@@ -733,7 +860,7 @@ fn _serve_socket[S](app: App[S], r: Req) {
                             some(p) => { _open_socket(app, p, rep) }
                             none => {}
                         }
-                    } else if not _finish(r, rep) {
+                    } else if not _finish(app, r, rep) {
                         _fail(app, r, Error(message: "Topilmadi", code: 404))
                     }
                 }

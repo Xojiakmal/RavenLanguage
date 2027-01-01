@@ -1,0 +1,85 @@
+// Oqimli javob, Server-Sent Events, katta yuklash va siqish.
+import os
+import web
+
+fn rows(r: web.Req, s: int) -> Result[web.Reply] {
+    let n = r.int("n")?
+    let line = "x".repeat(r.query.get_or("len", "1").to_int().or_else(1))
+    return web.stream("text/csv", fn(out: web.Stream) -> Result[void] {
+        out.write("")
+        for i in 0..n { out.write("{i},{line}\n") }
+        let xs = [1]
+        if r.query.has("panic") { out.write("{xs[n]}") }
+        if r.query.has("err") { return err("maxfiy sabab") }
+        return ok()
+    })
+}
+
+fn live(r: web.Req, s: int) -> Result[web.Reply] {
+    let topic = r.params["topic"]
+    return web.events(fn(out: web.Stream) -> Result[void] {
+        out.join(topic)
+        out.event("bosh\nlanish", "bir\nikki", "7")
+        out.wait()
+        web.publish("ketdi", topic)
+        return ok()
+    })
+}
+
+fn ticks(r: web.Req, s: int) -> Result[web.Reply] {
+    return web.events(fn(out: web.Stream) -> Result[void] {
+        while out.is_open() {
+            out.send("tik")
+            os.sleep(0.02)
+        }
+        web.publish("ketdi", "tiklar")
+        return ok()
+    })
+}
+
+fn say(r: web.Req, s: int) -> Result[web.Reply] {
+    web.publish(r.params["topic"], r.body)
+    return web.text(200, "")
+}
+
+fn upload(r: web.Req, s: int) -> Result[web.Reply] {
+    let f = r.file("f")?
+    let tail = f.slice(f.size - 4, 100)
+    let name = f.save("uploads", [".bin"])?
+    return web.json(200, {"size": f.size, "kind": f.kind(), "tail": tail.hex(), "past": f.slice(f.size, 5).len, "name": name})
+}
+
+fn size(r: web.Req, s: int) -> Result[web.Reply] { return web.text(200, "{r.body.len}") }
+
+fn big(r: web.Req, s: int) -> Result[web.Reply] {
+    var rep = web.text(200, "salom dunyo ".repeat(1000))?
+    if r.query.has("cookie") { rep.cookie("a", "b", 1) }
+    if r.query.has("png") { rep.headers["Content-Type"] = "image/png" }
+    return ok(rep)
+}
+
+fn file(r: web.Req, s: int) -> Result[web.Reply] { return web.file("public/a.js") }
+
+fn guard(r: web.Req, s: int, next: web.Next[int]) -> Result[web.Reply] {
+    if r.header("X-Key").or_else("") != "kalit" { return web.fail(403, "Ruxsat yo'q") }
+    return next.run(r, s)
+}
+
+fn main() -> Result[void] {
+    var app = web.app(0)
+    app.max_sockets = 4
+    app.max_body = 2 * 1024 * 1024
+    app.max_upload = 64 * 1024 * 1024
+    app.use_at("/secret", guard)
+    app.get("/rows/:n", rows)
+    app.get("/secret/rows/:n", rows)
+    app.get("/live/:topic", live)
+    app.get("/ticks", ticks)
+    app.post("/say/:topic", say)
+    app.post("/upload", upload)
+    app.post("/size", size)
+    app.get("/big", big)
+    app.get("/file", file)
+    app.static("/s", "public")?
+    return app.run(0)
+}

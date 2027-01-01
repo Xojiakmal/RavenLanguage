@@ -72,7 +72,7 @@ typedef struct {
     int ndirs;
     char **cors, **proxies;
     int ncors, nproxies;
-    bool cors_any, log, log_json, metrics, dev;
+    bool cors_any, log, log_json, metrics, dev, gzip;
     // `Content-Security-Policy` qiymati, yo'q bo'lsa NULL. `hsts`: soniya.
     char* csp;
     int64_t hsts;
@@ -245,7 +245,7 @@ static bool web_route(int64_t id, RvStr* method, RvStr* path, int64_t kind, int6
 }
 
 // Start'dan keyin ham, portsiz so'rovda ham bir xil sozlamalar.
-static bool web_options(int64_t id, bool log_json, bool metrics, RvStr* csp, int64_t hsts) {
+static bool web_options(int64_t id, bool log_json, bool metrics, bool gzip, RvStr* csp, int64_t hsts) {
     WebApp* a = web_app_of(id);
     for (int64_t i = 0; i < csp->len; i++) {
         uint8_t c = (uint8_t)csp->data[i];
@@ -257,6 +257,7 @@ static bool web_options(int64_t id, bool log_json, bool metrics, RvStr* csp, int
     if (!a->ht) {
         a->log_json = log_json;
         a->metrics = metrics;
+        a->gzip = gzip;
         a->hsts = hsts;
         if (strcmp(a->csp ? a->csp : "", csp->data)) {
             free(a->csp);
@@ -342,7 +343,7 @@ static void web_on_signal(int sig) {
     errno = e;
 }
 
-static bool web_start(int64_t id, RvStr* host, int64_t port, int64_t workers, int64_t max_body, bool log) {
+static bool web_start(int64_t id, RvStr* host, int64_t port, int64_t workers, int64_t max_body, int64_t max_upload, bool log) {
     WebApp* a = web_app_of(id);
     if (web_running(a)) return false;
     // Har WebSocket ikkita deskriptor oladi, odatdagi chegara esa 1024.
@@ -358,6 +359,7 @@ static bool web_start(int64_t id, RvStr* host, int64_t port, int64_t workers, in
     web_lock();
     a->ht = ht_srv(srv);
     a->ht->max_body = max_body;
+    a->ht->max_file = max_upload > 0 ? max_upload : max_body;
     a->workers = (int)workers;
     web_unlock();
     return true;
@@ -397,6 +399,134 @@ static void web_stop(int64_t id) {
     // Tarmoqni hech kim kuzatmayotgan bo'lsa ham kutayotganlar uyg'onadi.
     pthread_cond_broadcast(&a->ht->cv);
     ht_unlock(a->ht);
+}
+
+// ---- Siqish (zlib) ----
+
+// Kichik javob siqilsa, foydasi sarlavhasiga yetmaydi, katta fayl esa ishchini uzoq band qiladi.
+#define GZ_MIN 1024
+#define GZ_MAX (8 << 20)
+#define GZ_CACHE (64 << 20)
+#define GZ_SLOTS 256
+
+// `z_stream`: zlib.h kerak bo'lmasligi uchun. Tuzilishi 1.x da o'zgarmaydi, zlib uni hajmi bilan tekshiradi.
+typedef struct {
+    const uint8_t* in;
+    unsigned nin;
+    unsigned long allin;
+    uint8_t* out;
+    unsigned nout;
+    unsigned long allout;
+    const char* msg;
+    void *state, *alloc, *release, *opaque;
+    int type;
+    unsigned long adler, reserved;
+} GzStream;
+static struct {
+    int (*init)(GzStream*, int, int, int, int, int, const char*, int);
+    int (*reset)(GzStream*);
+    int (*run)(GzStream*, int);
+    int (*end)(GzStream*);
+} gz;
+static pthread_once_t gz_once = PTHREAD_ONCE_INIT;
+static void gz_load(void) {
+    void* h = dlopen("libz.so.1", RTLD_NOW | RTLD_LOCAL);
+    if (!h) return;
+    *(void**)&gz.reset = dlsym(h, "deflateReset");
+    *(void**)&gz.run = dlsym(h, "deflate");
+    *(void**)&gz.end = dlsym(h, "deflateEnd");
+    if (gz.reset && gz.run && gz.end) *(void**)&gz.init = dlsym(h, "deflateInit2_");
+}
+// Har oqimda bitta: uni qayta yaratish siqishning o'zidan qimmat.
+static _Thread_local GzStream gz_own;
+static void gz_free(void) {
+    if (gz_own.state) gz.end(&gz_own);
+    gz_own = (GzStream){0};
+}
+// Siqilgan nusxa yoki NULL: kutubxona yo'q yoki siqish foyda bermadi.
+static char* gz_pack(const char* p, size_t n, size_t* len) {
+    pthread_once(&gz_once, gz_load);
+    if (!gz.init) return NULL;
+    if (gz_own.state ? gz.reset(&gz_own) : gz.init(&gz_own, 5, 8, 15 + 16, 8, 0, "1", (int)sizeof gz_own)) return NULL;
+    char* out = rv_alloc(n);
+    gz_own.in = (const uint8_t*)p;
+    gz_own.nin = (unsigned)n;
+    gz_own.out = (uint8_t*)out;
+    gz_own.nout = (unsigned)n;
+    // 4: Z_FINISH, 1: Z_STREAM_END.
+    bool ok = gz.run(&gz_own, 4) == 1;
+    *len = n - gz_own.nout;
+    if (ok) return out;
+    free(out);
+    return NULL;
+}
+static bool gz_type(const char* t) {
+    size_t n = strcspn(t, "; ");
+    return !strncasecmp(t, "text/", 5) || ht_is(t, n, "application/json") || ht_is(t, n, "application/javascript") || ht_is(t, n, "application/xml") ||
+           ht_is(t, n, "application/wasm") || ht_is(t, n, "image/svg+xml") || ht_is(t, n, "font/ttf") || ht_is(t, n, "font/otf") ||
+           (n > 5 && (!strncasecmp(t + n - 5, "+json", 5) || !strncasecmp(t + n - 4, "+xml", 4)));
+}
+
+// Siqilgan fayl. Bir necha oqim birga o'qiydi, Raven satrining hisobi esa bitta oqimga mo'ljallangan.
+typedef struct {
+    int refs;
+    size_t len;
+    char* p;
+} GzData;
+static void gz_drop(GzData* d) {
+    if (!d || __atomic_sub_fetch(&d->refs, 1, __ATOMIC_ACQ_REL)) return;
+    free(d->p);
+    free(d);
+}
+// Siqilgan statik fayllar. Kalit: faylning o'zi va o'zgargan vaqti. Topilmasa `data` NULL.
+typedef struct {
+    dev_t dev;
+    ino_t ino;
+    off_t size;
+    struct timespec at;
+    GzData* data;
+} GzFile;
+static GzFile gz_files[GZ_SLOTS];
+static int64_t gz_held;
+static pthread_mutex_t gz_mu = PTHREAD_MUTEX_INITIALIZER;
+static bool gz_same(GzFile* f, struct stat* s) {
+    return f->data && f->dev == s->st_dev && f->ino == s->st_ino && f->size == s->st_size && f->at.tv_sec == s->st_mtim.tv_sec &&
+           f->at.tv_nsec == s->st_mtim.tv_nsec;
+}
+
+// Ochiq faylning siqilgan ko'rinishi yoki NULL.
+static GzData* gz_file(int fd, struct stat* s) {
+    GzFile* f = &gz_files[(uint64_t)s->st_ino % GZ_SLOTS];
+    rv_guard.hold++;
+    pthread_mutex_lock(&gz_mu);
+    GzData* r = gz_same(f, s) ? f->data : NULL;
+    if (r) __atomic_add_fetch(&r->refs, 1, __ATOMIC_RELAXED);
+    pthread_mutex_unlock(&gz_mu);
+    rv_guard.hold--;
+    if (r) return r;
+    size_t n = (size_t)s->st_size, have = 0, len = 0;
+    char* p = rv_alloc(n);
+    for (ssize_t k; have < n && (k = pread(fd, p + have, n - have, (off_t)have)) > 0;) have += (size_t)k;
+    char* z = have == n ? gz_pack(p, n, &len) : NULL;
+    free(p);
+    if (!z) return NULL;
+    r = rv_alloc(sizeof *r);
+    *r = (GzData){1, len, rv_realloc(z, len)};
+    rv_guard.hold++;
+    pthread_mutex_lock(&gz_mu);
+    if (f->data) {
+        gz_held -= (int64_t)f->data->len;
+        gz_drop(f->data);
+        f->data = NULL;
+    }
+    if (gz_held + (int64_t)len <= GZ_CACHE) {
+        r->refs++;
+        *f = (GzFile){s->st_dev, s->st_ino, s->st_size, s->st_mtim, r};
+        gz_held += (int64_t)len;
+    }
+    pthread_mutex_unlock(&gz_mu);
+    rv_guard.hold--;
+    return r;
 }
 
 // ---- Joriy so'rov ----
@@ -442,6 +572,8 @@ static _Thread_local struct {
     int file;
     struct stat st;
     const char* mime;
+    // Ochilgan fayl statik papkadan: unda maxfiy narsa yo'q.
+    bool open;
     // Portsiz so'rov (`app.call`): javob tarmoqqa emas, shu yerga yoziladi.
     bool local, held;
     int status;
@@ -910,6 +1042,7 @@ static bool web_call(int64_t id, RvStr* method, RvStr* url, RvStr* lines, RvStr*
 }
 // Chaqiruvchi oqim tugab ketishi mumkin: buferlar unda qolmaydi.
 static void web_free_buffers(void) {
+    gz_free();
     free(web_cur.out.p);
     free(web_cur.heads);
     web_cur.out = (HtBuf){0};
@@ -1259,6 +1392,7 @@ static bool web_hold_file(int fd, const char* name) {
     }
     web_cur.file = fd + 1;
     web_cur.mime = web_mime(name);
+    web_cur.open = false;
     return true;
 }
 
@@ -1288,7 +1422,7 @@ static int64_t web_static_file(void) {
             }
             next = web_step(fd, name = s->data, true);
             if (own) close(fd);
-            return web_hold_file(next, name);
+            return web_cur.open = web_hold_file(next, name);
         }
         if (ok) next = web_step(fd, s->data, false);
         if (own) close(fd);
@@ -1299,7 +1433,7 @@ static int64_t web_static_file(void) {
     if (web_cur.nsegs == from && !web_cur.slash && from > 0) return 2;
     int f = web_step(fd, name, true);
     if (own) close(fd);
-    return web_hold_file(f, name);
+    return web_cur.open = web_hold_file(f, name);
 }
 
 // `web.file` yo'li: `..` bilan papkadan chiqib bo'lmaydi.
@@ -1325,7 +1459,7 @@ static bool web_open(RvStr* path) {
 
 // ---- Javob ----
 
-enum { WEB_S_TYPE = 1, WEB_S_CACHE = 2, WEB_S_SNIFF = 4, WEB_S_FRAME = 8, WEB_S_REFERRER = 16, WEB_S_ETAG = 32, WEB_S_JSON = 64, WEB_S_HTML = 128, WEB_S_CSP = 256, WEB_S_HSTS = 512 };
+enum { WEB_S_TYPE = 1, WEB_S_CACHE = 2, WEB_S_SNIFF = 4, WEB_S_FRAME = 8, WEB_S_REFERRER = 16, WEB_S_ETAG = 32, WEB_S_JSON = 64, WEB_S_HTML = 128, WEB_S_CSP = 256, WEB_S_HSTS = 512, WEB_S_PACK = 1024, WEB_S_CODED = 2048, WEB_S_COOKIE = 4096 };
 
 static void web_puts(const char* s) { ht_add(&web_cur.out, s, strlen(s)); }
 
@@ -1335,7 +1469,8 @@ static void web_header(RvStr* name, RvStr* value) {
         unsigned bit;
     } own[] = {{"content-type", WEB_S_TYPE},         {"cache-control", WEB_S_CACHE},      {"x-content-type-options", WEB_S_SNIFF},
                {"x-frame-options", WEB_S_FRAME},     {"referrer-policy", WEB_S_REFERRER}, {"etag", WEB_S_ETAG},
-               {"content-security-policy", WEB_S_CSP}, {"strict-transport-security", WEB_S_HSTS}};
+               {"content-security-policy", WEB_S_CSP}, {"strict-transport-security", WEB_S_HSTS},
+               {"content-encoding", WEB_S_CODED},    {"set-cookie", WEB_S_COOKIE}};
     if (!ht_token(name->data, (size_t)name->len)) return;
     for (size_t i = 0; i < sizeof own / sizeof *own; i++) {
         if (web_same(name->data, (size_t)name->len, own[i].name)) web_cur.set |= own[i].bit;
@@ -1343,6 +1478,7 @@ static void web_header(RvStr* name, RvStr* value) {
     if (web_same(name->data, (size_t)name->len, "content-type")) {
         if (!strncasecmp(value->data, "application/json", 16)) web_cur.set |= WEB_S_JSON;
         if (!strncasecmp(value->data, "text/html", 9)) web_cur.set |= WEB_S_HTML;
+        if (gz_type(value->data)) web_cur.set |= WEB_S_PACK;
     }
     ht_add(&web_cur.out, name->data, (size_t)name->len);
     web_puts(": ");
@@ -1557,8 +1693,42 @@ static void web_out(int64_t status, const char* body, size_t n, int file, off_t 
     web_log((int)status);
 }
 
+// Mijoz gzip'ni tushunadimi: `gzip;q=0` rad etishni bildiradi.
+static bool web_gzip_ok(void) {
+    WebHead* h = web_find("accept-encoding");
+    const char *p = h ? h->value : NULL, *end = h ? p + h->nvalue : NULL;
+    while (p < end) {
+        const char* q = memchr(p, ',', (size_t)(end - p));
+        if (!q) q = end;
+        while (p < q && (*p == ' ' || *p == '\t')) p++;
+        size_t n = 0;
+        while (p + n < q && !strchr("; \t", p[n])) n++;
+        if (ht_is(p, n, "gzip")) {
+            const char* v = memmem(p, (size_t)(q - p), "q=0", 3);
+            if (!v) return true;
+            for (v += 3; v < q && (*v == '.' || *v == '0'); v++) {}
+            return v < q && *v >= '1' && *v <= '9';
+        }
+        p = q + 1;
+    }
+    return false;
+}
+
+// Cookie'li sahifa siqilmaydi: unda maxfiy qiymat va mijoz yozgan matn yonma-yon tursa, hajmidan maxfiy qismini
+// topib olish mumkin (BREACH). `Authorization` ni esa brauzer begona sayt so'roviga o'zi qo'shmaydi.
 static void web_send(int64_t status, RvStr* body) {
     web_common(web_cur.set & WEB_S_JSON);
+    if (web_cur.app->gzip && !web_cur.local && body->len >= GZ_MIN && body->len <= GZ_MAX && (web_cur.set & (WEB_S_PACK | WEB_S_CODED | WEB_S_ETAG)) == WEB_S_PACK) {
+        web_puts("Vary: Accept-Encoding\r\n");
+        size_t n;
+        char* z = !(web_cur.set & WEB_S_COOKIE) && !web_find("cookie") && web_gzip_ok() ? gz_pack(body->data, (size_t)body->len, &n) : NULL;
+        if (z) {
+            web_puts("Content-Encoding: gzip\r\n");
+            web_out(status, z, n, 0, 0);
+            free(z);
+            return;
+        }
+    }
     web_out(status, body->data, (size_t)body->len, 0, 0);
 }
 
@@ -1593,7 +1763,11 @@ static int web_range(const char* p, size_t n, int64_t size, int64_t* a, int64_t*
 static void web_send_file(int64_t status) {
     char tag[64], b[200];
     int64_t size = web_cur.st.st_size, from = 0, to = size - 1;
-    size_t nt = (size_t)snprintf(tag, sizeof tag, "\"%llx%09lx-%llx\"", (unsigned long long)web_cur.st.st_mtim.tv_sec, web_cur.st.st_mtim.tv_nsec, (unsigned long long)size);
+    bool pack = web_cur.open && web_cur.app->gzip && !web_cur.local && status == 200 && size >= GZ_MIN && size <= GZ_MAX && !(web_cur.set & (WEB_S_CODED | WEB_S_ETAG)) &&
+                gz_type(web_cur.mime);
+    GzData* z = pack && !web_find("range") && web_gzip_ok() ? gz_file(web_cur.file - 1, &web_cur.st) : NULL;
+    if (pack) web_puts("Vary: Accept-Encoding\r\n");
+    size_t nt = (size_t)snprintf(tag, sizeof tag, "\"%llx%09lx-%llx%s\"", (unsigned long long)web_cur.st.st_mtim.tv_sec, web_cur.st.st_mtim.tv_nsec, (unsigned long long)size, z ? "-gz" : "");
     bool get = !strcmp(web_cur.method->data, "GET");
     bool plain = status == 200 && !(web_cur.set & WEB_S_ETAG) && (get || !strcmp(web_cur.method->data, "HEAD"));
     WebHead* match = plain ? web_find("if-none-match") : NULL;
@@ -1605,6 +1779,7 @@ static void web_send_file(int64_t status) {
         web_puts("\r\n");
     }
     if (match && (memmem(match->value, match->nvalue, tag, nt) || web_same(match->value, match->nvalue, "*"))) {
+        gz_drop(z);
         web_out(304, "", 0, 0, 0);
         return;
     }
@@ -1625,6 +1800,12 @@ static void web_send_file(int64_t status) {
         web_puts("Content-Type: ");
         web_puts(web_cur.mime);
         web_puts("\r\n");
+    }
+    if (z) {
+        web_puts("Content-Encoding: gzip\r\n");
+        web_out(status, z->p, z->len, 0, 0);
+        gz_drop(z);
+        return;
     }
     int file = web_cur.file;
     web_cur.file = 0;
@@ -1667,6 +1848,31 @@ static WebPart* web_upload_at(int64_t id, int64_t i) { return web_form_ready(id)
 static RvStr* web_upload_text(int64_t id, int64_t i) {
     WebPart* p = web_upload_at(id, i);
     return p ? rv_from_bytes(p->p, (int64_t)p->n) : retain_str(RV_EMPTY);
+}
+
+static RvStr* web_upload_part(int64_t id, int64_t i, int64_t from, int64_t len) {
+    WebPart* p = web_upload_at(id, i);
+    if (!p || from < 0 || len <= 0 || (size_t)from >= p->n) return retain_str(RV_EMPTY);
+    return rv_str_of(p->p + from, (size_t)len > p->n - (size_t)from ? (int64_t)p->n - from : len);
+}
+
+// Fayl turi uning boshidagi baytlardan: mijoz yozgan nom va turga ishonib bo'lmaydi. Noma'lum bo'lsa, bo'sh.
+static RvStr* web_sniff(RvStr* s) {
+    static const struct {
+        int at, n;
+        const char *sign, *type;
+    } all[] = {{0, 8, "\x89PNG\r\n\x1a\n", "image/png"}, {0, 3, "\xff\xd8\xff", "image/jpeg"}, {0, 6, "GIF87a", "image/gif"}, {0, 6, "GIF89a", "image/gif"},
+               {8, 4, "WEBP", "image/webp"},            {8, 4, "WAVE", "audio/wav"},          {0, 5, "%PDF-", "application/pdf"},
+               {0, 4, "PK\x03\x04", "application/zip"}, {0, 4, "PK\x05\x06", "application/zip"}, {0, 2, "\x1f\x8b", "application/gzip"},
+               {4, 8, "ftypavif", "image/avif"},        {4, 8, "ftypheic", "image/heic"},     {4, 8, "ftypM4A ", "audio/mp4"},
+               {4, 8, "ftypqt  ", "video/quicktime"},   {4, 4, "ftyp", "video/mp4"},          {0, 4, "\x1a\x45\xdf\xa3", "video/webm"},
+               {0, 4, "OggS", "audio/ogg"},             {0, 3, "ID3", "audio/mpeg"},          {0, 2, "\xff\xfb", "audio/mpeg"}};
+    for (size_t i = 0; i < sizeof all / sizeof *all; i++) {
+        if (s->len < all[i].at + all[i].n || memcmp(s->data + all[i].at, all[i].sign, (size_t)all[i].n)) continue;
+        if (all[i].at == 8 && memcmp(s->data, "RIFF", 4)) continue;
+        return rv_str_of(all[i].type, (int64_t)strlen(all[i].type));
+    }
+    return retain_str(RV_EMPTY);
 }
 
 // Tasodifiy nom bilan saqlaydi: mijoz bergan nom yo'lga aralashmaydi. Yangi nomni qaytaradi.
@@ -1886,7 +2092,7 @@ static RvStr* web_metrics(void) {
         ht_unlock(a->ht);
     }
     web_say(&b, "# HELP http_workers Ishchi oqimlar.\n# TYPE http_workers gauge\nhttp_workers{state=\"busy\"} %d\nhttp_workers{state=\"idle\"} %d\n", workers > idle ? workers - idle : 0, idle);
-    web_say(&b, "# HELP websocket_connections Ochiq WebSocket'lar.\n# TYPE websocket_connections gauge\nwebsocket_connections %d\n", sockets);
+    web_say(&b, "# HELP websocket_connections Ochiq WebSocket va oqimlar.\n# TYPE websocket_connections gauge\nwebsocket_connections %d\n", sockets);
     web_process(&b);
     return b;
 }

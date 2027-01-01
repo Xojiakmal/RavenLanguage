@@ -7,6 +7,7 @@
 - `http/server.rv`: `http_wire` sinovi serverga xom baytlar yuboradi (bo'lingan, noto'g'ri va tasodifiy buzilgan so'rovlar), sanitizer ostida.
 - `http/site.rv`: `web_wire` sinovi `web` ilovasiga xom so'rovlar yuboradi (yo'llar, formalar, fayl yuklash, kirish, begona sayt, statik fayllar, xatolar), sanitizer ostida.
 - `http/stop.rv`: `web_stop` sinovi to'xtatishni tekshiradi (signal, ikkita ilova, handler va WebSocket ichidan `close()`).
+- `http/flow.rv`: `web_flow` sinovi oqimli javob, SSE, diskka yig'iladigan katta tana va siqishni tekshiradi.
 - `http/site.rv`: `web_socket` sinovi WebSocket qoidalarini xom kadrlar bilan tekshiradi (RFC 6455 namunalari, bo'laklar, yopilish kodlari, mavzular, chegaralar, to'xtash, buzilgan kadrlar).
 - `sql.sh`: `run/std_sql.rv` ni Docker'dagi PostgreSQL, MySQL va MariaDB'da bajaradi, natija SQLite'dagi bilan teng bo'lishi kerak (`cargo test` ga kirmaydi). `sql.h` o'zgarganda ishga tushiring.
 - `vendor`: import loyiha ildizidan va `vendor/` dan topilishi.
