@@ -24,8 +24,12 @@ ok(70)
 err(Error(message: "pul yetmaydi"))
 err(Error(message: "pul yetmaydi"))
 ok(61)
-[{"id":1,"sum":61}, {"id":2,"sum":40}]
-[{"sum":240}]
+ok(61)
+ok(51)
+err(Error(message: "pul yetmaydi"))
+ok(42)
+[{"id":1,"sum":42}, {"id":2,"sum":61}]
+[{"sum":261}]
 45150
 true
 [{"id":2}]

@@ -46,6 +46,12 @@ fn outer(db: sql.Db, n: int) -> Result[int] {
     return db.tx(move, 10)
 }
 
+// Uch qavat: ichkilari saqlanadi yoki bekor bo'ladi, tashqisi davom etadi.
+fn deep(db: sql.Db, n: int) -> Result[int] {
+    print(db.tx(outer, n))
+    return db.tx(outer, 300)
+}
+
 fn worker(db: sql.Db, n: int, done: Channel[str]) {
     for _ in 0..n {
         match db.tx(add_one, 2) {
@@ -106,6 +112,7 @@ fn run(url: str) -> Result[int] {
     print(db.tx(move, 30))
     print(db.tx(move, 300))
     print(db.tx(outer, 300))
+    print(db.tx(deep, 1))
     print(db.query("select id, sum from acc order by id", [])?)
 
     // Parallel yozuvchilar bir-birini kutadi.

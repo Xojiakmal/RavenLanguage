@@ -1093,6 +1093,16 @@ static bool sql_do(SqlPool* p, SqlConn* c, const char* q) {
     return false;
 }
 
+// Savepoint nomi qavatiga bog'liq: MySQL bir xil nomdagi eskisini o'chirib yuboradi.
+static bool sql_savepoint(SqlPool* p, SqlConn* c, const char* what, int depth) {
+    char q[64];
+    snprintf(q, sizeof q, "%s raven_%d", what, depth);
+    return sql_do(p, c, q);
+}
+static bool sql_undo(SqlPool* p, SqlConn* c, int depth) {
+    return sql_savepoint(p, c, "rollback to savepoint", depth) && sql_savepoint(p, c, "release savepoint", depth);
+}
+
 // Shu oqim yopmay qoldirgan tranzaksiyalarni bekor qiladi va sonini qaytaradi.
 static int sql_abandon(bool mark) {
     int n = 0;
@@ -1113,7 +1123,7 @@ static int sql_abandon(bool mark) {
         bool ok = true;
         if (!m->floor) ok = sql_do(p, c, "rollback");
         for (; m->floor && ok && m->depth > m->floor; m->depth--) {
-            ok = sql_do(p, c, "rollback to savepoint raven") && sql_do(p, c, "release savepoint raven");
+            ok = sql_undo(p, c, m->depth);
         }
         m->floor = 0;
         if (!ok) c->dead = true;
@@ -1302,7 +1312,7 @@ static bool sql_begin(int64_t id) {
     if (!c) return false;
     SqlMine* m = sql_own(id);
     bool inner = m->tx != NULL;
-    if (sql_do(p, c, inner ? "savepoint raven" : sql_begins[p->kind])) m->depth++;
+    if (inner ? sql_savepoint(p, c, "savepoint", m->depth + 1) : sql_do(p, c, sql_begins[p->kind])) m->depth++;
     sql_give(p, c, m);
     return inner;
 }
@@ -1316,14 +1326,13 @@ static void sql_end(int64_t id, bool inner, bool keep) {
     SqlPool* p = sql_pool(id);
     SqlConn* c = m->tx;
     rv_guard.hold++;
-    if (keep && !sql_do(p, c, inner ? "release savepoint raven" : "commit")) keep = false;
+    if (keep && !(inner ? sql_savepoint(p, c, "release savepoint", m->depth) : sql_do(p, c, "commit"))) keep = false;
     if (!keep && sql_in_tx(p, c)) {
         // Asosiy xato saqlanadi.
         char first[sizeof rv_err];
         memcpy(first, rv_err, sizeof first);
         int code = sql_codev;
-        bool ok = sql_do(p, c, inner ? "rollback to savepoint raven" : "rollback");
-        if (ok && inner) ok = sql_do(p, c, "release savepoint raven");
+        bool ok = inner ? sql_undo(p, c, m->depth) : sql_do(p, c, "rollback");
         if (!ok) c->dead = true;
         memcpy(rv_err, first, sizeof first);
         sql_codev = code;
