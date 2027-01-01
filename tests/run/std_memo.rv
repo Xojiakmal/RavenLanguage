@@ -1,0 +1,60 @@
+import crypto
+import fs
+import memo
+import os
+
+fn racer(won: Channel[bool]) {
+    for i in 0..500 { let _ = memo.add("sanoq", 1, 0.0) }
+    won.send(memo.claim("qulf", "men", 0.0))
+}
+
+fn main() -> Result[void] {
+    print(memo.get("a"))
+    memo.put("a", "bir", 0.0)
+    memo.put("", "bo'sh kalit", 0.0)
+    print(memo.get("a"), memo.get(""))
+    memo.put("a", "", 0.0)
+    print(memo.get("a"))
+    // Muddat.
+    memo.put("tez", "1", 0.05)
+    print(memo.get("tez"))
+    os.sleep(0.08)
+    print(memo.get("tez"), memo.remove("tez"))
+    // Egallash faqat bittaga.
+    print(memo.claim("k", "x", 0.0), memo.claim("k", "y", 0.0), memo.get("k"))
+    print(memo.remove_if("k", "y"), memo.remove_if("k", "x"), memo.claim("k", "y", 0.0))
+    // Sanagich: muddat birinchi qo'shishdan.
+    print(memo.add("n", 5, 0.05), memo.add("n", -2, 100.0))
+    os.sleep(0.08)
+    print(memo.add("n", 1, 0.0))
+    memo.put("matn", "salom", 0.0)
+    print(memo.add("matn", 2, 0.0))
+    let won: Channel[bool] = channel(8)
+    for i in 0..8 { spawn racer(won) }
+    var n = 0
+    for i in 0..8 {
+        if won.recv().or_else(false) { n += 1 }
+    }
+    print(n, memo.get("sanoq"))
+    // Chegara: eskilari o'chadi, yangisi qoladi.
+    memo.limit(1000000)
+    for i in 0..2000 { memo.put("katta {i}", "x".repeat(1000), 0.0) }
+    var left = 0
+    for i in 0..2000 {
+        match memo.get("katta {i}") {
+            some(s) => left += s.len / 1000
+            none => {}
+        }
+    }
+    print(left > 700, left < 1000, memo.get("katta 1999").is_some())
+    memo.put("sig'maydi", "x".repeat(100000), 0.0)
+    print(memo.get("sig'maydi"))
+    memo.clear()
+    print(memo.get("katta 1999"))
+    for s in ["", "f", "fo", "foo", "o'zbek ✓"] { print(crypto.base64(s)) }
+    let at = "/tmp/raven_base64.txt"
+    fs.write(at, "salom")?
+    print(fs.base64(at), fs.base64("/yoq/fayl").is_ok())
+    fs.remove(at)?
+    return ok()
+}

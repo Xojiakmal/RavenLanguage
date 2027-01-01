@@ -1,4 +1,5 @@
 // ---- os ----
+#include <pthread.h>
 #include <signal.h>
 #include <spawn.h>
 #include <sys/wait.h>
@@ -26,6 +27,24 @@ static void os_sleep(double s) {
     if (s > 1e9) s = 1e9;
     struct timespec t = {(time_t)s, (long)((s - (double)(time_t)s) * 1e9)};
     while (nanosleep(&t, &t) != 0 && errno == EINTR) {}
+}
+// Har signal bir martalik: ikkinchisi dasturni o'ldiradi.
+static volatile sig_atomic_t os_stop;
+static pthread_once_t os_stop_once = PTHREAD_ONCE_INIT;
+static void os_on_stop(int sig) {
+    (void)sig;
+    os_stop = 1;
+    signal(SIGTERM, SIG_DFL);
+    signal(SIGINT, SIG_DFL);
+}
+static void os_stop_init(void) {
+    struct sigaction sa = {.sa_handler = os_on_stop, .sa_flags = SA_RESTART};
+    sigaction(SIGTERM, &sa, NULL);
+    sigaction(SIGINT, &sa, NULL);
+}
+static bool os_stopping(void) {
+    pthread_once(&os_stop_once, os_stop_init);
+    return os_stop != 0;
 }
 static void os_exit(int64_t code) { rv_exit((int)(code & 255)); }
 

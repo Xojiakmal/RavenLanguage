@@ -19,6 +19,8 @@ pub const STD: &[(&str, &str)] = &[
     ("sql", include_str!("../../runtime/std/sql.rv")),
     ("crypto", include_str!("../../runtime/std/crypto.rv")),
     ("web", include_str!("../../runtime/std/web.rv")),
+    ("memo", include_str!("../../runtime/std/memo.rv")),
+    ("smtp", include_str!("../../runtime/std/smtp.rv")),
 ];
 
 /// Standart modullarning C qismi, chiqarish tartibida.
@@ -27,6 +29,8 @@ pub const STD_C: &[(&str, &str)] = &[
     ("raven/os.h", include_str!("../../runtime/std/os.h")),
     ("raven/json.h", include_str!("../../runtime/std/json.h")),
     ("raven/http.h", include_str!("../../runtime/std/http.h")),
+    ("raven/smtp.h", include_str!("../../runtime/std/smtp.h")),
+    ("raven/memo.h", include_str!("../../runtime/std/memo.h")),
     ("raven/sqlite.h", include_str!("../../runtime/std/sqlite.h")),
     ("raven/sql.h", include_str!("../../runtime/std/sql.h")),
     ("raven/crypto.h", include_str!("../../runtime/std/crypto.h")),

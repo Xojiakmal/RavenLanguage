@@ -3,6 +3,7 @@
 extern "Raven" "raven/fs.h" {
     fn _error() -> str
     fn _read(path: str) -> str
+    fn _base64(path: str) -> str
     fn _write(path: str, text: str, append: bool) -> void
     fn _exists(path: str) -> bool
     fn _is_dir(path: str) -> bool
@@ -21,6 +22,13 @@ fn _done() -> Result[void] {
 // Faylni to'liq o'qiydi.
 fn read(path: str) -> Result[str] {
     let s = _read(path)
+    _done()?
+    return ok(s)
+}
+
+// Fayl baytlari base64 ko'rinishida: rasm kabi matn bo'lmagan fayl uchun.
+fn base64(path: str) -> Result[str] {
+    let s = _base64(path)
     _done()?
     return ok(s)
 }

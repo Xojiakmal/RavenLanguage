@@ -506,7 +506,7 @@ static int64_t web_ws_open(int64_t most, int64_t max) {
     int nk = snprintf(key, sizeof key, "%.24s258EAFA5-E914-47DA-95CA-C5AB0DC85B11", k->value);
     uint8_t sha[20];
     cr_sha1(key, (size_t)nk, sha);
-    accept[cr_b64(sha, 20, accept, false)] = 0;
+    accept[rv_b64(sha, 20, accept, false)] = 0;
     int nh = snprintf(head, sizeof head, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: %s\r\n", accept);
     HtBuf rest = {0};
     int fd = ht_detach(a->ht, web_cur.t.id, &rest);

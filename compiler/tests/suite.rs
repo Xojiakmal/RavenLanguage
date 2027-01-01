@@ -1300,6 +1300,59 @@ fn lsp_malformed() {
     std::fs::remove_dir_all(&tmp).unwrap();
 }
 
+/// Xat soxta SMTP serverga to'liq yetib boradi, shifrlash shart bo'lsa ochiq ulanishda ketmaydi. Keyin `os.stopping`.
+#[test]
+fn smtp_and_stopping() {
+    let tmp = std::env::temp_dir().join(format!("raven-smtp-{}", std::process::id()));
+    std::fs::create_dir_all(&tmp).unwrap();
+    let exe = site_exe("letter.rv", &tmp);
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    let server = std::thread::spawn(move || {
+        let mut all = vec![];
+        // Uch ulanish: oddiy xat, rad etilgan oluvchi va TLS talabi.
+        for _ in 0..3 {
+            let mut r = BufReader::new(l.accept().unwrap().0);
+            r.get_mut().write_all(b"220 sinov\r\n").unwrap();
+            let (mut got, mut line, mut body) = (String::new(), String::new(), false);
+            while { line.clear(); r.read_line(&mut line).unwrap_or(0) > 0 } {
+                got += &line;
+                let say = match line.trim_end() {
+                    "." if body => { body = false; "250 olindi" }
+                    _ if body => continue,
+                    "DATA" => { body = true; "354 yozing" }
+                    "RCPT TO:<yoq@x.uz>" => "550 bunday quti yo'q",
+                    "QUIT" => "221 xayr",
+                    _ => "250 ok",
+                };
+                r.get_mut().write_all(format!("{say}\r\n").as_bytes()).unwrap();
+            }
+            all.push(got);
+        }
+        all
+    });
+    let mut app = Command::new(&exe).arg(port.to_string()).stdout(Stdio::piped()).spawn().unwrap();
+    let mut out = BufReader::new(app.stdout.take().unwrap());
+    let mut text = String::new();
+    while !text.ends_with("kutaman\n") {
+        assert!(out.read_line(&mut text).unwrap() > 0, "{text}");
+    }
+    assert!(Command::new("kill").args(["-TERM", &app.id().to_string()]).status().unwrap().success());
+    out.read_to_string(&mut text).unwrap();
+    assert_eq!(app.wait().unwrap().code(), Some(0), "{text}");
+    let got = server.join().unwrap();
+    assert!(got[0].contains("MAIL FROM:<men@x.uz>"), "{}", got[0]);
+    assert!(got[0].contains("RCPT TO:<ali@x.uz>\r\nRCPT TO:<vali@x.uz>\r\nDATA\r\n"), "{}", got[0]);
+    assert!(got[0].contains("DATA\r\nSubject: Salom\r\n\r\nbir\r\n..ikki\r\n\r\nuch\r\n.\r\n"), "{}", got[0]);
+    assert!(!got[2].contains("MAIL FROM"), "{}", got[2]);
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines[0], "ok", "{text}");
+    assert!(lines[1].starts_with("550 smtp: "), "{text}");
+    assert!(lines[2].starts_with("xato smtp: "), "{text}");
+    assert_eq!(&lines[3..], ["smtp: oluvchi manzili noto'g'ri", "smtp: yuboruvchi manzili noto'g'ri", "kutaman", "to'xtadim"], "{text}");
+    std::fs::remove_dir_all(&tmp).unwrap();
+}
+
 /// Soxta Telegram: `updates` ni botga beradi, yuborilgan xabarlarni yig'adi.
 #[derive(Default)]
 struct Telegram {

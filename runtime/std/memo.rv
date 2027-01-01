@@ -1,0 +1,37 @@
+// Shu dastur ichidagi umumiy xotira: matn kaliti bo'yicha, muddati bilan. Hamma oqim bitta joyni ko'radi.
+// Joy tugasa, eng uzoq vaqt o'qilmaganlari o'chadi, shuning uchun faqat qayta hisoblasa bo'ladigan narsa saqlanadi.
+
+extern "Raven" "raven/memo.h" {
+    fn _get(key: str) -> str
+    fn _hit() -> bool
+    fn _put(key: str, value: str, seconds: float, fresh: bool) -> bool
+    fn _remove(key: str) -> bool
+    fn _remove_if(key: str, value: str) -> bool
+    fn _add(key: str, by: int, seconds: float) -> int
+    fn _clear() -> void
+    fn _limit(bytes: int) -> void
+}
+
+fn get(key: str) -> Option[str] {
+    let s = _get(key)
+    return if _hit() { some(s) } else { none }
+}
+
+// Eskisining o'rniga yozadi. `seconds` 0 bo'lsa, muddatsiz.
+fn put(key: str, value: str, seconds: float) { let _ = _put(key, value, seconds, false) }
+
+// Faqat kalit band bo'lmasa yozadi: bir vaqtda chaqirganlardan bittasi `true` oladi.
+fn claim(key: str, value: str, seconds: float) -> bool { return _put(key, value, seconds, true) }
+
+fn remove(key: str) -> bool { return _remove(key) }
+
+// Faqat qiymati shu bo'lsa o'chiradi.
+fn remove_if(key: str, value: str) -> bool { return _remove_if(key, value) }
+
+// Sanagichga qo'shib, yangi qiymatini beradi. Muddat birinchi qo'shishda boshlanadi, keyingilari uni uzaytirmaydi.
+fn add(key: str, by: int, seconds: float) -> int { return _add(key, by, seconds) }
+
+fn clear() { _clear() }
+
+// Jami xotira chegarasi, baytda. Boshida 64 MB.
+fn limit(bytes: int) { _limit(bytes) }

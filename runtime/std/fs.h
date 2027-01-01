@@ -11,13 +11,13 @@ static bool fs_path_ok(RvStr* path) {
     return false;
 }
 
-static RvStr* fs_read(RvStr* path) {
-    RvStr* none = RV_EMPTY;
-    if (!fs_path_ok(path)) return none;
+// Butun fayl. Xatoda NULL, sababi `rv_fail` da.
+static char* fs_bytes(RvStr* path, size_t* len) {
+    if (!fs_path_ok(path)) return NULL;
     int fd = open(path->data, O_RDONLY | O_CLOEXEC);
     if (fd < 0) {
         rv_fail(path->data, strerror(errno));
-        return none;
+        return NULL;
     }
     struct stat st;
     // Hajm faqat taxmin: `/proc` da u nol bo'ladi.
@@ -28,29 +28,39 @@ static RvStr* fs_read(RvStr* path) {
         if (k < 0 && errno == EINTR) continue;
         if (k < 0) {
             rv_fail(path->data, strerror(errno));
-            break;
+            free(b);
+            b = NULL;
         }
-        if (k == 0) {
-            RvStr* s = rv_from_bytes(b, (int64_t)n);
-            // Har noto'g'ri bayt uch baytga almashadi.
-            if (s->len == (int64_t)n) {
-                free(b);
-                close(fd);
-                return s;
-            }
-            release_str(s);
-            rv_fail(path->data, "fayl UTF-8 emas");
-            break;
-        }
+        if (k <= 0) break;
         n += (size_t)k;
         if (n == cap) {
             cap *= 2;
             b = rv_realloc(b, cap);
         }
     }
-    free(b);
     close(fd);
-    return none;
+    *len = n;
+    return b;
+}
+static RvStr* fs_read(RvStr* path) {
+    size_t n;
+    char* b = fs_bytes(path, &n);
+    if (!b) return RV_EMPTY;
+    RvStr* s = rv_from_bytes(b, (int64_t)n);
+    free(b);
+    // Har noto'g'ri bayt uch baytga almashadi.
+    if (s->len == (int64_t)n) return s;
+    release_str(s);
+    rv_fail(path->data, "fayl UTF-8 emas");
+    return RV_EMPTY;
+}
+static RvStr* fs_base64(RvStr* path) {
+    size_t n;
+    char* b = fs_bytes(path, &n);
+    if (!b) return RV_EMPTY;
+    RvStr* s = rv_base64(b, n);
+    free(b);
+    return s;
 }
 
 static void fs_write(RvStr* path, RvStr* text, bool append) {

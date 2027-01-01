@@ -287,34 +287,14 @@ static RvStr* cr_hex(const uint8_t h[32]) {
     return rv_from_bytes(s, 64);
 }
 
-static const char cr_abc[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-
-// `out` ga (n + 2) / 3 * 4 belgigacha yozadi, nol bayt qo'ymaydi. Uzunlikni qaytaradi.
-static size_t cr_b64(const uint8_t* p, size_t n, char* out, bool url_no_pad) {
-    char* o = out;
-    for (size_t i = 0; i < n; i += 3) {
-        size_t k = n - i < 3 ? n - i : 3;
-        uint32_t x = (uint32_t)p[i] << 16 | (k > 1 ? (uint32_t)p[i + 1] << 8 : 0) | (k > 2 ? p[i + 2] : 0);
-        for (size_t j = 0; j < 4; j++) {
-            char c = j > k ? '=' : cr_abc[x >> (18 - 6 * j) & 63];
-            if (url_no_pad) {
-                if (c == '=') break;
-                c = c == '+' ? '-' : c == '/' ? '_' : c;
-            }
-            *o++ = c;
-        }
-    }
-    return (size_t)(o - out);
-}
-
 // `=` siz base64. Bo'sh, uzun yoki ortiqcha biti nol bo'lmagan yozuvga 0 qaytaradi.
 static size_t cr_unb64(const char** s, uint8_t* out, size_t cap) {
     size_t n = 0;
     uint32_t x = 0;
     int bits = 0;
     const char* at;
-    for (; **s && (at = strchr(cr_abc, **s)); ++*s) {
-        x = x << 6 | (uint32_t)(at - cr_abc);
+    for (; **s && (at = strchr(rv_abc64, **s)); ++*s) {
+        x = x << 6 | (uint32_t)(at - rv_abc64);
         bits += 6;
         if (bits < 8) continue;
         bits -= 8;
@@ -362,8 +342,8 @@ static RvStr* crypto_hash_password(RvStr* pw) {
     if (!cr_random(h.salt, h.salt_n)) return retain_str(RV_EMPTY);
     cr_scrypt(pw->data, (size_t)pw->len, &h, h.hash);
     char salt[24], hash[44], s[128];
-    cr_b64(h.salt, 16, salt, false);
-    cr_b64(h.hash, 32, hash, false);
+    rv_b64(h.salt, 16, salt, false);
+    rv_b64(h.hash, 32, hash, false);
     int n = snprintf(s, sizeof s, "$scrypt$ln=%d,r=%d,p=%d$%.22s$%.43s", h.ln, h.r, h.p, salt, hash);
     return rv_from_bytes(s, n);
 }
@@ -383,7 +363,7 @@ static RvStr* crypto_token(void) {
     uint8_t b[32];
     char s[44];
     if (!cr_random(b, sizeof b)) return retain_str(RV_EMPTY);
-    return rv_from_bytes(s, (int64_t)cr_b64(b, sizeof b, s, true));
+    return rv_from_bytes(s, (int64_t)rv_b64(b, sizeof b, s, true));
 }
 
 static RvStr* crypto_sha256(RvStr* text) {
@@ -402,3 +382,4 @@ static RvStr* crypto_hmac(RvStr* key, RvStr* text) {
 }
 
 static bool crypto_equal(RvStr* a, RvStr* b) { return a->len == b->len && cr_same(a->data, b->data, (size_t)a->len); }
+static RvStr* crypto_base64(RvStr* text) { return rv_base64(text->data, (size_t)text->len); }

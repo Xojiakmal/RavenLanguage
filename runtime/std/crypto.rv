@@ -7,6 +7,7 @@ extern "Raven" "raven/crypto.h" {
     fn _sha256(text: str) -> str
     fn _hmac(key: str, text: str) -> str
     fn _equal(a: str, b: str) -> bool
+    fn _base64(text: str) -> str
 }
 
 fn _random(s: str) -> str {
@@ -32,3 +33,6 @@ fn hmac(key: str, text: str) -> str { return _hmac(key, text) }
 
 // Imzo va tokenlarni solishtiradi: vaqti qayerda farq borligini oshkor qilmaydi, faqat uzunlikni.
 fn equal(a: str, b: str) -> bool { return _equal(a, b) }
+
+// Oddiy base64, `=` bilan to'ldirilgan. Shifr emas: istagan odam ochadi.
+fn base64(text: str) -> str { return _base64(text) }

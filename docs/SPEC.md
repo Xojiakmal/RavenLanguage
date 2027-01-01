@@ -212,8 +212,8 @@ fn main() {
 
 ### 9.5. `fs`, `os`
 
-- `fs`: `read(yo'l) -> Result[str]`, `write append rename mkdir remove` (`Result[void]`), `list(yo'l) -> Result[List[str]]`, `exists`, `is_dir`. Faqat matn: `read` UTF-8 bo'lmagan faylda xato beradi.
-- `os`: `env(nom) -> Option[str]`, `time() -> float` (Unix vaqti, soniya), `clock()` (o'lchash uchun, orqaga yurmaydi), `sleep(soniya)`, `exit(kod)`, `run(dastur, argumentlar) -> Result[int]` (qobiqsiz ishga tushiradi, tugashini kutadi va chiqish kodini beradi; signaldan o'lsa 128 + signal).
+- `fs`: `read(yo'l) -> Result[str]`, `write append rename mkdir remove` (`Result[void]`), `list(yo'l) -> Result[List[str]]`, `exists`, `is_dir`. Faqat matn: `read` UTF-8 bo'lmagan faylda xato beradi, bunday faylni `base64(yo'l) -> Result[str]` o'qiydi.
+- `os`: `env(nom) -> Option[str]`, `time() -> float` (Unix vaqti, soniya), `clock()` (o'lchash uchun, orqaga yurmaydi), `sleep(soniya)`, `exit(kod)`, `run(dastur, argumentlar) -> Result[int]` (qobiqsiz ishga tushiradi, tugashini kutadi va chiqish kodini beradi; signaldan o'lsa 128 + signal), `stopping() -> bool` (to'xtatish so'raldimi: birinchi chaqiruvdan boshlab SIGTERM va Ctrl+C dasturni o'ldirmaydi, sikl shuni tekshirib chiqadi; ikkinchi signal darhol to'xtatadi).
 - Tashqaridan kelgan boshqa satrlarda (`input`, `args`, `env`, fayl nomlari, HTTP, SQLite, C dan qaytgan matn) noto'g'ri UTF-8 baytlar U+FFFD bo'ladi.
 
 ### 9.6. `http`
@@ -285,6 +285,7 @@ let users: List[User] = db.select("select id, name from users where id > ?", [0]
 - `check_password(parol, xesh) -> bool`. Foydalanuvchi topilmasa ham `""` xesh bilan chaqiring: vaqti bir xil, javob tezligi ism borligini oshkor qilmaydi.
 - `token() -> str`: 43 belgili tasodifiy matn (256 bit).
 - `sha256(matn)`, `hmac(kalit, matn)` (HMAC-SHA-256): 16 lik kichik harflarda. Parol uchun emas.
+- `base64(matn) -> str`: oddiy base64, `=` bilan.
 - `equal(a, b) -> bool`: imzo va tokenlarni solishtiradi, vaqti farq joyini oshkor qilmaydi.
 
 ### 9.10. `web`
@@ -353,6 +354,26 @@ return app.run(8080)
 - `app.max_sockets` (1000, oshsa 503), `app.max_message` (65536 bayt). Navbati 1 MB dan oshgan sekin mijoz uziladi. Server to'xtaganda 1001 bilan yopiladi.
 
 `Server`, `Db` va `Channel` qiymat semantikasidan istisno: nusxalari bitta narsani ko'rsatadi. `close()` dan keyin ishlatish xavfsiz: xato yoki panic bo'ladi.
+
+### 9.11. `memo`
+
+Shu dastur ichidagi umumiy xotira: matn kaliti, matn qiymati va muddat. Hamma oqim bitta joyni ko'radi, bazaga va boshqa serverlarga aloqasi yo'q.
+
+- `get(kalit) -> Option[str]`, `put(kalit, qiymat, soniya)` (0: muddatsiz), `remove(kalit) -> bool`, `clear()`.
+- `claim(kalit, qiymat, soniya) -> bool` faqat kalit band bo'lmasa yozadi: bir vaqtda chaqirganlardan bittasi `true` oladi. `remove_if(kalit, qiymat)` faqat qiymati shu bo'lsa o'chiradi. Ikkalasi birga oddiy qulf bo'ladi.
+- `add(kalit, n, soniya) -> int` sanagich, muddati birinchi qo'shishdan hisoblanadi.
+- `limit(bayt)`: jami joy, boshida 64 MB. Joy tugasa, eng uzoq o'qilmaganlari o'chadi, chegaraning 1/16 qismidan katta qiymat umuman saqlanmaydi. Shuning uchun yo'qolsa qayta hisoblanadigan narsagina qo'yiladi.
+
+### 9.12. `smtp`
+
+```
+let s = smtp.server("smtp://smtp.sayt.uz:587", "ism", "parol")
+s.send("men@sayt.uz", ["ali@x.uz"], "Subject: Salom\n\nXat matni")?
+```
+
+- Tizimdagi `libcurl` ishlatiladi. `smtp://` STARTTLS bilan, `smtps://` boshidan shifrlangan. Shifrlash shart va sertifikat tekshiriladi; `s.tls = false` faqat shu kompyuterdagi server uchun. `s.timeout` bitta xatga, boshida 30 soniya.
+- Tayyor xat matnini yuboradi: sarlavhalar va kodlash chaqiruvchining ishi. Qator oxirlari CRLF ga o'tkaziladi, bitta nuqtali qator buzilmaydi.
+- Xato kodi serverning javobi: 5xx bo'lsa, qayta yuborish foydasiz, 0 bo'lsa, ulanib bo'lmagan.
 
 ## 10. Asboblar
 

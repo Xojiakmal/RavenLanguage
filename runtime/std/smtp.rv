@@ -1,0 +1,29 @@
+// Xat yuborish (SMTP). Tayyor xat matnini serverga topshiradi, sarlavha va tanani yozish chaqiruvchining ishi.
+import http
+
+extern "Raven" "raven/smtp.h" {
+    fn _error() -> str
+    fn _send(url: str, user: str, password: str, from: str, to: str, data: str, tls: bool, timeout: float) -> int
+}
+
+struct Server {
+    // `smtp://host:587` (STARTTLS) yoki `smtps://host:465`.
+    url: str
+    user: str
+    password: str
+    // Shifrlash shart: server bilmasa yoki sertifikati noto'g'ri bo'lsa, xat ketmaydi.
+    tls: bool
+    // Bitta xat uchun, soniyada.
+    timeout: float
+}
+
+fn server(url: str, user: str, password: str) -> Server { return Server(url: url, user: user, password: password, tls: true, timeout: 30.0) }
+
+// `from` va `to` faqat manzil: `ali@sayt.uz`. Xato kodi serverniki: 5xx qayta yuborishdan foyda yo'qligini bildiradi.
+fn Server.send(self, from: str, to: List[str], data: str) -> Result[void] {
+    if to.len == 0 { return err("xat oluvchisi ko'rsatilmagan") }
+    let code = _send(self.url, self.user, self.password, from, to.join("\n"), data, self.tls, self.timeout)
+    let e = _error()
+    if e != "" { return err(Error(message: e, code: code)) }
+    return ok()
+}

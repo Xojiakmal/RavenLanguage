@@ -1,0 +1,28 @@
+// `suite.rs` dagi soxta SMTP server bilan: port birinchi argument.
+import os
+import smtp
+
+fn why(r: Result[void]) -> str {
+    match r {
+        ok => return "ketdi"
+        err(e) => return e.message
+    }
+}
+
+fn main() {
+    var s = smtp.server("smtp://127.0.0.1:{args()[0]}", "", "")
+    s.tls = false
+    print(s.send("men@x.uz", ["ali@x.uz", "vali@x.uz"], "Subject: Salom\n\nbir\r\n.ikki\n\nuch"))
+    match s.send("men@x.uz", ["yoq@x.uz"], "x") {
+        ok => print("ketdi")
+        err(e) => print("{e.code} {e.message}")
+    }
+    s.tls = true
+    print("xato {why(s.send("men@x.uz", ["ali@x.uz"], "x"))}")
+    print(why(s.send("men@x.uz", ["a@x.uz>\r\nDATA"], "x")))
+    print(why(s.send("men @x.uz", ["a@x.uz"], "x")))
+    let _ = os.stopping()
+    print("kutaman")
+    while not os.stopping() { os.sleep(0.01) }
+    print("to'xtadim")
+}

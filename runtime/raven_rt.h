@@ -622,6 +622,33 @@ static RvStr* rv_from_bytes(const char* p, int64_t n) {
     return r;
 }
 
+static const char rv_abc64[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+// `out` ga (n + 2) / 3 * 4 belgigacha yozadi, nol bayt qo'ymaydi. Uzunlikni qaytaradi.
+static size_t rv_b64(const uint8_t* p, size_t n, char* out, bool url_no_pad) {
+    char* o = out;
+    for (size_t i = 0; i < n; i += 3) {
+        size_t k = n - i < 3 ? n - i : 3;
+        uint32_t x = (uint32_t)p[i] << 16 | (k > 1 ? (uint32_t)p[i + 1] << 8 : 0) | (k > 2 ? p[i + 2] : 0);
+        for (size_t j = 0; j < 4; j++) {
+            char c = j > k ? '=' : rv_abc64[x >> (18 - 6 * j) & 63];
+            if (url_no_pad) {
+                if (c == '=') break;
+                c = c == '+' ? '-' : c == '/' ? '_' : c;
+            }
+            *o++ = c;
+        }
+    }
+    return (size_t)(o - out);
+}
+static RvStr* rv_base64(const char* p, size_t n) {
+    if (n == 0) return RV_EMPTY;
+    RvStr* s = rv_str_new((int64_t)((n + 2) / 3 * 4));
+    s->len = (int64_t)rv_b64((const uint8_t*)p, n, s->data, false);
+    s->data[s->len] = 0;
+    return s;
+}
+
 // Fayl tugasa NULL.
 static RvStr* rv_input(void) {
     static RV_TLS char* line;

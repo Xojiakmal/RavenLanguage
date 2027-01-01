@@ -8,6 +8,7 @@ extern "Raven" "raven/os.h" {
     fn _sleep(seconds: float) -> void
     fn _exit(code: int) -> void
     fn _run(words: str) -> int
+    fn _stopping() -> bool
     fn _error() -> str
 }
 
@@ -34,6 +35,10 @@ fn run(program: str, args: List[str]) -> Result[int] {
     if code < 0 { return err("{program}: {_error()}") }
     return ok(code)
 }
+
+// Dasturni to'xtatish so'raldimi (SIGTERM yoki Ctrl+C). Birinchi chaqiruvdan boshlab signal dasturni o'ldirmaydi:
+// sikl shuni tekshirib, ishini tugatib chiqadi. Ikkinchi signal odatdagidek darhol to'xtatadi.
+fn stopping() -> bool { return _stopping() }
 
 // Dasturni darhol tugatadi.
 fn exit(code: int) { _exit(code) }
