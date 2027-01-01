@@ -2203,8 +2203,32 @@ fn main() {
 
 - `channel(10)` 10 o'rinli navbat. To'lsa `send`, bo'sh bo'lsa `recv` kutadi.
 - `close()` dan keyin qolganlar olib bo'lingach, `recv` `none` beradi. Ishchi shunda tugaydi.
-- Qiymatlar nusxalanadi, oqimlar bir-birining o'zgaruvchisini buza olmaydi.
+- Oqimlar bir-birining o'zgaruvchisini buza olmaydi: har biri o'z nusxasi bilan ishlaydi.
 - `main` tugasa, hamma oqim to'xtaydi. Natijani kutib oling.
+
+Ro'yxatning har elementi ustida og'ir hisob bo'lsa, kanal ham kerak emas: `par_map` ishni hamma yadroga bo'ladi, tartib saqlanadi.
+
+```raven
+fn primes(n: int) -> int {
+    var count = 0
+    for i in 2..n {
+        var d = 2
+        while d * d <= i and i % d != 0 { d += 1 }
+        if d * d > i { count += 1 }
+    }
+    return count
+}
+
+fn main() {
+    print([1000, 20000, 50000].par_map(primes))
+}
+```
+
+```text
+[168, 2262, 5133]
+```
+
+Yengil ish uchun oddiy `map` tezroq: `par_map` elementlarni oqimlarga nusxalab beradi.
 
 ### Testlar
 
@@ -2330,6 +2354,7 @@ Dastur ishlayotganda `panic: ... fayl:qator` chiqsa, shu qatorga qarang: indeks 
 | `for k, v in d.items():` | `for k, v in d { }` |
 | `len(xs)`, `xs.append(1)` | `xs.len`, `xs.push(1)` |
 | `[x * 2 for x in xs if x > 1]` | `xs.filter(fn(x) => x > 1).map(fn(x) => x * 2)` |
+| `Pool().map(f, xs)` | `xs.par_map(f)` |
 | `lambda x: x + 1` | `fn(x) => x + 1` |
 | `"""matn"""` | `"""matn"""` (xom satr) |
 | `d.get("a", 0)` | `d.get_or("a", 0)` |

@@ -17,6 +17,7 @@
 #ifdef __GLIBC__
 #include <ucontext.h>
 #endif
+#include <sched.h>
 #include <unistd.h>
 
 #define RV_COLD __attribute__((cold, noinline))
@@ -25,7 +26,7 @@
 #define RV_IMM ((int64_t)1 << 62)
 
 // Har oqimning o'z konstantalari bor: hisoblagichlar atomar emas.
-// Oqimlar orasida faqat to'liq nusxa (`dup_`) o'tadi.
+// Oqimlar orasida faqat to'liq nusxa (`dup_`) yoki yakka egali qiymat (`give_`) o'tadi.
 #ifdef RV_THREADS
 #define RV_TLS _Thread_local
 #else
@@ -740,6 +741,16 @@ static RvStr* dup_str(RvStr* s) {
     r->len = s->len;
     return r;
 }
+static inline RvStr* give_str(RvStr* s) {
+    if (s->rc == 1) return s;
+    RvStr* r = dup_str(s);
+    release_str(s);
+    return r;
+}
+static inline int64_t give_int(int64_t v) { return v; }
+static inline double give_float(double v) { return v; }
+static inline bool give_bool(bool v) { return v; }
+static inline void* give_ptr(void* v) { return v; }
 static inline int64_t dup_int(int64_t v) { return v; }
 static inline double dup_float(double v) { return v; }
 static inline bool dup_bool(bool v) { return v; }
@@ -797,6 +808,31 @@ static void rv_on_segv(int sig, siginfo_t* info, void* ctx) {
 #endif
 
 // ---- Oqimlar ----
+
+static int64_t rv_cpus(void) {
+    cpu_set_t set;
+    // Konteynerga ajratilgan yadrolar soni.
+    if (sched_getaffinity(0, sizeof set, &set) == 0) return CPU_COUNT(&set);
+    long n = sysconf(_SC_NPROCESSORS_ONLN);
+    return n > 0 ? n : 1;
+}
+
+#define RV_SPIN 200
+// Kanal holati `same` dan o'zgarishini uxlamasdan qisqa kutadi: uxlab-uyg'onish bir necha mikrosoniya oladi.
+static bool rv_spin(int64_t* len, int64_t same, bool* spun, pthread_mutex_t* mu) {
+    if (*spun) return false;
+    *spun = true;
+    pthread_mutex_unlock(mu);
+    for (int i = 0; i < RV_SPIN && __atomic_load_n(len, __ATOMIC_RELAXED) == same; i++) {
+#if defined(__x86_64__)
+        __builtin_ia32_pause();
+#elif defined(__aarch64__)
+        __asm__ volatile("yield");
+#endif
+    }
+    pthread_mutex_lock(mu);
+    return true;
+}
 
 // Kutayotganda qolgan oqimlar tugashi mumkin, shuning uchun `rv_live` har soniyada qayta tekshiriladi.
 static void rv_wait(pthread_cond_t* cv, pthread_mutex_t* mu) {

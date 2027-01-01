@@ -1,0 +1,7 @@
+User(name: "u4999", tags: ["ushlangan", "qiymat", "4999"]) 2
+5000
+[] ["5"] [[1, 1], [2, 2], [3, 3]]
+[[1, 10, 20], [4, 20, 40]]
+[none, some("2"), some("3")]
+[Part(n: 1), Part(n: 2)]
+true

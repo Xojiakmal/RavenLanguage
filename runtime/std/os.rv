@@ -31,6 +31,9 @@ fn clock() -> float { return _clock() }
 
 fn sleep(seconds: float) { _sleep(seconds) }
 
+// Shu dastur ishlata oladigan yadrolar soni.
+fn cpus() -> int { return __cpus() }
+
 // Dasturni ishga tushirib, tugashini kutadi va chiqish kodini beradi. Kirish va chiqish umumiy.
 // Qobiq (shell) qatnashmaydi: argumentlar qanday bo'lsa, shunday yetib boradi.
 fn run(program: str, args: List[str]) -> Result[int] {

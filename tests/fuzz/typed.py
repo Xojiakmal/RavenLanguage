@@ -48,7 +48,7 @@ fn far[T](x: T) -> T {
     var r = b.recv().unwrap()
     r.push(x)
     let _ = r.pop()
-    return r[0]
+    return r.par_map(fn(y) => y)[0]
 }
 fn pick[T](c: bool, a: T, b: T) -> T {
     if c { return a }

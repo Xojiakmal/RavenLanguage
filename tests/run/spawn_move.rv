@@ -1,0 +1,120 @@
+// Kanal va `spawn` ga berilgan qiymat ko'chiriladi yoki nusxalanadi: yuboruvchida hech narsa o'zgarmaydi.
+enum Tree { leaf, node(Tree, List[str], Tree) }
+
+struct Pack {
+    name: str
+    rows: List[str]
+    by: Map[str, List[int]]
+    tree: Tree
+    f: fn(int) -> int
+    note: Option[str]
+    res: Result[str]
+}
+
+fn tree(n: int) -> Tree { return if n == 0 { Tree.leaf } else { Tree.node(tree(n - 1), ["t{n}", "doimiy"], tree(n - 1)) } }
+
+fn size(t: Tree) -> int {
+    match t {
+        leaf => return 0
+        node(a, xs, b) => return size(a) + xs.len + xs[0].len + size(b)
+    }
+}
+
+fn pack(i: int) -> Pack {
+    let base = ["asos {i}"]
+    return Pack(
+        name: "p{i}",
+        rows: ["a{i}", "b", ""],
+        by: {"k{i}": [i], "bosh": []},
+        tree: tree(i % 4),
+        f: fn(x) => x + base[0].len,
+        note: some("izoh {i}"),
+        res: if i % 2 == 0 { ok("") } else { err("xato {i}") },
+    )
+}
+
+fn sum(p: Pack) -> int {
+    var n = p.name.len + size(p.tree) + (p.f)(1) + p.note.or_else("").len
+    for r in p.rows { n += r.len }
+    for k, v in p.by { n += k.len + v.len }
+    match p.res {
+        ok(s) => n += s.len
+        err(e) => n += e.message.len
+    }
+    return n
+}
+
+fn work(jobs: Channel[Pack], out: Channel[Pack]) {
+    while some(p) = jobs.recv() {
+        var q = p
+        q.rows.push("ishchi")
+        q.by["ishchi"] = [1, 2]
+        q.name += "!"
+        out.send(q)
+    }
+}
+
+fn feed(jobs: Channel[Pack], n: int) {
+    let common = pack(7)
+    let keep = ["umumiy {n}"]
+    for i in 0..n {
+        // Yakka egali, boshqa ishlatilmaydi.
+        var fresh = pack(i)
+        fresh.rows.push("yangi")
+        jobs.send(fresh)
+        // Keyin ham ishlatiladi: nusxa.
+        var used = pack(i)
+        jobs.send(used)
+        used.rows.push("faqat bu yerda")
+        assert(used.rows.len == 4, "used")
+        // Qisman umumiy.
+        var part = common
+        part.rows = keep
+        part.rows.push("{i}")
+        jobs.send(part)
+        // O'zgarmas lokal va undan olingan qiymat.
+        let whole = pack(i)
+        let rows = whole.rows
+        jobs.send(whole)
+        assert(rows.len == 3 and rows[0] == "a{i}", "rows")
+        // Bitta lokal ikki joyda.
+        let twice = ["x{i}"]
+        jobs.send(Pack(name: twice[0], rows: twice, by: {"t": [i]}, tree: Tree.node(Tree.leaf, twice, Tree.leaf), f: fn(x) => x + twice.len, note: none, res: ok("")))
+    }
+    assert(common.rows.len == 3 and keep.len == 1, "umumiy")
+    jobs.close()
+}
+
+fn show(xs: List[str], m: Map[str, int], done: Channel[bool]) {
+    print(xs, m)
+    done.send(true)
+}
+
+fn main() {
+    let jobs: Channel[Pack] = channel(3)
+    let out: Channel[Pack] = channel(2)
+    spawn feed(jobs, 200)
+    for _i in 0..4 { spawn work(jobs, out) }
+    var n = 0
+    for _i in 0..1000 { n += sum(out.recv().unwrap()) }
+    print(n)
+
+    let done: Channel[bool] = channel(1)
+    for i in 0..3 {
+        var xs = ["s{i}"]
+        xs.push("oxirgi")
+        var m: Map[str, int] = {}
+        spawn show(xs, m, done)
+        done.recv()
+        m["keyin"] = i
+        assert(m.len == 1)
+    }
+    // Kanal ham, qiymat ham bitta lokaldan.
+    let chans: Channel[List[int]] = channel(1)
+    let pair = ["qoldi"]
+    chans.send([pair.len])
+    print(chans.recv(), pair)
+    let voids: Channel[List[Result[void]]] = channel(1)
+    voids.send([ok(), err("xato {pair.len}")])
+    print(voids.recv())
+}

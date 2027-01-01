@@ -98,6 +98,8 @@ struct Gen<'a> {
     out: String,
     frames: Vec<Vec<(String, Type)>>,
     owned_locals: HashSet<usize>,
+    /// Shu buyruqdan keyin bu blokda uchramaydigan lokallar (`send` va `spawn` uchun).
+    dying: Vec<usize>,
     loops: Vec<Loop>,
     fast: Vec<Fast>,
     tmp: usize,
@@ -140,6 +142,7 @@ pub fn emit(p: &Program, debug: bool, tests: bool) -> Result<String, Diag> {
         out: String::new(),
         frames: vec![],
         owned_locals: HashSet::new(),
+        dying: vec![],
         loops: vec![],
         fast: vec![],
         tmp: 0,
@@ -621,6 +624,9 @@ impl<'a> Gen<'a> {
             "json" | "unjson" => self.json_helper(op, t, &m, &mut s),
             "jsonw" => self.json_writer(t, &m, &mut s),
             "read" => self.json_reader(t, &m, &mut s),
+            "give" if matches!(t, Type::Struct(..) | Type::Enum(..) | Type::Fn(..)) => self.giver(t, &m, &mut s),
+            // Umumiy qism uchun.
+            "give" => _ = self.op("dup", t),
             _ => {}
         }
         if !s.is_empty() {
@@ -957,6 +963,51 @@ impl<'a> Gen<'a> {
         w!(s, "}}");
     }
 
+    /// Egaligi bilan berilgan qiymatni boshqa oqimga tayyorlaydi (`list.h` dagi `give` kabi).
+    fn giver(&mut self, t: &Type, m: &str, s: &mut String) {
+        let c = self.cty(t);
+        w!(s, "static {c} give_{m}({c} x) {{");
+        match t {
+            Type::Struct(i, a) => {
+                let fs: Vec<Type> = self.p.defs.structs[*i].fields.iter().map(|f| f.1.subst(a)).collect();
+                for (k, f) in fs.iter().enumerate() {
+                    if self.rc(f) {
+                        w!(s, "    x.f{k} = {}(x.f{k});", self.op("give", f));
+                    }
+                }
+            }
+            Type::Enum(i, a) => {
+                let dup = self.op("dup", t);
+                let vs: Vec<Vec<Type>> = (0..self.p.defs.enums[*i].variants.len()).map(|v| self.p.defs.payload(*i, a, v)).collect();
+                w!(s, "    switch (x.tag) {{");
+                for (v, fs) in vs.iter().enumerate() {
+                    w!(s, "    case {v}:");
+                    for k in 0..fs.len() {
+                        if self.is_boxed(t, v, k) {
+                            w!(s, "        if (x.u.v{v}.f{k}->rc != 1) goto copy;");
+                        }
+                    }
+                    for (k, f) in fs.iter().enumerate() {
+                        if self.rc(f) {
+                            let p = self.payload_path("x", t, v, k);
+                            w!(s, "        {p} = {}({p});", self.op("give", f));
+                        }
+                    }
+                    w!(s, "        return x;");
+                }
+                w!(s, "    }}\n    return x;\ncopy:;\n    {c} r = {dup}(x);\n    release_{m}(x);\n    return r;\n}}");
+                return;
+            }
+            // Ushlangan qiymatlarning egalari tashqaridan ko'rinmaydi.
+            _ => {
+                let dup = self.op("dup", t);
+                w!(s, "    {c} r = {dup}(x);\n    release_{m}(x);\n    return r;\n}}");
+                return;
+            }
+        }
+        w!(s, "    return x;\n}}");
+    }
+
     /// Qiymatni oraliq `Json` siz matnga yozadi. Natija `json_write(json_T(x))` bilan bayt-bayt bir xil.
     fn json_writer(&mut self, t: &Type, m: &str, s: &mut String) {
         w!(s, "static void jsonw_{m}(RvStr** b, {} x) {{", self.cty(t));
@@ -1265,20 +1316,21 @@ impl<'a> Gen<'a> {
         let TKind::Call(id, targs, args) = &e.kind else { unreachable!() };
         let targs = targs.iter().map(|t| self.ty(t)).collect();
         let f = self.fn_name(*id, targs);
+        let dying = std::mem::take(&mut self.dying);
         let vs = self.exs(&args.iter().collect::<Vec<_>>());
+        let tys: Vec<Type> = vs.iter().map(|v| v.ty.clone()).collect();
+        let vs = self.give(vs, &dying);
         self.spawned += 1;
         let n = self.spawned;
         let (mut s, mut call, mut free) = (String::new(), Vec::new(), String::new());
         w!(s, "struct sp{n} {{\n    char unused;");
         w!(self.out, "struct sp{n}* sp{n} = rv_alloc(sizeof *sp{n});");
         for (i, v) in vs.iter().enumerate() {
-            w!(s, "    {} a{i};", self.cty(&v.ty));
+            w!(s, "    {} a{i};", self.cty(&tys[i]));
             call.push(format!("a.a{i}"));
-            if self.rc(&v.ty) {
-                w!(self.out, "sp{n}->a{i} = {}({});", self.op("dup", &v.ty), v.c);
-                w!(free, "    release_{}(a.a{i});", self.mangle(&v.ty));
-            } else {
-                w!(self.out, "sp{n}->a{i} = {};", v.c);
+            w!(self.out, "sp{n}->a{i} = {v};");
+            if self.rc(&tys[i]) {
+                w!(free, "    release_{}(a.a{i});", self.mangle(&tys[i]));
             }
         }
         w!(self.out, "rv_spawn(run_sp{n}, sp{n}, {line});");
@@ -1321,10 +1373,56 @@ impl<'a> Gen<'a> {
 
     fn block(&mut self, b: &'a [TStmt]) {
         self.frames.push(vec![]);
-        for s in b {
+        for (i, s) in b.iter().enumerate() {
+            self.dying = self.last_uses(b, i);
             self.stmt(s);
         }
         self.pop_frame();
+    }
+
+    /// `b[i]` qiymatni boshqa oqimga bersa: shu blokda ochilgan va oxirgi marta shu qiymat ichida
+    /// ishlatilgan lokallar. Ularni oldinroq qo'yib yuborish nusxadan qutqaradi.
+    fn last_uses(&self, b: &'a [TStmt], i: usize) -> Vec<usize> {
+        let (chan, vals) = match &b[i].kind {
+            TStmtKind::Spawn(TExpr { kind: TKind::Call(_, _, v), .. }) => (None, &v[..]),
+            TStmtKind::Expr(TExpr { kind: TKind::Builtin("send", v), .. }) => (Some(&v[0]), &v[1..]),
+            _ => return vec![],
+        };
+        let has = |e: &TExpr, l: usize| e.any(&|e| matches!(e.kind, TKind::Local(k) if k == l));
+        let own = b[..i].iter().filter_map(|s| if let TStmtKind::Let(l, _) = s.kind { l } else { None });
+        own.filter(|&l| {
+            // O'zgarmas lokaldan olingan `let` uning xotirasini retainsiz ko'rsatishi mumkin.
+            let alias = || !self.f.locals[l].mutable && b[..i].iter().any(|s| matches!(&s.kind, TStmtKind::Let(_, e) if has(e, l)));
+            vals.iter().any(|e| has(e, l)) && !chan.is_some_and(|c| has(c, l)) && !mentions(&b[i + 1..], l) && !alias()
+        })
+        .collect()
+    }
+
+    /// Boshqa oqimga beriladigan qiymatlar: nusxalanadi yoki yakka egali bo'lsa ko'chiriladi.
+    fn give(&mut self, vs: Vec<Val>, dying: &[usize]) -> Vec<String> {
+        let tys: Vec<Type> = vs.iter().map(|v| v.ty.clone()).collect();
+        let mut out = Vec::new();
+        for v in vs {
+            let (ty, c) = (v.ty.clone(), self.take(v));
+            let t = self.fresh();
+            w!(self.out, "{} {t} = {c};", self.cty(&ty));
+            out.push(t);
+        }
+        for &l in dying {
+            let name = self.local(l);
+            for k in 0..self.frames.len() {
+                if let Some(at) = self.frames[k].iter().position(|x| x.0 == name) {
+                    let (c, ty) = self.frames[k].remove(at);
+                    self.release(&c, &ty);
+                }
+            }
+        }
+        for (c, ty) in out.iter_mut().zip(&tys) {
+            if self.rc(ty) {
+                *c = format!("{}({c})", self.op("give", ty));
+            }
+        }
+        out
     }
 
     // ---- Qiymatlar ----
@@ -1955,7 +2053,16 @@ impl<'a> Gen<'a> {
         if let Some(TKind::Ref(place)) = args.first().map(|a| &a.kind) {
             return self.mutating(name, place, &args[1..], ty, line);
         }
-        let vs = self.exs(&args.iter().collect::<Vec<_>>());
+        let dying = std::mem::take(&mut self.dying);
+        let mut vs = self.exs(&args.iter().collect::<Vec<_>>());
+        if name == "send" {
+            let v = vs.pop().unwrap();
+            let chan = self.stabilize(vs.pop().unwrap());
+            let v = self.give(vec![v], &dying);
+            let f = self.op("send", &chan.ty);
+            w!(self.out, "{f}({}, {}, {line});", chan.c, v[0]);
+            return self.void();
+        }
         let c: Vec<String> = vs.iter().map(|v| v.c.clone()).collect();
         let all = c.join(", ");
         let recv = vs.first().map_or(Type::Void, |v| v.ty.clone());
@@ -2069,6 +2176,7 @@ impl<'a> Gen<'a> {
                 let m = self.mangle(&ty);
                 format!("{ok} ? mk_{m}_0({t}) : mk_{m}_1()")
             }
+            "__cpus" => "rv_cpus()".into(),
             "__shape" => {
                 let Type::Enum(OPTION, a) = &recv else { unreachable!() };
                 let s = self.shape(&a[0], &mut vec![]);
@@ -2108,8 +2216,7 @@ impl<'a> Gen<'a> {
             "is_null" => format!("{all} == NULL"),
             _ if matches!(recv, Type::Chan(_)) => {
                 let f = self.op(name, &recv);
-                let v = if name == "send" { format!("{}({})", self.op("dup", &vs[1].ty), c[1]) } else { String::new() };
-                format!("{f}({}{}, {line})", c[0], if v.is_empty() { v } else { format!(", {v}") })
+                format!("{f}({all}, {line})")
             }
             _ if recv == Type::Str => match name {
                 "contains" => format!("rv_find({all}, 0) >= 0"),

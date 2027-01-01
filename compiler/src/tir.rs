@@ -80,6 +80,22 @@ pub enum TStmtKind {
     Block(Vec<TStmt>),
 }
 
+/// Buyruqlarda shu lokal o'zgaruvchi uchraydimi.
+pub fn mentions(b: &[TStmt], l: usize) -> bool {
+    use TStmtKind::*;
+    let e = |e: &TExpr| e.any(&|e| matches!(e.kind, TKind::Local(i) if i == l));
+    b.iter().any(|s| match &s.kind {
+        Let(_, x) | Expr(x) | Return(Some(x)) | Spawn(x) => e(x),
+        Assign(x, _, y) => e(x) || e(y),
+        If(c, a, b) => e(c) || mentions(a, l) || mentions(b, l),
+        While(x, b) | ForIn(_, _, x, b) => e(x) || mentions(b, l),
+        ForRange(_, x, y, _, b) => e(x) || e(y) || mentions(b, l),
+        Match(x, arms) => e(x) || arms.iter().any(|a| mentions(&a.1, l)),
+        Block(b) => mentions(b, l),
+        Return(None) | Break | Continue => false,
+    })
+}
+
 #[derive(Clone, Debug)]
 pub struct Local {
     pub name: String,

@@ -8,6 +8,45 @@ fn List[T].map[U](self, f: fn(T) -> U) -> List[U] {
     return out
 }
 
+struct Part[T] { at: int, items: List[T] }
+
+fn _par_work[T, U](jobs: Channel[Part[T]], out: Channel[Part[U]], f: fn(T) -> U) {
+    while some(p) = jobs.recv() {
+        out.send(Part(at: p.at, items: p.items.map(f)))
+    }
+}
+
+// `map` ning o'zi, lekin hamma yadroda. Har oqim elementlarning o'z nusxasi bilan ishlaydi.
+fn List[T].par_map[U](self, f: fn(T) -> U) -> List[U] {
+    let threads = min(__cpus(), self.len)
+    if threads < 2 {
+        return self.map(f)
+    }
+    // Bo'laklar oqimlardan ko'p: sekin elementlar bir joyga yig'ilib qolsa ham yadrolar bo'sh turmaydi.
+    let size = max(self.len / (threads * 8), 1)
+    let parts = (self.len + size - 1) / size
+    let jobs: Channel[Part[T]] = channel(parts)
+    let out: Channel[Part[U]] = channel(parts)
+    for _i in 0..threads {
+        spawn _par_work(jobs, out, f)
+    }
+    for i in 0..parts {
+        jobs.send(Part(at: i, items: self.slice(i * size, min((i + 1) * size, self.len))))
+    }
+    jobs.close()
+    var done: List[List[U]] = List.filled(parts, [])
+    for _i in 0..parts {
+        if some(p) = out.recv() {
+            done[p.at] = p.items
+        }
+    }
+    var all: List[U] = []
+    for p in done {
+        all.extend(p)
+    }
+    return all
+}
+
 fn List[T].filter(self, f: fn(T) -> bool) -> List[T] {
     var out: List[T] = []
     for x in self {

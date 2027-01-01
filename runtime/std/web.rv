@@ -14,7 +14,6 @@ extern "Raven" "raven/web.h" {
     fn _guard() -> bool
     fn _unguard() -> void
     fn _new() -> int
-    fn _cpus() -> int
     fn _route(app: int, method: str, path: str, kind: int, at: int) -> bool
     fn _dir(app: int, path: str) -> int
     fn _allow_origin(app: int, site: str) -> bool
@@ -388,7 +387,7 @@ struct App[S] {
 fn app[S](state: S) -> App[S] {
     return App(
         host: "127.0.0.1",
-        workers: max(16, 4 * _cpus()),
+        workers: max(16, 4 * __cpus()),
         max_body: 10 * 1024 * 1024,
         log: true,
         cors: [],

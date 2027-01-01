@@ -126,7 +126,7 @@ struct Checker {
 pub const BUILTIN_FNS: &[&str] = &[
     "print", "eprint", "input", "args", "panic", "assert", "abs", "min", "max", "sqrt", "pow", "floor", "ceil", "sin", "cos",
     "wrap_add", "wrap_mul", "int", "float", "str", "some", "none", "ok", "err",
-    "channel", "__unjson", "__read", "__shape", "__names", "__kinds",
+    "channel", "__unjson", "__read", "__cpus", "__shape", "__names", "__kinds",
 ];
 pub const BUILTIN_TYPES: &[&str] = &["List", "Map", "Option", "Result", "Error", "Channel", "Ptr"];
 
@@ -2077,6 +2077,7 @@ impl Checker {
                 let t = self.fresh(sp);
                 simple(self, &[Int], Chan(Box::new(t)))
             }
+            "__cpus" => simple(self, &[], Int),
             "__unjson" => {
                 let Some(j) = self.json else { return self.fail("E0212", sp, "`__unjson` topilmadi") };
                 let t = self.fresh(sp);

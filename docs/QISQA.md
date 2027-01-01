@@ -116,7 +116,7 @@ xato: port noto'g'ri: 99999
 
 - **Funksiyalar:** `print(x, ...)`, `eprint(x, ...)` (stderr), `input() -> Option[str]` (bitta qator), `args() -> List[str]` (dastur nomisiz), `panic(s)`, `assert(shart[, s])`, `abs min max`, `sqrt pow floor ceil sin cos` (`float`).
 - **str:** maydon `len` (bayt). `upper lower trim split(s) contains(s) starts_with(s) ends_with(s) replace(a, b) repeat(n) slice(a, b) chars() byte(i) pad_left(n, " ") pad_right(n, " ")`; Option qaytaradi: `find(s) to_int() to_float() strip_prefix(s) strip_suffix(s) split_once(s)`. `s[i]` yo'q.
-- **List:** maydon `len`; `xs[i]`, `xs[i] = x` (chegaradan chiqsa va manfiy indeksda panic). `push insert(i, x) remove(i) swap(i, j) clear reverse extend(ys) sort sort_by(fn(a, b) => a.n < b.n)` joyida o'zgartiradi; `sorted slice(a, b) contains(x) map filter any all count(f) join(", ")`; Option: `get(i) pop() last() find(f) index_of(x)`. `List.filled(n, 0)`. `a + b` ulaydi.
+- **List:** maydon `len`; `xs[i]`, `xs[i] = x` (chegaradan chiqsa va manfiy indeksda panic). `push insert(i, x) remove(i) swap(i, j) clear reverse extend(ys) sort sort_by(fn(a, b) => a.n < b.n)` joyida o'zgartiradi; `sorted slice(a, b) contains(x) map par_map(f) filter any all count(f) join(", ")`; Option: `get(i) pop() last() find(f) index_of(x)`. `par_map` hamma yadroda, og'ir `f` uchun. `List.filled(n, 0)`. `a + b` ulaydi.
 - **Map:** maydon `len`; `m[k]` (yo'q bo'lsa panic), `m[k] = v`, `get(k) -> Option`, `get_or(k, v) add(k, n) has(k) remove(k) keys() values() clear()`.
 - **Option, Result:** `is_some is_none is_ok is_err or_else(v) unwrap()`, Option'da `or_err("matn")`.
 

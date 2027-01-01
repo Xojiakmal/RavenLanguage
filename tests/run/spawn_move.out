@@ -1,0 +1,6 @@
+60945
+["s0", "oxirgi"] {}
+["s1", "oxirgi"] {}
+["s2", "oxirgi"] {}
+some([1]) ["qoldi"]
+some([ok, err(Error(message: "xato 1"))])

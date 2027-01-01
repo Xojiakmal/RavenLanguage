@@ -204,6 +204,20 @@ static @M* dup_@M(@M* m) {
     }
     return r;
 }
+//# give @K.give @V.give
+static @M* give_@M(@M* m) {
+    if (m->rc != 1) {
+        @M* r = dup_@M(m);
+        release_@M(m);
+        return r;
+    }
+    for (int64_t i = 0; i < m->used; i++) {
+        if (!m->ents[i].h) continue;
+        m->ents[i].k = give_@K(m->ents[i].k);
+        m->ents[i].v = give_@V(m->ents[i].v);
+    }
+    return m;
+}
 //# eq @V.eq
 static bool eq_@M(@M* a, @M* b) {
     if (a->len != b->len) return false;

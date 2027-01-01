@@ -87,14 +87,6 @@ static WebApp* web_app_of(int64_t id) {
     return a;
 }
 
-static int64_t web_cpus(void) {
-    cpu_set_t set;
-    // Konteynerga ajratilgan yadrolar soni.
-    if (sched_getaffinity(0, sizeof set, &set) == 0) return CPU_COUNT(&set);
-    long n = sysconf(_SC_NPROCESSORS_ONLN);
-    return n > 0 ? n : 1;
-}
-
 static bool web_name(const char* p, size_t n) {
     for (size_t i = 0; i < n; i++) {
         char c = p[i];

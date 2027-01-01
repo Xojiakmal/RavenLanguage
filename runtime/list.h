@@ -160,6 +160,17 @@ static @L* dup_@L(@L* x) {
     r->len = x->len;
     return r;
 }
+//# give @E.give
+// Egaligi bilan berilgan qiymatni boshqa oqimga tayyorlaydi: yakka egali qism joyida qoladi.
+static @L* give_@L(@L* x) {
+    if (x->rc != 1) {
+        @L* r = dup_@L(x);
+        release_@L(x);
+        return r;
+    }
+    for (int64_t i = 0; i < x->len; i++) x->data[i] = give_@E(x->data[i]);
+    return x;
+}
 //# eq @E.eq
 static bool eq_@L(@L* a, @L* b) {
     if (a->len != b->len) return false;

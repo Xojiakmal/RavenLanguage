@@ -36,6 +36,8 @@ static void release_@C(@C* c) {
 }
 //# dup
 static inline @C* dup_@C(@C* c) { return retain_@C(c); }
+//# give
+static inline @C* give_@C(@C* c) { return c; }
 //# eq
 static inline bool eq_@C(@C* a, @C* b) { return a == b; }
 //# show
@@ -43,22 +45,27 @@ static void show_@C(RvStr** b, @C* c, bool quoted) { rv_puts(b, "Channel"); }
 //# send
 // `v` egaligi navbatga o'tadi.
 static void send_@C(@C* c, @T v, int line) {
+    bool spun = false;
     pthread_mutex_lock(&c->mu);
     while (c->len == c->cap && !c->closed) {
         if (__atomic_load_n(&rv_live, __ATOMIC_RELAXED) == 1) rv_panic_in(&c->mu, "kanal to'la, oluvchi oqim yo'q: `send` abadiy kutadi", line);
+        if (rv_spin(&c->len, c->cap, &spun, &c->mu)) continue;
         rv_flush();
         rv_wait(&c->can_send, &c->mu);
     }
     if (c->closed) rv_panic_in(&c->mu, "yopilgan kanalga `send`", line);
-    c->buf[(c->head + c->len++) % c->cap] = v;
-    pthread_cond_signal(&c->can_recv);
+    c->buf[(c->head + c->len) % c->cap] = v;
+    __atomic_store_n(&c->len, c->len + 1, __ATOMIC_RELAXED);
     pthread_mutex_unlock(&c->mu);
+    pthread_cond_signal(&c->can_recv);
 }
 //# recv @O.core
 static @O take_@C(@C* c, bool wait, int line) {
+    bool spun = false;
     pthread_mutex_lock(&c->mu);
     while (wait && c->len == 0 && !c->closed) {
         if (__atomic_load_n(&rv_live, __ATOMIC_RELAXED) == 1) rv_panic_in(&c->mu, "kanal bo'sh, yuboruvchi oqim yo'q: `recv` abadiy kutadi", line);
+        if (rv_spin(&c->len, 0, &spun, &c->mu)) continue;
         rv_flush();
         rv_wait(&c->can_recv, &c->mu);
     }
@@ -66,10 +73,10 @@ static @O take_@C(@C* c, bool wait, int line) {
     if (c->len) {
         r = mk_@O_0(c->buf[c->head]);
         c->head = (c->head + 1) % c->cap;
-        c->len--;
-        pthread_cond_signal(&c->can_send);
+        __atomic_store_n(&c->len, c->len - 1, __ATOMIC_RELAXED);
     }
     pthread_mutex_unlock(&c->mu);
+    if (r.tag == 0) pthread_cond_signal(&c->can_send);
     return r;
 }
 static @O recv_@C(@C* c, int line) { return take_@C(c, true, line); }

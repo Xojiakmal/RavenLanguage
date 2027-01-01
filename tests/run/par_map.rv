@@ -1,0 +1,30 @@
+import os
+
+// Yadrodagi ichki tip bilan bir xil nom.
+struct Part { n: int }
+
+struct User { name: str, tags: List[str] }
+
+fn slow(n: int) -> int {
+    var x = n
+    for _i in 0..n % 1000 { x = (x * 31 + 7) % 1000003 }
+    return x
+}
+
+fn main() {
+    let xs: List[int] = List.filled(5000, 0)
+    var ys: List[int] = []
+    for i, _x in xs { ys.push(i) }
+    assert(ys.par_map(slow) == ys.map(slow), "tartib")
+    let add = ["ushlangan", "qiymat"]
+    let users = ys.par_map(fn(i) => User(name: "u{i}", tags: add + ["{i}"]))
+    assert(users == ys.map(fn(i) => User(name: "u{i}", tags: add + ["{i}"])), "struct")
+    print(users[4999], add.len)
+    print(users.par_map(fn(u) => u.tags.len).count(fn(n) => n == 3))
+    let none_: List[int] = []
+    print(none_.par_map(fn(x) => "{x}"), [5].par_map(fn(x) => "{x}"), [1, 2, 3].par_map(fn(x) => [x, x]))
+    print([1, 2].par_map(fn(x) => [x, 10, 20].par_map(fn(y) => x * y)))
+    print([1, 2, 3].par_map(fn(x) => if x > 1 { some("{x}") } else { none }))
+    print([1, 2].par_map(fn(n) => Part(n: n)))
+    print(os.cpus() > 0)
+}
