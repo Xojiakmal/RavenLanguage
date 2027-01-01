@@ -8,6 +8,7 @@
 - `http/site.rv`: `web_wire` sinovi `web` ilovasiga xom so'rovlar yuboradi (yo'llar, formalar, fayl yuklash, kirish, begona sayt, statik fayllar, xatolar), sanitizer ostida.
 - `http/stop.rv`: `web_stop` sinovi to'xtatishni tekshiradi (signal, ikkita ilova, handler va WebSocket ichidan `close()`).
 - `http/site.rv`: `web_socket` sinovi WebSocket qoidalarini xom kadrlar bilan tekshiradi (RFC 6455 namunalari, bo'laklar, yopilish kodlari, mavzular, chegaralar, to'xtash, buzilgan kadrlar).
+- `vendor`: import loyiha ildizidan va `vendor/` dan topilishi.
 - `watch`: `raven run --watch` fayl o'zgarganda qayta ishga tushirishi, kod xatosida eski dastur qolishi va to'xtashi.
 - `examples/` dagi dasturlar kompilyatsiya bo'lishi tekshiriladi.
 - Buzilgan matn: shu fayllarning 6000 ta tasodifiy buzilgan nusxasi kompilyatorni qulatmasligi, tekshiruvdan o'tgani esa C da ham kompilyatsiya bo'lishi kerak.

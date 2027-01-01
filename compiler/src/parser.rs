@@ -489,7 +489,11 @@ impl Parser {
         if self.is("{") {
             return Ok(StmtKind::Block(self.block()?));
         }
-        if self.is("fn") || self.is("struct") || self.is("enum") {
+        if self.is("fn") {
+            let msg = "funksiya ichida nomli funksiya yozilmaydi: `let f = fn(...) { ... }` deb yozing";
+            return Err(err("E0109", self.span(), msg));
+        }
+        if self.is("struct") || self.is("enum") {
             return Err(err("E0109", self.span(), "bu e'lon faqat faylning yuqori darajasida yoziladi"));
         }
         let e = self.expr()?;
@@ -720,6 +724,24 @@ impl Parser {
                 ExprKind::Map(items)
             }
             Tok::P("if") => return self.if_expr(),
+            Tok::P("fn") => {
+                self.next();
+                if let Tok::Ident(n) = self.peek() {
+                    let msg = format!("funksiya ichida nomli funksiya yozilmaydi: `let {n} = fn(...) {{ ... }}` deb yozing");
+                    return Err(err("E0107", self.span(), msg));
+                }
+                self.expect("(")?;
+                let params = self.comma_list(")", |p| {
+                    if p.is("inout") {
+                        return Err(err("E0311", p.span(), "nomsiz funksiyada `inout` parametr bo'lmaydi"));
+                    }
+                    let name = p.ident("parametr nomi")?;
+                    p.expect(":")?;
+                    Ok(Param { name, ty: Some(p.type_expr()?), inout: false })
+                })?;
+                let ret = if self.eat("->") { Some(self.type_expr()?) } else { None };
+                ExprKind::Closure(Box::new(Closure { params, ret, body: self.block()? }))
+            }
             Tok::P("match") => {
                 self.next();
                 let e = self.expr()?;

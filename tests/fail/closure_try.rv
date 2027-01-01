@@ -1,0 +1,6 @@
+fn main() {
+    let f = fn(s: str) -> int {
+        return s.to_int()? // xato: E0309
+    }
+    print(f("1"))
+}

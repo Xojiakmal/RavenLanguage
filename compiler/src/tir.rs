@@ -20,6 +20,8 @@ pub enum TKind {
     Interp(Vec<TExpr>),
     Local(usize),
     FnRef(usize, Vec<Type>),
+    /// `Program::fns` dagi tana va ushlangan o'zgaruvchilar (`Local`). Tip parametrlari o'rab turgan funksiyaniki.
+    Closure(usize, Vec<TExpr>),
     List(Vec<TExpr>),
     Map(Vec<(TExpr, TExpr)>),
     /// Yozilish tartibida: maydon raqami va qiymat.
@@ -97,6 +99,8 @@ pub struct TFn {
     pub ext: Option<Abi>,
     /// `extern` funksiya uchun `Program::links` dagi o'rni.
     pub link: usize,
+    /// Closure tanasi: ushlangan qiymatlar turadigan lokallar.
+    pub captures: Option<Vec<usize>>,
 }
 
 /// `extern` blokining sarlavhasi va kutubxonalari.
@@ -121,7 +125,7 @@ impl TExpr {
         use TKind::*;
         match &self.kind {
             Int(_) | Float(_) | Bool(_) | Str(_) | Local(_) | FnRef(..) | Bad => vec![],
-            Interp(v) | List(v) | Variant(_, v) | Call(_, _, v) | Builtin(_, v) => v.iter().collect(),
+            Interp(v) | List(v) | Variant(_, v) | Call(_, _, v) | Builtin(_, v) | Closure(_, v) => v.iter().collect(),
             Map(v) => v.iter().flat_map(|(k, v)| [k, v]).collect(),
             Struct(v) => v.iter().map(|(_, e)| e).collect(),
             Field(e, _) | Len(e) | Unary(_, e) | Ref(e) | Try(e) => vec![e],

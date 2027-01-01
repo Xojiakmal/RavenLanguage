@@ -1,0 +1,10 @@
+fn main() {
+    var n = 1
+    var xs = [1]
+    let f = fn() {
+        n += 1 // xato: E0401
+        xs.push(2) // xato: E0401
+    }
+    f()
+    n = xs.len
+}

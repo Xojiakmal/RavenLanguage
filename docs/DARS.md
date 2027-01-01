@@ -526,6 +526,30 @@ fn main() {
 42
 ```
 
+Nomsiz funksiya (closure) joyida yoziladi va tashqi o'zgaruvchilarni ko'radi:
+
+```raven
+fn adder(n: int) -> fn(int) -> int {
+    return fn(x: int) -> int { return x + n }
+}
+
+fn main() {
+    let add10 = adder(10)
+    print(add10(5))
+
+    var words = ["olma", "uzum", "nok"]
+    words.sort_by(fn(a: str, b: str) -> bool { return a.len < b.len })
+    print(words)
+}
+```
+
+```text
+15
+["nok", "olma", "uzum"]
+```
+
+Closure tashqi o'zgaruvchining yaratilgan paytdagi nusxasini oladi. Ichida uni o'zgartirib bo'lmaydi, natijani `return` bilan qaytaring.
+
 **Mashq.** Son tub ekanini aniqlaydigan `is_prime(n: int) -> bool` yozing va 30 gacha tub sonlarni chiqaring.
 
 <details><summary>Javob</summary>
@@ -2125,4 +2149,4 @@ Dastur ishlayotganda `panic: ... fayl:qator` chiqsa, shu qatorga qarang: indeks 
 | `class A:` | `struct A { }` va `fn A.metod(self)` |
 | `import json; json.loads(s)` | `import json` va `json.parse(s)` |
 
-Raven'da hozircha yo'q: meros, lambda, `async`, paketlar do'koni. Til qoidalarining to'liq bayoni: [SPEC.md](SPEC.md).
+Raven'da hozircha yo'q: meros, `async`, paketlar do'koni. Til qoidalarining to'liq bayoni: [SPEC.md](SPEC.md).

@@ -551,7 +551,7 @@ class Fn:
         x = lambda t, c=False: self.expr(t, d + 1, c)
         if k < 0.75:
             # Har tipga yaraydigan yo'llar.
-            c = r.randint(0, 17)
+            c = r.randint(0, 19)
             if c == 0:
                 a, b, q = x(B), x(t, ctx), x(t, ctx)
                 return f"(if {a[0]} {{ {b[0]} }} else {{ {q[0]} }})", lambda e: b[1](e) if a[1](e) else q[1](e)
@@ -633,6 +633,16 @@ class Fn:
                         return f"{a[0]}.f{j}", lambda e: a[1](e)[j]
             if c in (12, 13):
                 return self.match(t, d, ctx)
+            if c in (18, 19):
+                fs = [(n, q[1]) for s in self.scopes for n, q, _ in s if q[0] == "fn" and q[2] == t]
+                if fs and r.random() < 0.8:
+                    n, q = r.choice(fs)
+                    a = x(q, True)
+                    return f"{n}({a[0]})", lambda e: [f := e[n], f(a[1](e))][1]
+                if d < 3:
+                    q = p.ty(1)
+                    f, a = self.closure(q, t, 2), x(q, True)
+                    return f"{f[0]}({a[0]})", lambda e: [g := f[1](e), g(a[1](e))][1]
             if c == 14:
                 a, b, i = x(t), x(t), r.randint(0, 2)
                 return f"boxed({a[0]}, {b[0]})[{i}]", lambda e: [f := a[1](e), g := b[1](e)] and (f, g, f)[i]
@@ -652,6 +662,34 @@ class Fn:
                 return f"apply(same, {a[0]})", a[1]
         f = getattr(self, "e_" + (t if isinstance(t, str) else t[0]))
         return f(t, d, ctx, x) or self.lit(t, d, ctx)
+
+    def closure(self, q, t, depth):
+        """Nomsiz funksiya: tashqi nomlarning o'zgarmas nusxasini ko'radi."""
+        r, p = self.r, self.p
+        g = Fn(p, t)
+        p.n += 1
+        a = f"a{p.n}"
+        g.scopes = [[(n, ty, False) for n, ty, _ in s] for s in self.scopes] + [[(a, q, False)]]
+        body, run = g.block(depth, r.randint(0, 3), False)
+        v = g.expr(t, 1, True)
+
+        def make(e):
+            env = dict(e)
+
+            def go(x):
+                # Har chaqiruv o'z nusxasida: ichki `var` lar keyingisiga o'tmaydi.
+                own = {**env, a: x}
+                p.steps += 5
+                try:
+                    run(own)
+                    return v[1](own)
+                except Ret as y:
+                    return y.args[0]
+
+            return go
+
+        ind = "    " * (depth + 1)
+        return f"fn({a}: {p.rv(q)}) -> {p.rv(t)} {{\n{body}{ind}return {v[0]}\n{ind[4:]}}}", make
 
     def call(self, f, d):
         name, ps, _, run = f
@@ -1153,6 +1191,8 @@ class Fn:
         xs = [self.stmt(depth, loop, main) for _ in range(count)]
         if main:
             for n, t, _ in self.scopes[-1]:
+                if t[0] == "fn":
+                    continue
                 xs.append((f"print({n})", lambda e, n=n, t=t: self.p.print(self.p.show(t, e[n], True))))
         self.scopes.pop()
         ind = "    " * (depth + 1)
@@ -1170,6 +1210,15 @@ class Fn:
         self.refs = r.random() < 0.6
         k = r.random()
         some = [t for s in self.scopes for _, t, m in s if m]
+        if r.random() < 0.06 and depth < 3:
+            q, t = p.ty(2), p.ty(2)
+            a = self.closure(q, t, depth + 1)
+            n = self.fresh(("fn", q, t), False)
+
+            def run(e):
+                e[n] = a[1](e)
+
+            return f"let {n} = {a[0]}", run
         if k < 0.24 or not some:
             t = p.ty(3)
             a = self.expr(t, 0, True)

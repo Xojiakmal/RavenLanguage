@@ -78,6 +78,8 @@ struct Gen<'a> {
     /// `spawn` uchun oqim funksiyalari.
     spawns: String,
     spawned: usize,
+    /// Funksiya qiymatlari uchun chiqarilgan obyektlar (`o_`) va closure muhitlari (`cap_`).
+    objects: HashSet<String>,
     fns: HashMap<(usize, Vec<Type>), String>,
     fn_queue: Vec<(usize, Vec<Type>)>,
     too_deep: Option<u32>,
@@ -112,6 +114,7 @@ pub fn emit(p: &Program, debug: bool) -> Result<String, Diag> {
         lit_src: String::new(),
         spawns: String::new(),
         spawned: 0,
+        objects: HashSet::new(),
         fns: HashMap::new(),
         fn_queue: vec![],
         too_deep: None,
@@ -256,8 +259,8 @@ impl<'a> Gen<'a> {
             Type::Str => "RvStr*".into(),
             Type::Void => "void".into(),
             Type::Ptr => "void*".into(),
-            Type::List(_) | Type::Map(..) | Type::Chan(_) => format!("{m}*"),
-            Type::Struct(..) | Type::Enum(..) | Type::Fn(..) => m,
+            Type::List(_) | Type::Map(..) | Type::Chan(_) | Type::Fn(..) => format!("{m}*"),
+            Type::Struct(..) | Type::Enum(..) => m,
             _ => "int64_t".into(),
         }
     }
@@ -283,7 +286,7 @@ impl<'a> Gen<'a> {
             return *b;
         }
         let b = match t {
-            Type::Str | Type::List(_) | Type::Map(..) | Type::Chan(_) => true,
+            Type::Str | Type::List(_) | Type::Map(..) | Type::Chan(_) | Type::Fn(..) => true,
             Type::Struct(i, a) => {
                 let fs: Vec<Type> = self.p.defs.structs[*i].fields.iter().map(|f| f.1.subst(a)).collect();
                 fs.iter().any(|f| self.rc(f))
@@ -399,16 +402,14 @@ impl<'a> Gen<'a> {
         let mut out = String::new();
         for t in &types {
             let m = self.mangle(t);
-            if !matches!(t, Type::Fn(..)) {
-                w!(out, "typedef struct {m} {m};");
-            }
+            w!(out, "typedef struct {m} {m};");
         }
         for t in &types {
             if let Type::Fn(p, r) = t {
                 let (m, r) = (self.mangle(t), self.cty(r));
-                let p: Vec<_> = p.iter().map(|t| self.cty(t)).collect();
-                let p = if p.is_empty() { "void".into() } else { p.join(", ") };
-                w!(out, "typedef {r} (*{m})({p});");
+                let p: String = p.iter().map(|t| format!(", {}", self.cty(t))).collect();
+                // `drop` bo'sh bo'lsa, obyekt statik va o'zgarmas: hamma oqimga umumiy.
+                w!(out, "struct {m} {{\n    int64_t rc;\n    {r} (*call)({m}*{p});\n    void (*drop)({m}*);\n    {m}* (*dup)({m}*);\n}};");
             }
         }
         let mut done = HashSet::new();
@@ -540,12 +541,12 @@ impl<'a> Gen<'a> {
             Type::List(_) | Type::Map(..) | Type::Chan(_) => return self.template(t, op),
             Type::Fn(..) => {
                 if op == "core" {
-                    w!(s, "static inline {m} retain_{m}({m} f) {{\n    return f;\n}}");
-                    w!(s, "static inline void release_{m}({m} f) {{\n}}");
+                    w!(s, "static inline {m}* retain_{m}({m}* f) {{\n    if (f->drop) f->rc++;\n    return f;\n}}");
+                    w!(s, "static inline void release_{m}({m}* f) {{\n    if (f->drop && --f->rc == 0) f->drop(f);\n}}");
                 } else if op == "show" {
-                    w!(s, "static void show_{m}(RvStr** b, {m} f, bool quoted) {{\n    rv_puts(b, \"fn\");\n}}");
+                    w!(s, "static void show_{m}(RvStr** b, {m}* f, bool quoted) {{\n    rv_puts(b, \"fn\");\n}}");
                 } else if op == "dup" {
-                    w!(s, "static inline {m} dup_{m}({m} f) {{\n    return f;\n}}");
+                    w!(s, "static inline {m}* dup_{m}({m}* f) {{\n    return f->dup ? f->dup(f) : f;\n}}");
                 }
             }
             Type::Struct(i, a) => {
@@ -903,10 +904,20 @@ impl<'a> Gen<'a> {
             let star = if self.f.locals[i].inout { "*" } else { "" };
             ps.push(format!("{}{star} {}", self.cty(&t), self.local(i)));
         }
+        let f = self.f;
+        if f.captures.is_some() {
+            let tys = (0..f.params).map(|i| self.ty(&f.locals[i].ty)).collect();
+            let m = self.mangle(&Type::Fn(tys, Box::new(self.ret.clone())));
+            ps.insert(0, format!("{m}* env"));
+        }
         let ps = if ps.is_empty() { "void".into() } else { ps.join(", ") };
         let ret = self.cty(&self.ret.clone());
         w!(self.out, "static {ret} {name}({ps}) {{");
-        let f = self.f;
+        // Muhit chaqiruv davomida tirik: ushlanganlar qarzga olinadi.
+        for (k, &i) in f.captures.iter().flatten().enumerate() {
+            let t = self.ty(&f.locals[i].ty);
+            w!(self.out, "{} {} = ((struct cap_{name}*)env)->c{k};", self.cty(&t), self.local(i));
+        }
         self.block(&f.body);
         if self.ret != Type::Void {
             w!(self.out, "__builtin_unreachable();");
@@ -1170,9 +1181,25 @@ impl<'a> Gen<'a> {
             }
             TKind::FnRef(id, targs) => {
                 let targs = targs.iter().map(|t| self.ty(t)).collect();
-                let c = self.fn_name(*id, targs);
-                self.cty(&ty);
-                self.konst(c, ty)
+                let f = self.fn_name(*id, targs);
+                self.fn_object(&f, &ty, true)
+            }
+            TKind::Closure(id, from) => {
+                let f = self.fn_name(*id, self.targs.clone());
+                if from.is_empty() {
+                    return self.fn_object(&f, &ty, false);
+                }
+                let vs = self.exs(&from.iter().collect::<Vec<_>>());
+                let m = self.mangle(&ty);
+                self.environment(&f, &m, &vs);
+                let t = self.fresh();
+                w!(self.out, "struct cap_{f}* {t} = rv_alloc(sizeof *{t});");
+                w!(self.out, "{t}->f = ({m}){{1, {f}, drop_{f}, dup_{f}}};");
+                for (k, v) in vs.into_iter().enumerate() {
+                    let c = self.take(v);
+                    w!(self.out, "{t}->c{k} = {c};");
+                }
+                self.temp(&format!("&{t}->f"), ty)
             }
             TKind::List(items) => {
                 let m = self.mangle(&ty);
@@ -1283,7 +1310,8 @@ impl<'a> Gen<'a> {
                 let f = self.ex(f);
                 let f = if args.iter().any(has_ref) { self.stabilize(f) } else { f };
                 let a = self.args(args);
-                self.finish(format!("{}({})", f.c, a.join(", ")), ty)
+                let a: String = a.iter().map(|a| format!(", {a}")).collect();
+                self.finish(format!("{0}->call({0}{a})", f.c), ty)
             }
             TKind::Builtin(name, args) => self.builtin(name, args, ty, line),
             TKind::Try(x) => {
@@ -1329,6 +1357,47 @@ impl<'a> Gen<'a> {
             }
             TKind::Ref(_) | TKind::Bad => unreachable!("Ref faqat argument bo'ladi"),
         }
+    }
+
+    /// Hech narsa ushlamagan funksiya qiymati: statik obyekt. Oddiy funksiyaga `env` siz o'ram kerak.
+    fn fn_object(&mut self, f: &str, ty: &Type, wrap: bool) -> Val {
+        let Type::Fn(ps, r) = ty else { unreachable!() };
+        let m = self.mangle(ty);
+        if self.objects.insert(format!("o_{f}")) {
+            let mut s = String::new();
+            let call = if wrap {
+                let decl: String = ps.iter().enumerate().map(|(i, t)| format!(", {} a{i}", self.cty(t))).collect();
+                let args: Vec<_> = (0..ps.len()).map(|i| format!("a{i}")).collect();
+                let ret = if **r == Type::Void { "" } else { "return " };
+                w!(s, "static {} w_{f}({m}* env{decl}) {{\n    {ret}{f}({});\n}}", self.cty(r), args.join(", "));
+                format!("w_{f}")
+            } else {
+                f.to_string()
+            };
+            w!(s, "static const {m} o_{f} = {{1, {call}, NULL, NULL}};");
+            self.spawns.push_str(&s);
+        }
+        self.konst(format!("(({m}*)&o_{f})"), ty.clone())
+    }
+
+    /// Closure muhiti: ushlangan qiymatlar, ularni bo'shatish va boshqa oqim uchun to'liq nusxalash.
+    fn environment(&mut self, f: &str, m: &str, vs: &[Val]) {
+        if !self.objects.insert(format!("cap_{f}")) {
+            return;
+        }
+        let (mut s, mut free, mut copy) = (String::new(), String::new(), String::new());
+        w!(s, "struct cap_{f} {{\n    {m} f;");
+        for (k, v) in vs.iter().enumerate() {
+            w!(s, "    {} c{k};", self.cty(&v.ty));
+            if self.rc(&v.ty) {
+                w!(free, "    release_{}(c->c{k});", self.mangle(&v.ty));
+                w!(copy, "    r->c{k} = {}(c->c{k});", self.op("dup", &v.ty));
+            }
+        }
+        w!(s, "}};\nstatic void drop_{f}({m}* p) {{\n    struct cap_{f}* c = (struct cap_{f}*)p;\n{free}    free(c);\n}}");
+        w!(s, "static {m}* dup_{f}({m}* p) {{\n    struct cap_{f}* c = (struct cap_{f}*)p;");
+        w!(s, "    struct cap_{f}* r = rv_alloc(sizeof *r);\n    *r = *c;\n    r->f.rc = 1;\n{copy}    return &r->f;\n}}");
+        self.spawns.push_str(&s);
     }
 
     fn finish(&mut self, call: String, ty: Type) -> Val {

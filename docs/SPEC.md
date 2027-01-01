@@ -23,7 +23,7 @@ Til qoidalarining yagona manbai. Kompilyator va hujjat farq qilsa, avval shu fay
 | `Map[K, V]` | Hash jadval, qo'shilish tartibini saqlaydi |
 | `Option[T]` | `some(x)` yoki `none` |
 | `Result[T]` | `ok(x)` yoki `err("xabar")`; xato tipi `Error`, maydonlari `message: str` va `code: int` |
-| `fn(A, B) -> R` | Nomli funksiyaga havola |
+| `fn(A, B) -> R` | Funksiya qiymati: nomli funksiya yoki closure (5-bo'lim) |
 | `Channel[T]` | Oqimlar orasidagi navbat (9.3) |
 | `Ptr` | C kutubxonasidan kelgan ko'rsatkich (9.2) |
 | `void` | Qiymat yo'q |
@@ -99,6 +99,7 @@ Ustuvorlik, balanddan pastga:
 - `{` ifoda o'rnida `Map` literali: `{"a": 1}`. Bo'sh `[]` va `{}` uchun tip kontekstdan ma'lum bo'lishi shart.
 - `if` va `match` ifoda bo'la oladi, bunda har shox bitta ifoda: `let m = if a > b { a } else { b }`.
 - `x?`: `Result` da xatoni, `Option` da `none` ni joriy funksiyadan qaytaradi. Funksiya mos ravishda `Result` yoki `Option` qaytarishi kerak.
+- Closure (nomsiz funksiya): `fn(a: int) -> int { return a + n }`. Parametr va qaytish tiplari yoziladi, `inout` parametr bo'lmaydi. Tashqi o'zgaruvchilarning **yaratilgan paytdagi nusxasini** ushlaydi: keyingi o'zgarishlar ko'rinmaydi, ichida ularni o'zgartirib bo'lmaydi. `return` va `?` closure'ning o'zidan qaytadi. `spawn` va kanalda ushlangan qiymatlar ham to'liq nusxalanadi.
 
 ## 6. Gaplar
 
@@ -340,4 +341,4 @@ return app.run(8080)
 
 ## 11. v1 da yo'q
 
-Meros, foydalanuvchi trait'lari, makros, closure (tashqi o'zgaruvchini ushlaydigan funksiya), async/await, borrow checker, JIT, tuple, istisnolar (exceptions), paket reyestri, Python interop.
+Meros, foydalanuvchi trait'lari, makros, async/await, borrow checker, JIT, tuple, istisnolar (exceptions), paket reyestri, Python interop.

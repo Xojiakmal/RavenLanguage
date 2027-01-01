@@ -42,13 +42,15 @@ pub enum Place {
     Expr,
 }
 
+pub type Pending = (Span, String, Type, Option<Span>);
+
 #[derive(Default)]
 pub struct Ide {
     pub uses: Vec<Use>,
     pub items: Vec<Item>,
     pub place: Option<Place>,
     /// Tipi funksiya oxirida aniq bo'ladigan nomlar.
-    pending: Vec<(Span, String, Type, Option<Span>)>,
+    pending: Vec<Pending>,
     /// `Task`, `Task.title`, `http.listen`, `http.Request.json` -> e'lon joyi.
     defs: HashMap<String, Span>,
     pub main: bool,
@@ -155,6 +157,13 @@ impl Checker {
     pub(super) fn see_const(&mut self, span: Span, name: &str, ty: &Type) {
         let def = self.def(name);
         self.see_value(span, || format!("let {name}: "), ty, def);
+    }
+
+    /// Closure tanasi tugaguncha tashqi funksiyaning yozuvlari chetda turadi: tiplari boshqa.
+    pub(super) fn swap_pending(&mut self, other: &mut Vec<Pending>) {
+        if let Some(ide) = &mut self.ide {
+            std::mem::swap(&mut ide.pending, other);
+        }
     }
 
     pub(super) fn settle(&mut self) {
@@ -350,12 +359,15 @@ impl Checker {
         }
         let mut out = Vec::new();
         let mut seen = HashSet::new();
-        for s in self.f.scopes.iter().rev() {
-            for (n, &id) in s {
+        let mut f = Some(&self.f);
+        while let Some(st) = f {
+            for (n, &id) in st.scopes.iter().rev().flatten() {
                 if n != CURSOR && seen.insert(n.clone()) {
-                    out.push((n.clone(), Kind::Variable, self.show(&self.f.locals[id].ty)));
+                    let ty = self.defs.show(&st.zonk(&st.locals[id].ty), &st.tparams);
+                    out.push((n.clone(), Kind::Variable, ty));
                 }
             }
+            f = st.outer.as_deref();
         }
         let main = |n: &str| !n.contains('.') && !seen.contains(n);
         out.extend(self.fns.iter().filter(|(n, _)| main(n)).map(|(n, &id)| (n.clone(), Kind::Function, self.sig_text(id))));

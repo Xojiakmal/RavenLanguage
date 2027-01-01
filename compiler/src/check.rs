@@ -52,6 +52,46 @@ struct FnState {
     /// `MAX_SIZE` dan katta tip olgan o'zgaruvchi.
     too_big: Option<usize>,
     loops: usize,
+    params: usize,
+    /// Closure tanasida: o'rab turgan funksiya va undan ushlanganlar (u yerdagi, bu yerdagi lokal).
+    outer: Option<Box<FnState>>,
+    captures: Vec<(usize, usize)>,
+}
+
+impl FnState {
+    fn resolve(&self, t: &Type) -> Type {
+        let mut t = t.clone();
+        while let Type::Var(v) = t {
+            match &self.vars[v] {
+                Some(u) => t = u.clone(),
+                None => break,
+            }
+        }
+        t
+    }
+
+    fn zonk(&self, t: &Type) -> Type {
+        self.resolve(t).map(&mut |t| self.zonk(t))
+    }
+
+    fn has(&self, n: &str) -> bool {
+        self.scopes.iter().any(|s| s.contains_key(n)) || self.outer.as_ref().is_some_and(|f| f.has(n))
+    }
+
+    /// Lokal o'zgaruvchi. Tashqi funksiyadagisi shu yerda ushlanadi: nusxasi o'zgarmas lokal bo'ladi.
+    fn find(&mut self, n: &str) -> Option<usize> {
+        if let Some(id) = self.scopes.iter().rev().find_map(|s| s.get(n).copied()) {
+            return Some(id);
+        }
+        let f = self.outer.as_mut()?;
+        let from = f.find(n)?;
+        let id = self.locals.len();
+        self.locals.push(Local { name: n.to_string(), ty: f.zonk(&f.locals[from].ty), mutable: false, inout: false });
+        self.spans.push(f.spans[from]);
+        self.captures.push((from, id));
+        self.scopes[0].insert(n.to_string(), id);
+        Some(id)
+    }
 }
 
 struct Checker {
@@ -65,6 +105,8 @@ struct Checker {
     /// `json.Json`, agar `json` moduli yuklangan bo'lsa.
     json: Option<usize>,
     f: FnState,
+    /// Closure tanalari: `sigs` dan keyingi raqamlar.
+    closures: Vec<TFn>,
     ide: Option<ide::Ide>,
 }
 
@@ -95,6 +137,7 @@ fn run(decls: &[Decl], ide: Option<ide::Ide>) -> (Option<Program>, Vec<Diag>, Op
         diags: vec![],
         json: None,
         f: FnState::default(),
+        closures: vec![],
         ide,
     };
     c.declare(decls);
@@ -137,6 +180,7 @@ fn run(decls: &[Decl], ide: Option<ide::Ide>) -> (Option<Program>, Vec<Diag>, Op
                 });
             }
         }
+        fns.append(&mut c.closures);
         (Some(Program { defs: c.defs, fns, main, links, json: c.json, files: vec![] }), vec![], c.ide)
     } else {
         c.diags.sort_by_key(|d| (d.span.file, d.span.line, d.span.col));
@@ -580,18 +624,11 @@ impl Checker {
     }
 
     fn resolve(&self, t: &Type) -> Type {
-        let mut t = t.clone();
-        while let Type::Var(v) = t {
-            match &self.f.vars[v] {
-                Some(u) => t = u.clone(),
-                None => break,
-            }
-        }
-        t
+        self.f.resolve(t)
     }
 
     fn zonk(&self, t: &Type) -> Type {
-        self.resolve(t).map(&mut |t| self.zonk(t))
+        self.f.zonk(t)
     }
 
     fn unify(&mut self, a: &Type, b: &Type) -> bool {
@@ -671,7 +708,7 @@ impl Checker {
 
     fn function(&mut self, id: usize, f: &FnDecl) -> TFn {
         let s = &self.sigs[id];
-        self.f = FnState { tparams: s.tparams.clone(), ret: Some(s.ret.clone()), ..Default::default() };
+        self.f = FnState { tparams: s.tparams.clone(), ret: Some(s.ret.clone()), params: f.params.len(), ..Default::default() };
         let mut scope = HashMap::new();
         for (i, (n, ty, inout)) in s.params.iter().enumerate() {
             self.f.locals.push(Local { name: n.clone(), ty: ty.clone(), mutable: *inout, inout: *inout });
@@ -689,7 +726,67 @@ impl Checker {
             self.error("E0501", f.name.span, format!("`{name}` ning har bir yo'li `return` bilan tugashi kerak"));
         }
         let st = std::mem::take(&mut self.f);
-        TFn { name, params: f.params.len(), ret, locals: st.locals, body, vars: st.vars, ext: f.ext, link: 0 }
+        TFn { name, params: f.params.len(), ret, locals: st.locals, body, vars: st.vars, ext: f.ext, link: 0, captures: None }
+    }
+
+    /// Tanasi alohida funksiya bo'lib tekshiriladi, tashqi nomlar `FnState::find` da ushlanadi.
+    fn closure(&mut self, c: &Closure, sp: Span) -> TExpr {
+        let mut tys = Vec::new();
+        for p in &c.params {
+            let t = p.ty.as_ref().unwrap();
+            let ty = self.value_type(t);
+            self.well_formed(&ty, t.span);
+            tys.push(ty);
+        }
+        let ret = match &c.ret {
+            None => Type::Void,
+            Some(t) => {
+                let ty = self.type_of(t);
+                self.well_formed(&ty, t.span);
+                ty
+            }
+        };
+        let inner = FnState {
+            tparams: self.f.tparams.clone(),
+            ret: Some(ret.clone()),
+            params: tys.len(),
+            // Ushlanganlar va parametrlar.
+            scopes: vec![HashMap::new(), HashMap::new()],
+            ..Default::default()
+        };
+        let outer = std::mem::replace(&mut self.f, inner);
+        self.f.outer = Some(Box::new(outer));
+        let mut pending = Vec::new();
+        self.swap_pending(&mut pending);
+        for (p, ty) in c.params.iter().zip(&tys) {
+            self.bind(&p.name, ty.clone(), false);
+        }
+        let body = self.block(&c.body);
+        self.settle();
+        if ret != Type::Void && ret != Type::Err && !diverges(&body) {
+            self.error("E0501", sp, "bu funksiyaning har bir yo'li `return` bilan tugashi kerak");
+        }
+        self.swap_pending(&mut pending);
+        let mut st = std::mem::take(&mut self.f);
+        self.f = *st.outer.take().unwrap();
+        let line = sp.loc();
+        let mut from = Vec::new();
+        for (out, _) in &st.captures {
+            from.push(TExpr { kind: TKind::Local(*out), ty: self.f.locals[*out].ty.clone(), line });
+        }
+        let id = self.sigs.len() + self.closures.len();
+        self.closures.push(TFn {
+            name: "closure".into(),
+            params: tys.len(),
+            ret: ret.clone(),
+            locals: st.locals,
+            body,
+            vars: st.vars,
+            ext: None,
+            link: 0,
+            captures: Some(st.captures.iter().map(|c| c.1).collect()),
+        });
+        TExpr { kind: TKind::Closure(id, from), ty: Type::Fn(tys, Box::new(ret)), line }
     }
 
     fn bind(&mut self, n: &Name, ty: Type, mutable: bool) -> usize {
@@ -885,8 +982,13 @@ impl Checker {
             Some(r) => {
                 let l = &self.f.locals[r];
                 if !l.mutable {
-                    let is_param = self.f.scopes[0].get(&l.name) == Some(&r);
-                    let hint = if is_param { "parametr `inout` emas" } else { "u `var` bilan e'lon qilinmagan" };
+                    let hint = if r < self.f.params {
+                        "parametr `inout` emas"
+                    } else if self.f.captures.iter().any(|c| c.1 == r) {
+                        "nomsiz funksiya tashqi o'zgaruvchining nusxasini ushlaydi"
+                    } else {
+                        "u `var` bilan e'lon qilinmagan"
+                    };
                     let msg = format!("`{}` ni o'zgartirib bo'lmaydi: {hint}", l.name);
                     self.error("E0401", span, msg);
                 }
@@ -1049,7 +1151,7 @@ impl Checker {
             (ExprKind::Call(f, args), Type::Enum(id @ (OPTION | RESULT), a)) => {
                 let name = if *id == OPTION { "some" } else { "ok" };
                 match (&f.kind, &args[..]) {
-                    (ExprKind::Name(n), [Arg { name: None, amp: false, expr }]) if n == name && self.lookup(n).is_none() => {
+                    (ExprKind::Name(n), [Arg { name: None, amp: false, expr }]) if n == name && !self.f.has(n) => {
                         let v = self.value_for(expr, &a[0]);
                         Some(TExpr { kind: TKind::Variant(0, vec![v]), ty, line })
                     }
@@ -1123,6 +1225,7 @@ impl Checker {
                 mk(TKind::Interp(out), Type::Str)
             }
             ExprKind::Name(n) => self.name(n, sp),
+            ExprKind::Closure(c) => self.closure(c, sp),
             ExprKind::List(items) => {
                 let t = self.fresh(sp);
                 let items = items
@@ -1289,13 +1392,13 @@ impl Checker {
         Type::Err
     }
 
-    fn lookup(&self, n: &str) -> Option<usize> {
-        self.f.scopes.iter().rev().find_map(|s| s.get(n).copied())
-    }
-
     fn name(&mut self, n: &str, sp: Span) -> TExpr {
         self.complete_name(n);
-        if let Some(id) = self.lookup(n) {
+        if let Some(id) = self.f.find(n) {
+            if self.f.captures.iter().any(|c| c.1 == id) && self.f.locals[id].ty.any(&|t| matches!(t, Type::Var(_))) {
+                self.error("E0303", sp, format!("`{n}` ning tipi hali aniqlanmagan: uni avval `let` bilan saqlang"));
+                self.f.locals[id].ty = Type::Err;
+            }
             self.see_local(sp, id);
             return TExpr { kind: TKind::Local(id), ty: self.f.locals[id].ty.clone(), line: sp.loc() };
         }
@@ -1347,7 +1450,7 @@ impl Checker {
     /// `Shape.circle` dagi `Shape`, agar u o'zgaruvchi emas, enum bo'lsa.
     fn enum_name(&self, e: &Expr) -> Option<usize> {
         match &e.kind {
-            ExprKind::Name(n) if self.lookup(n).is_none() => match self.types.get(n) {
+            ExprKind::Name(n) if !self.f.has(n) => match self.types.get(n) {
                 Some(Head::Enum(i)) => Some(*i),
                 _ => None,
             },
@@ -1468,7 +1571,7 @@ impl Checker {
     fn call(&mut self, f: &Expr, args: &[Arg], sp: Span) -> TExpr {
         let line = sp.loc();
         match &f.kind {
-            ExprKind::Name(n) if self.lookup(n).is_none() => {
+            ExprKind::Name(n) if !self.f.has(n) => {
                 if let Some(&id) = self.fns.get(n) {
                     self.see_fn(sp, id);
                     return self.call_fn(id, None, args, sp);
@@ -1486,7 +1589,7 @@ impl Checker {
                     self.see_head(base.span, Head::Enum(id));
                     return self.variant(id, n, args, true);
                 }
-                if matches!(&base.kind, ExprKind::Name(l) if l == "List" && self.lookup(l).is_none()) {
+                if matches!(&base.kind, ExprKind::Name(l) if l == "List" && !self.f.has(l)) {
                     if n.s != "filled" {
                         return self.fail("E0214", n.span, format!("`List.{}` yo'q", n.s));
                     }

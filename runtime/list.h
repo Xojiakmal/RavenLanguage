@@ -189,8 +189,8 @@ static __attribute__((noinline)) void sort_@L(@L** p) {
 }
 #undef RV_LT
 //# sort_by @F.core
-#define RV_LT(a, b) f(a, b)
-static __attribute__((noinline)) void sort_by_@L(@L** p, @F f) {
+#define RV_LT(a, b) f->call(f, a, b)
+static __attribute__((noinline)) void sort_by_@L(@L** p, @F* f) {
 @SORT
 }
 #undef RV_LT

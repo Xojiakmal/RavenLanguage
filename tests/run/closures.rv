@@ -1,0 +1,117 @@
+// Nomsiz funksiyalar: nusxa ushlash, ichma-ich, generik, struct va Map ichida, oqimda.
+struct Route {
+    name: str
+    run: fn(str) -> Result[str]
+}
+
+struct Box[T] {
+    items: List[T]
+}
+
+fn Box[T].each(self, f: fn(T) -> void) {
+    for x in self.items { f(x) }
+}
+
+fn map[T, U](xs: List[T], f: fn(T) -> U) -> List[U] {
+    var out: List[U] = []
+    for x in xs { out.push(f(x)) }
+    return out
+}
+
+fn constant[T](v: T) -> fn() -> T {
+    return fn() -> T { return v }
+}
+
+fn adder(n: int) -> fn(int) -> int {
+    return fn(x: int) -> int { return x + n }
+}
+
+fn compose(f: fn(int) -> int, g: fn(int) -> int) -> fn(int) -> int {
+    return fn(x: int) -> int { return g(f(x)) }
+}
+
+fn twice(x: int) -> int { return x * 2 }
+
+fn number(s: str) -> Result[int] {
+    match s.to_int() {
+        some(n) => return ok(n)
+        none => return err("son emas: " + s)
+    }
+}
+
+fn worker(f: fn(int) -> str, out: Channel[str]) {
+    for i in 0..3 { out.send(f(i)) }
+    out.close()
+}
+
+fn main() {
+    let add = adder(10)
+    print(add(1), adder(5)(1), compose(add, twice)(1))
+
+    // Nusxa: tashqi o'zgaruvchi keyin o'zgarsa, closure eskisini ko'radi.
+    var names = ["a", "b"]
+    let first = fn() -> str { return names.join("-") }
+    names.push("c")
+    print(first(), names)
+
+    let prefix = "salom " + str(names.len)
+    print(map(names, fn(s: str) -> str { return prefix + s }))
+    print(map([1, 2, 3], fn(x: int) -> float { return float(x) / 2.0 }))
+
+    // Ichma-ich: ichki funksiya ikki qavat tashqaridagini ushlaydi.
+    let outer = fn(a: int) -> fn(int) -> str {
+        return fn(b: int) -> str { return "{prefix}:{a + b}" }
+    }
+    print(outer(1)(2))
+
+    let routes = [
+        Route(name: "ok", run: fn(s: str) -> Result[str] { return ok(prefix + s) }),
+        Route(name: "son", run: fn(s: str) -> Result[str] {
+            let n = number(s)?
+            return ok(str(n + names.len))
+        }),
+    ]
+    for r in routes {
+        match r.run("x") {
+            ok(v) => print(r.name, v)
+            err(e) => print(r.name, e.message)
+        }
+    }
+    print(routes[1].run("4"))
+
+    let box = Box(items: [3, 1, 2])
+    box.each(fn(x: int) { print("el", x * names.len) })
+
+    var order = [3, 1, 2]
+    let sign = -1
+    order.sort_by(fn(a: int, b: int) -> bool { return a * sign < b * sign })
+    print(order)
+
+    let table: Map[str, fn(int) -> int] = {"qo'sh": add, "ikki": twice, "kvadrat": fn(x: int) -> int { return x * x }}
+    for k, f in table { print(k, f(7)) }
+
+    print(constant("matn")(), constant([1, 2])())
+
+    // Parametr va ichki `let` tashqi nomni to'sadi.
+    let x = 1
+    let shadow = fn(x: int) -> int {
+        let y = x
+        let names = y + 1
+        return names
+    }
+    print(shadow(5), x)
+
+    var fs: List[fn() -> int] = []
+    for i in 0..3 { fs.push(fn() -> int { return i * i }) }
+    print(map(fs, fn(f: fn() -> int) -> int { return f() }))
+
+    // Oqimga to'liq nusxa o'tadi.
+    let out: Channel[str] = channel(1)
+    spawn worker(fn(i: int) -> str { return "{prefix} {i} {names.len}" }, out)
+    while true {
+        match out.recv() {
+            some(s) => print(s)
+            none => break
+        }
+    }
+}

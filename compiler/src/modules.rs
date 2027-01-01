@@ -488,6 +488,13 @@ impl Resolver<'_> {
                 args.iter_mut().for_each(|a| self.expr(&mut a.expr));
             }
             ExprKind::Try(a) | ExprKind::Unary(_, a) => self.expr(a),
+            ExprKind::Closure(c) => {
+                c.params.iter_mut().filter_map(|p| p.ty.as_mut()).for_each(|t| self.ty(t));
+                c.ret.iter_mut().for_each(|t| self.ty(t));
+                self.scopes.push(c.params.iter().map(|p| p.name.s.clone()).collect());
+                self.block(&mut c.body);
+                self.scopes.pop();
+            }
             ExprKind::If(c, a, b) => {
                 self.expr(c);
                 self.expr(a);

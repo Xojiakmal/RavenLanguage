@@ -40,7 +40,7 @@ pub struct EnumDecl {
     pub variants: Vec<(Name, Vec<TypeExpr>)>,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Param {
     pub name: Name,
     /// `self` uchun `None`.
@@ -140,6 +140,15 @@ pub enum ExprKind {
     Binary(BinOp, Box<Expr>, Box<Expr>),
     If(Box<Expr>, Box<Expr>, Box<Expr>),
     Match(Box<Expr>, Vec<(Pat, Expr)>),
+    Closure(Box<Closure>),
+}
+
+/// `fn(a: int) -> int { ... }`: nomsiz funksiya.
+#[derive(Clone, Debug)]
+pub struct Closure {
+    pub params: Vec<Param>,
+    pub ret: Option<TypeExpr>,
+    pub body: Vec<Stmt>,
 }
 
 #[derive(Clone, Debug)]
@@ -165,7 +174,7 @@ pub struct Pat {
     pub span: Span,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub enum StmtKind {
     Let { name: Name, mutable: bool, ty: Option<TypeExpr>, init: Expr },
     Assign(Expr, Option<BinOp>, Expr),
@@ -182,7 +191,7 @@ pub enum StmtKind {
     Block(Vec<Stmt>),
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Stmt {
     pub kind: StmtKind,
     pub span: Span,
