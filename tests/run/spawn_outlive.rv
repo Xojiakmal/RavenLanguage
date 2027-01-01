@@ -1,0 +1,41 @@
+// Ota oqim tugagach ham bola oqim o'z nusxalarini o'qiy oladi: bo'sh qiymatlar ham ota oqimga tegishli emas.
+import os
+
+struct Box {
+    marks: Map[str, int]
+    words: List[str]
+    name: str
+    extra: Option[Map[int, str]]
+    f: fn(int) -> int
+}
+
+fn child(b: Box, m: Map[str, List[int]], out: Channel[str], go: Channel[int]) {
+    go.recv()
+    var c = b
+    var n = m
+    out.send("{c.marks} {c.words} [{c.name}] {c.extra} {c.f(20)} {n}")
+    c.marks["a"] = 1
+    n["x"] = [1, 2]
+    c.words.push("so'z")
+    c.marks.clear()
+    c.marks["b"] = 2
+    out.send("{c.marks} {c.words} {n} {b.marks.len}")
+}
+
+fn parent(out: Channel[str], go: Channel[int], done: Channel[int]) {
+    spawn child(Box(marks: {}, words: [], name: "", extra: some({}), f: fn(x) => x + 1), {}, out, go)
+    done.send(1)
+}
+
+fn main() {
+    let out: Channel[str] = channel(40)
+    let go: Channel[int] = channel(20)
+    let done: Channel[int] = channel(20)
+    for _ in 0..20 { spawn parent(out, go, done) }
+    for _ in 0..20 { done.recv() }
+    os.sleep(0.1) // ota oqimlar to'liq tugasin
+    for _ in 0..20 { go.send(1) }
+    var seen: Map[str, int] = {}
+    for _ in 0..40 { seen.add(out.recv().unwrap(), 1) }
+    for k in seen.keys().sorted() { print(seen[k], k) }
+}

@@ -420,6 +420,14 @@ print(d.format("%d.%m.%Y %H:%M"), d.add_months(1).iso())
 - `math`: `pi tau e`, `exp log log2 log10 tan asin acos atan atan2(y, x) sinh cosh tanh cbrt hypot round trunc is_nan is_inf`, `fixed(x, n) -> str` (nuqtadan keyin `n` raqam), `clamp(x, past, yuqori)`, `gcd(a, b)`.
 - `random`: `range(a, b)` (`b` kirmaydi), `random()` (0 dan 1 gacha), `chance(p)`, `choice(xs) -> Option[T]`, `shuffle(&xs)`, `sample(xs, n)`, `seed(n)` (shu oqimda bir xil ketma-ketlik). Parol va token uchun emas: u yerda `crypto.token()`.
 
+### 9.17. `regex`
+
+- `compile(naqsh) -> Result[Regex]`, `escape(s)` (matnni harfma-harf qidirish uchun). Naqshni xom satrda yozing: oddiy satrda `{}` va `\` boshqa ma'noda.
+- Metodlar: `test(s) -> bool`, `find(s) -> Option[Match]`, `find_all(s)`, `replace(s, with)` (`$1`, `${1}`, `$0`, `$$`), `replace_with(s, fn(Match) -> str)`, `split(s)`.
+- `Match { text, start, end, groups: List[Option[str]] }`: joy bayt hisobida, `groups[0]` birinchi qavs, qatnashmagan guruh `none`.
+- Yozuv Python'nikiga yaqin: `. [a-z] [^a-z] \d \w \s \b ^ $ | ( ) (?: ) * + ? {n,m}` va dangasa shakllari (`*?`), bayroqlar faqat boshida: `(?i)`, `(?s)`, `(?m)`. `\d`, `\w`, `\b` faqat ASCII harflarni biladi. `$` faqat matnning eng oxiri.
+- `test` va `find` vaqti matn uzunligiga proporsional: yomon naqsh ham dasturni qotirmaydi. Shuning uchun `\1` havolasi va `(?=` kabi qarashlar yo'q. `find_all`, `replace` va `split` esa `a.*b|a` kabi naqshda uzun matnda kvadrat vaqt olishi mumkin.
+
 ## 10. Asboblar
 
 - `raven FAYL.rv [argumentlar]` dasturni ishga tushiradi, `raven run FAYL.rv` ham shu. Tanlovlar (`--debug`, `--sanitize`, `--native`) fayl nomidan oldin, undan keyingi hamma narsa dasturga beriladi.

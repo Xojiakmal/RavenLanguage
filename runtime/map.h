@@ -190,7 +190,12 @@ static void clear_@M(@M** p) {
 }
 //# dup @K.dup @V.dup
 static @M* dup_@M(@M* m) {
-    if (!m->len) return retain_@M(&empty_@M);
+    // Bo'shi ham yangi xotira: `empty_@M` shu oqimniki, oqim tugasa o'chadi.
+    if (!m->len) {
+        @M* r = rv_alloc(sizeof(@M));
+        *r = (@M){.rc = 1};
+        return r;
+    }
     @M* r = clone_@M(m);
     for (int64_t i = 0; i < r->used; i++) {
         if (!r->ents[i].h) continue;

@@ -1,0 +1,104 @@
+import regex
+
+fn group(g: Option[str]) -> str {
+    return match g {
+        some(s) => "'{s}'"
+        none => "-"
+    }
+}
+
+// Har moslik: chegarasi, matni va guruhlari.
+fn show(pattern: str, s: str) -> Result[void] {
+    let parts = regex.compile(pattern)?.find_all(s).map(fn(m) => "{m.start}-{m.end}'{m.text}'" + m.groups.map(group).join(""))
+    print("[{pattern}]", parts.join(" "))
+    return ok()
+}
+
+fn refuse(pattern: str) {
+    match regex.compile(pattern) {
+        ok(_) => print("[{pattern}] o'tdi")
+        err(e) => print(e.message)
+    }
+}
+
+// Har oqimning o'z keshi bor.
+fn count(r: regex.Regex, s: str, out: Channel[int]) {
+    var n = 0
+    for _ in 0..50 { n += r.find_all(s).len }
+    out.send(n)
+}
+
+fn main() -> Result[void] {
+    let mail = regex.compile("""(\w+)@(\w+)\.(com|uz)""")?
+    let text = "ali@mail.uz, vali@sayt.com; xato@joy"
+    print(mail.test(text), mail.test("yo'q"))
+    let m = mail.find(text).unwrap()
+    print(m.text, m.start, m.end, m.groups)
+    print(mail.find("yo'q").is_none(), mail.find_all("yo'q").len)
+    print(mail.replace(text, "$2:$1"))
+    print(mail.replace(text, """<$0> ${1}1 $$1 $x"""))
+    print(mail.replace_with(text, fn(x) => x.groups[0].unwrap().upper()))
+    print(mail.split(text))
+    print(regex.compile(""",\s*""")?.split("a, b,c,,d,"))
+
+    // Tanlash tartibi: eng chapdagi, keyin birinchi yozilgani.
+    show("a|ab", "abab")?
+    show("(?:a|ab)(?:c|bcd)", "abcd")?
+    show("a+?b??", "aab")?
+    show("<(.+?)>|<<", "<a><<b>>")?
+    show("(a)|(b)", "ab")?
+    show("(?:(a)|b)*", "abb")?
+    show("""a{2}|b{1,}|c{0,2}?d""", "aaabbccd")?
+    show("""x{""", """x{""")?
+
+    // Bo'sh mosliklar.
+    show("", "aé")?
+    show("a*", "baac")?
+    show("|a", "aa")?
+    show("""\b""", "ab cd")?
+    print(regex.compile("x*")?.replace("abxd", "-"), regex.compile("")?.split("ab"))
+
+    // Unicode: nuqta va to'plam bitta belgini oladi, \w va (?i) faqat ASCII.
+    show(".", "é日😀")?
+    show("[а-яё]+", "salom дунё!")?
+    show("""[^\w\s]""", "a é_1")?
+    show("""\x{65E5}|\xe9|\x41""", "A日é")?
+    show("(?i)[a-c]é+k", "BééK bÉk")?
+
+    // Bayroqlar va chegaralar.
+    show("""^\w+$""", "bir\nikki")?
+    show("""(?m)^\w+$""", "bir\nikki")?
+    show("a.c", "a\nc")?
+    show("(?s)a.c", "a\nc")?
+    show("(?im)^B.$", "a\nbx\n")?
+    show("""\Ba\B""", "a bab")?
+    show("""[]a\-\]^-]+""", "x]a-^")?
+
+    print(regex.escape("1+1 (a.b)?"))
+    print(regex.compile(regex.escape("a.b*[é]\n"))?.test("-a.b*[é]\n-"))
+
+    // Xom qidiruvda eksponensial yoki kvadrat vaqt olardi.
+    let long = "a".repeat(200000)
+    print(regex.compile("(a*)*b")?.test(long), regex.compile("(a|aa)+$")?.find(long).unwrap().end)
+    print(regex.compile("""(?:a?){50}a{50}""")?.find("a".repeat(50)).unwrap().end)
+    print(regex.compile("""(?:[ab]{0,30}c?){5}d""")?.find_all("abacab".repeat(500)).len)
+
+    // Keshga sig'maydigan miqdor, ichma-ich foydalanish va oqimlar.
+    var total = 0
+    for i in 0..60 { total += regex.compile("a+{i % 25}")?.find_all("aa{i % 7} a{i}").len }
+    print(total)
+    let digits = regex.compile("""\d+""")?
+    print(regex.compile("""\[(.*?)\]""")?.replace_with("[a1b22] 3 [c4]", fn(x) => digits.replace(x.text, "#")))
+    let out: Channel[int] = channel(4)
+    for _ in 0..4 { spawn count(mail, text, out) }
+    var sum = 0
+    for _ in 0..4 { sum += out.recv().unwrap() }
+    print(sum)
+
+    for p in [
+        "é(b", "a)", "[a", "*a", "a**", "^*", "[b-a]", """a{3,2}""", """a{,3}""", """(a)\1""", "(?=a)", "(?<!a)", "(?P<n>a)", "a(?i)b", """\q""",
+        """\x{110000}""", """a\""", """(?:a{1000}){1000}""",
+    ] { refuse(p) }
+    refuse("(".repeat(5000))
+    return ok()
+}

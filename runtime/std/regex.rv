@@ -1,0 +1,106 @@
+// Muntazam ifodalar. Qidiruv vaqti matn uzunligiga proporsional, yomon namuna ham dasturni osib qo'ymaydi.
+// Shuning uchun `\1` havolasi va `(?=` kabi qarashlar yo'q.
+
+extern "Raven" "raven/regex.h" {
+    fn _error() -> str
+    fn _check(pattern: str) -> bool
+    fn _test(pattern: str, s: str) -> bool
+    fn _scan(pattern: str, s: str, most: int, groups: bool) -> int
+    fn _groups() -> int
+    fn _at(i: int) -> int
+    fn _done() -> void
+    fn _replace(pattern: str, s: str, with: str) -> str
+    fn _escape(s: str) -> str
+}
+
+// Yig'ilgan shakli har oqimning C keshida turadi, shuning uchun nusxasi va oqimga berish arzon.
+struct Regex { _pattern: str }
+
+// `start` va `end` bayt hisobida. `groups[0]` birinchi `( )`, qatnashmagan guruh `none`.
+struct Match { text: str, start: int, end: int, groups: List[Option[str]] }
+
+// Bayroqlar namuna boshida: `(?i)` katta-kichik harf farqsiz, `(?s)` nuqta yangi qatorga ham mos, `(?m)` qator boshi va oxiri.
+fn compile(pattern: str) -> Result[Regex] {
+    if not _check(pattern) { return err(_error()) }
+    return ok(Regex(_pattern: pattern))
+}
+
+// Matnni namuna ichida harfma-harf qidirish uchun tayyorlaydi.
+fn escape(s: str) -> str { return _escape(s) }
+
+fn _stop_if_bad() {
+    let e = _error()
+    if e != "" { panic(e) }
+}
+
+fn _matches(r: Regex, s: str, most: int) -> List[Match] {
+    let n = _scan(r._pattern, s, most, true)
+    if n < 0 { _stop_if_bad() }
+    let count = _groups()
+    var out: List[Match] = []
+    var at = 0
+    for _ in 0..n {
+        let start = _at(at)
+        let end = _at(at + 1)
+        at += 2
+        var groups: List[Option[str]] = []
+        for _ in 0..count {
+            let from = _at(at)
+            groups.push(if from < 0 { none } else { some(s.slice(from, _at(at + 1))) })
+            at += 2
+        }
+        out.push(Match(text: s.slice(start, end), start: start, end: end, groups: groups))
+    }
+    _done()
+    return out
+}
+
+// Matnning biror joyi mosmi. Butun matn uchun namunani `^...$` orasiga oling.
+fn Regex.test(self, s: str) -> bool {
+    let found = _test(self._pattern, s)
+    if not found { _stop_if_bad() }
+    return found
+}
+
+// Eng chapdagi moslik.
+fn Regex.find(self, s: str) -> Option[Match] { return _matches(self, s, 1).get(0) }
+
+// Bo'sh va bo'sh bo'lmagan mosliklar navbatma-navbat kelishi mumkin.
+fn _most(s: str) -> int { return 2 * s.len + 2 }
+
+// Bir-birini qoplamaydigan hamma mosliklar.
+fn Regex.find_all(self, s: str) -> List[Match] { return _matches(self, s, _most(s)) }
+
+// Hamma moslikni almashtiradi. `with` ichida `$1` guruh, `$0` butun moslik, `$$` dollar belgisi.
+// `$1` dan keyin raqam kelsa, xom satrda `${1}` yoziladi. Yo'q guruh raqami panic.
+fn Regex.replace(self, s: str, with: str) -> str {
+    let out = _replace(self._pattern, s, with)
+    if out == "" { _stop_if_bad() }
+    return out
+}
+
+fn Regex.replace_with(self, s: str, f: fn(Match) -> str) -> str {
+    var out = ""
+    var done = 0
+    for m in self.find_all(s) {
+        out += s.slice(done, m.start)
+        out += f(m)
+        done = m.end
+    }
+    return out + s.slice(done, s.len)
+}
+
+// Mosliklar orasidagi bo'laklar: doim kamida bitta. Guruhlar natijaga qo'shilmaydi.
+fn Regex.split(self, s: str) -> List[str] {
+    let n = _scan(self._pattern, s, _most(s), false)
+    if n < 0 { _stop_if_bad() }
+    var out: List[str] = []
+    var done = 0
+    for i in 0..n {
+        out.push(s.slice(done, _at(2 * i)))
+        done = _at(2 * i + 1)
+    }
+    _done()
+    out.push(s.slice(done, s.len))
+    return out
+}

@@ -129,6 +129,7 @@ xato: port noto'g'ri: 99999
 - `time` (lahza `int`): `now()`, `utc(t) local(t) -> Date`, `at(t, "Asia/Tashkent")? parse(s)? -> Date`; `d.year .weekday`, `d.format("%d.%m.%Y %H:%M") iso() unix() add_days(n) add_months(n)`, `days_between(a, b) duration(s)`.
 - `csv`: `parse(s)? -> List[List[str]]`, `records(s)? -> List[Map[str, str]]`, `format(rows)`. `bytes`: `read(p)? write(p, b)? from(s) from_hex(s)?`, `b.len at(i) slice(a, b) text()? hex() base64()`.
 - `math`: `pi e exp log tan atan2(y, x) round fixed(x, 2) clamp`. `random`: `range(a, b) random() choice(xs) shuffle(&xs) sample(xs, n) seed(n)`.
+- `regex`: `compile("""\d+""")? -> Regex` (xom satr); `re.test(s) find(s) -> Option[Match] find_all(s) replace(s, "$1") split(s)`; `m.text .start .end .groups[0]` (`Option[str]`).
 - `sqlite`: quyidagi namuna; `sql` ham shunday, manzili `postgres://`, `mysql://`. `db.tx(f, arg)` tranzaksiya.
 - `crypto`: `hash_password(s) check_password(s, xesh) token() sha256(s) hmac(k, s) base64(s)`. `memo`: umumiy kesh, `smtp`: xat.
 

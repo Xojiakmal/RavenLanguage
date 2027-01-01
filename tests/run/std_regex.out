@@ -1,0 +1,61 @@
+true false
+ali@mail.uz 0 11 [some("ali"), some("mail"), some("uz")]
+true 0
+mail:ali, sayt:vali; xato@joy
+<ali@mail.uz> ali1 $1 $x, <vali@sayt.com> vali1 $1 $x; xato@joy
+ALI, VALI; xato@joy
+["", ", ", "; xato@joy"]
+["a", "b", "c", "", "d", ""]
+[a|ab] 0-1'a' 2-3'a'
+[(?:a|ab)(?:c|bcd)] 0-4'abcd'
+[a+?b??] 0-1'a' 1-2'a'
+[<(.+?)>|<<] 0-3'<a>''a' 3-7'<<b>''<b'
+[(a)|(b)] 0-1'a''a'- 1-2'b'-'b'
+[(?:(a)|b)*] 0-3'abb''a' 3-3''-
+[a{2}|b{1,}|c{0,2}?d] 0-2'aa' 3-5'bb' 5-8'ccd'
+[x{] 0-2'x{'
+[] 0-0'' 1-1'' 3-3''
+[a*] 0-0'' 1-3'aa' 3-3'' 4-4''
+[|a] 0-0'' 0-1'a' 1-1'' 1-2'a' 2-2''
+[\b] 0-0'' 2-2'' 3-3'' 5-5''
+-a-b--d- ["", "a", "b", ""]
+[.] 0-2'é' 2-5'日' 5-9'😀'
+[[а-яё]+] 6-14'дунё'
+[[^\w\s]] 2-4'é'
+[\x{65E5}|\xe9|\x41] 0-1'A' 1-4'日' 4-6'é'
+[(?i)[a-c]é+k] 0-6'BééK'
+[^\w+$] 
+[(?m)^\w+$] 0-3'bir' 4-8'ikki'
+[a.c] 
+[(?s)a.c] 0-3'a
+c'
+[(?im)^B.$] 2-4'bx'
+[\Ba\B] 3-4'a'
+[[]a\-\]^-]+] 1-5']a-^'
+1\+1 \(a\.b\)\?
+true
+false 200000
+50
+0
+34
+[a#b#] 3 [c#]
+400
+regex: `)` yetishmaydi (2-belgi)
+regex: ortiqcha `)`, belgining o'zi uchun `\)` yozing (2-belgi)
+regex: `]` yetishmaydi (1-belgi)
+regex: takrorlash belgisidan oldin takrorlanadigan narsa yo'q (1-belgi)
+regex: ikkita takrorlash ketma-ket: birinchisini `(?:...)` ichiga oling (3-belgi)
+regex: `^ $ \b \B` takrorlanmaydi (2-belgi)
+regex: oraliq teskari: boshi oxiridan katta (2-belgi)
+regex: takror chegarasi teskari: `{n,m}` da n <= m (2-belgi)
+regex: `{,m}` o'rniga `{0,m}` yozing (2-belgi)
+regex: guruhga qayta havola (`\1`) yo'q: qidiruv doim chiziqli vaqtda ishlaydi (4-belgi)
+regex: oldinga va orqaga qarash (`(?=`, `(?<=`) yo'q: qidiruv doim chiziqli vaqtda ishlaydi (1-belgi)
+regex: oldinga va orqaga qarash (`(?=`, `(?<=`) yo'q: qidiruv doim chiziqli vaqtda ishlaydi (1-belgi)
+regex: nomli guruh yo'q, oddiy `(...)` yozing (1-belgi)
+regex: bayroqlar `(?i)` faqat namuna boshida yoziladi (2-belgi)
+regex: noma'lum belgi `\q` (1-belgi)
+regex: bunday Unicode belgi yo'q (1-belgi)
+regex: `\` dan keyin belgi yo'q (2-belgi)
+regex: namuna juda katta: uni yoki takrorlar sonini qisqartiring
+regex: qavslar juda chuqur (201-belgi)

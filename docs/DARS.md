@@ -1310,6 +1310,28 @@ tayyor
 - Rasm kabi matn bo'lmagan fayl `bytes.read` bilan o'qiladi. Tasodifiy son: `random.range(1, 7)`.
 - Hozirgi vaqt: `time.at(time.now(), "Asia/Tashkent")?`.
 
+Matndan naqsh bo'yicha qidirish uchun `regex` bor. Naqsh `"""` ichida yoziladi: unda `\` va `{}` oddiy belgi.
+
+```raven
+import regex
+
+fn main() -> Result[void] {
+    let phone = regex.compile("""\+998 ?(\d{2}) ?(\d{7})""")?
+    let text = "Ali: +998901234567, Vali: +998 93 7654321"
+    for m in phone.find_all(text) { print(m.text, "kod:", m.groups[0].unwrap()) }
+    print(phone.replace(text, "($1) $2"))
+    print(regex.compile("""[,;]\s*""")?.split("olma, nok;anor"))
+    return ok()
+}
+```
+
+```text
++998901234567 kod: 90
++998 93 7654321 kod: 93
+Ali: (90) 1234567, Vali: (93) 7654321
+["olma", "nok", "anor"]
+```
+
 ### Kichik loyiha: xarajatlar daftari
 
 Shu paytgacha o'rganilganlarning hammasi bitta dasturda. `xarajat.rv`:
