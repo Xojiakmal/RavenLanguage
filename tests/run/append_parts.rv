@@ -1,0 +1,58 @@
+struct Page { html: str, n: int }
+
+fn shown(n: int) -> str { return "<{n}>" }
+
+fn grow(inout s: str) -> int {
+    s += "!"
+    return s.len
+}
+
+fn fill(inout out: str, rows: List[int]) {
+    for r in rows { out += "{r}," }
+}
+
+fn early(s: Option[int]) -> Option[str] {
+    var t = "a"
+    t += "{s?}b{shown(7)}"
+    return some(t)
+}
+
+fn main() {
+    // Nusxasi bor satr o'zgarmaydi.
+    var a = "x"
+    let b = a
+    a += "{1}-{2.5}-{true}-{b}"
+    print(a, b)
+    a += "{a}|{a.len}"
+    print(a)
+    a = "q"
+    a += "{grow(&a)}"
+    print(a)
+    a = a + "{b}{b}" + b + "{[b, b]}"
+    print(a)
+
+    var p = Page(html: "", n: 3)
+    for i in 0..3 { p.html += "{i}:{i * i};" }
+    p.html += "{p.n}"
+    print(p)
+    var xs = ["a", "b"]
+    let ys = xs
+    for i in 0..xs.len { xs[i] += "{i}{ys[1 - i]}" }
+    print(xs, ys)
+    var m: Map[str, str] = {"k": "v"}
+    let old = m
+    m["k"] += "{ys}{old["k"]}"
+    print(m, old)
+    var out = "["
+    fill(&out, [1, 2, 3])
+    print(out)
+    print(early(some(5)), early(none))
+
+    // Uzun va qisqa matn, ko'p baytli belgilar.
+    let long = "salom, dunyo! ".repeat(4) + "o‘zbek ғ 🐦 aa"
+    var cs = long.chars()
+    print(cs.len, cs.join("") == long, cs.slice(56, 69))
+    cs[0] += "S"
+    cs[1] += "{cs[0]}"
+    print(cs.slice(0, 4), cs[14], cs[15], "aba".chars())
+}

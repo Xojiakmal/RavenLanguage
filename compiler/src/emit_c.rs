@@ -1834,7 +1834,7 @@ impl<'a> Gen<'a> {
         let f = if name == "push" { format!("push_{}", self.mangle(&recv)) } else { self.op(name, &recv) };
         let mut a = vec![format!("&{lv}")];
         a.extend(c);
-        if matches!(name, "insert" | "swap") || (name == "remove" && matches!(recv, Type::List(_))) {
+        if matches!(name, "insert" | "swap" | "add") || (name == "remove" && matches!(recv, Type::List(_))) {
             a.push(line.to_string());
         }
         self.finish(format!("{f}({})", a.join(", ")), ty)
@@ -2169,15 +2169,14 @@ impl<'a> Gen<'a> {
             && let Some(adds) = self_append(place, rhs)
         {
             // `x = x + a + b`: nusxasiz, `x += a; x += b` kabi. Qiymatlar avval hisoblanadi: ichida `?` bo'lishi mumkin.
-            let p = self.prep(place, false);
-            let vs = self.exs(&adds);
-            let f = if ty == Type::Str { "rv_str_append".into() } else { self.op("append", &ty) };
-            for v in vs {
-                let v = if v.owned || v.long { v } else { let t = v.ty.clone(); let c = self.take(v); self.temp(&c, t) };
-                let lv = self.lvalue(&p);
-                w!(self.out, "{f}(&{lv}, {});", v.c);
-            }
-            return;
+            return self.append(place, &adds, &ty);
+        }
+        if op == Some(BinOp::Add)
+            && ty == Type::Str
+            && matches!(rhs.kind, TKind::Interp(_))
+            && !rhs.any(&|e| matches!(e.kind, TKind::Local(i) if Some(i) == place.root()) || has_ref(e))
+        {
+            return self.append(place, &[rhs], &ty);
         }
         let p = self.prep(place, has_ref(rhs));
         // `x += f(&x)`: `x` ning eski qiymati olinadi, `x = x + f(&x)` dagidek.
@@ -2222,6 +2221,40 @@ impl<'a> Gen<'a> {
         }
         let lv = self.lvalue(&p);
         self.store(&lv, &x, &ty);
+    }
+
+    /// Joyiga qo'shish. Qo'shiluvchilar joyning o'ziga tegmaydi; `"x{i}"` oraliq satrsiz yoziladi.
+    fn append(&mut self, place: &'a TExpr, adds: &[&'a TExpr], ty: &Type) {
+        let p = self.prep(place, adds.iter().any(|e| has_ref(e)));
+        let parts: Vec<&'a TExpr> = adds
+            .iter()
+            .flat_map(|e| match &e.kind {
+                TKind::Interp(ps) => ps.iter().collect(),
+                _ => vec![*e],
+            })
+            .collect();
+        let vs: Vec<_> = self
+            .exs(&parts)
+            .into_iter()
+            .map(|v| {
+                if v.owned || v.long || !self.rc(&v.ty) {
+                    return v;
+                }
+                let t = v.ty.clone();
+                let c = self.take(v);
+                self.temp(&c, t)
+            })
+            .collect();
+        let lv = self.lvalue(&p);
+        for v in vs {
+            if v.ty == *ty {
+                let f = if *ty == Type::Str { "rv_str_append".into() } else { self.op("append", ty) };
+                w!(self.out, "{f}(&{lv}, {});", v.c);
+            } else {
+                let f = self.op("show", &v.ty);
+                w!(self.out, "{f}(&{lv}, {}, false);", v.c);
+            }
+        }
     }
 
     /// Joyga yangi qiymat qo'yib, eskisini ozod qiladi.

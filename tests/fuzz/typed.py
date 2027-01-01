@@ -1405,6 +1405,12 @@ class Fn:
             if k == 1:
                 return f"{pl[0]}.clear()", upd(lambda m: ())
             b = x(t[2])
+            if k == 2 and t[2] == I:
+
+                def add(m, k, v):
+                    return mset(m, k, over(next((y for z, y in m if z == k), 0) + v, "+"))
+
+                return f"{pl[0]}.add({a[0]}, {b[0]})", upd(add, a, b)
 
             def run(e):
                 st = pl[1](e) + [("k", a[1](e))]

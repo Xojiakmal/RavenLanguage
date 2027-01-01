@@ -88,7 +88,7 @@ const TYPES: &[&str] = &["int", "float", "bool", "str", "void", "List", "Map", "
 const METHODS: &[&str] = &[
     "upper", "lower", "trim", "split", "contains", "starts_with", "ends_with", "replace", "repeat", "find", "slice",
     "chars", "byte", "to_int", "to_float", "is_null", "send", "recv", "try_recv", "close", "get", "push", "pop",
-    "insert", "remove", "swap", "clear", "reverse", "index_of", "sort", "sorted", "sort_by", "join", "get_or", "has",
+    "insert", "remove", "swap", "clear", "reverse", "index_of", "sort", "sorted", "sort_by", "join", "get_or", "has", "add",
     "keys", "values", "is_some", "is_none", "is_ok", "is_err", "or_else", "unwrap",
 ];
 

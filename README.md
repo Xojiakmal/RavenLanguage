@@ -79,7 +79,7 @@ TELEGRAM_TOKEN=... raven examples/echo_bot.rv  # token @BotFather dan olinadi
 TELEGRAM_TOKEN=... raven examples/reminder_bot.rv  # eslatma boti: "10m choy", /list, /del 1
 ```
 
-`--debug` debugger uchun, `--sanitize` xotira xatolarini qidirish uchun, `raven emit` C kodni ko'rsatadi.
+Yig'ilgan dastur `~/.cache/raven` da saqlanadi, shuning uchun ikkinchi marta u darhol ishga tushadi. `--native` shu protsessor uchun yig'adi, `--debug` debugger uchun, `--sanitize` xotira xatolarini qidirish uchun, `raven emit` C kodni ko'rsatadi.
 
 VS Code kengaytmasi va boshqa muharrirlar: [editors/vscode](editors/vscode). Til serveri: `raven lsp`.
 
@@ -90,27 +90,29 @@ VS Code kengaytmasi va boshqa muharrirlar: [editors/vscode](editors/vscode). Til
 | 0 | Spetsifikatsiya va namunalar | 30 namuna, kutilgan natijasi bilan | tayyor |
 | 1 | Lexer, parser, tip tekshirish | 30 namuna o'tadi, 50 xato dastur to'g'ri xato va qatorni beradi | tayyor |
 | 2 | C chiqarish va runtime | Namunalar kutilgan natijani beradi, ASan/UBSan toza | tayyor |
-| 3 | Tezlik darvozasi | 6 testda mediana C `-O2` dan ko'pi bilan 1.5 marta sekin | tayyor (1.08) |
+| 3 | Tezlik darvozasi | 6 testda mediana C `-O2` dan ko'pi bilan 1.5 marta sekin | tayyor (1.05) |
 | 4 | HTTP, JSON, SQLite, C kutubxonalari | Telegram echo-bot va JSON API ishlaydi | tayyor (bot soxta Telegram serverida sinalgan) |
 | 5 | Formatter, VS Code, LSP | Bitta haqiqiy bot Raven'da ishlaydi | tayyor (eslatma boti; haqiqiy Telegram tokeni bilan hali sinalmagan) |
 
 ## Tezlik
 
-`bench/run.sh` natijasi (2026-12-31, Ryzen 7 PRO 5850U, clang 23 `-O2`, 7 martadan eng yaxshisi, protsessor vaqti):
+`bench/run.sh` natijasi (2027-01-01, Ryzen 7 PRO 5850U, clang 23 `-O2`, 7 martadan eng yaxshisi, protsessor vaqti):
 
 | Test | C, ms | Raven, ms | Raven/C | Python'dan necha marta tez |
 |---|---|---|---|---|
-| fib | 207 | 418 | 2.02 | 23 |
-| nbody | 275 | 270 | 0.98 | 64 |
-| matrix | 94 | 117 | 1.24 | 111 |
-| sort | 751 | 839 | 1.12 | 21 |
-| map | 505 | 466 | 0.92 | 11 |
-| strings | 331 | 343 | 1.04 | 9 |
-| **mediana** | | | **1.08** | |
+| fib | 205 | 377 | 1.84 | 23 |
+| nbody | 274 | 269 | 0.98 | 57 |
+| matrix | 95 | 123 | 1.30 | 102 |
+| sort | 748 | 835 | 1.12 | 22 |
+| map | 497 | 454 | 0.91 | 12 |
+| strings | 329 | 262 | 0.80 | 11 |
+| **mediana** | | | **1.05** | |
+
+C varianti yo'q testlar: matn yig'ish 3 ms (Python'dan 183 marta tez), CSV 350 ms (6), guruhlash 145 ms (8), JSON 142 ms (2), kanal 465 ms (3). `raven fayl.rv` birinchi marta 160 ms da, keyin 2 ms da ishga tushadi.
 
 - C variantlarida chegara va to'lib ketish tekshiruvi yo'q, Raven'da bor. `fib` dagi farq asosan shu tekshiruvdan.
-- gcc bilan mediana 1.06, lekin `fib` 3.03 (`CC=gcc bench/run.sh`, 3 martadan).
-- Raven kodi `-fno-math-errno` bilan yig'iladi, C variantlari usiz.
+- gcc bilan mediana 0.98, lekin `fib` 3.05 (`CC=gcc bench/run.sh`, 3 martadan).
+- Raven kodi `-fno-math-errno -ffp-contract=off -falign-functions=32` bilan yig'iladi va mimalloc ishlatadi, C variantlari ularsiz.
 - Python kichikroq hajmda o'lchangan, Raven bilan bir xil hajmda solishtirilgan.
 
 ## Hujjatlar
@@ -122,4 +124,4 @@ VS Code kengaytmasi va boshqa muharrirlar: [editors/vscode](editors/vscode). Til
 - [bench](bench): Raven, C va Python'dagi bir xil 6 dastur, yana 5 tasi Raven va Python'da (matn, CSV, guruhlash, JSON, kanal)
 - [tests/run](tests/run): namuna dasturlar (`.rv`) va kutilgan natijalar (`.out`)
 
-Litsenziya: MIT
+Litsenziya: MIT. Ichida [mimalloc](https://github.com/microsoft/mimalloc) 3.7.3 bor (`runtime/mimalloc`, MIT, Microsoft).

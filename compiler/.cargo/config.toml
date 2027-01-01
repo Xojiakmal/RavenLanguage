@@ -1,0 +1,3 @@
+# Sinovlar yig'gan dasturlar foydalanuvchining ~/.cache/raven papkasini to'ldirmasin.
+[env]
+XDG_CACHE_HOME = { value = "target/cache", relative = true, force = true }

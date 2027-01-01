@@ -714,7 +714,7 @@ fn main() {
     let text = "olma anor olma uzum anor olma"
     var counts: Map[str, int] = {}
     for word in text.split(" ") {
-        counts[word] = counts.get_or(word, 0) + 1
+        counts.add(word, 1)
     }
     print(counts)
 }
@@ -723,6 +723,8 @@ fn main() {
 ```text
 {"olma": 3, "anor": 2, "uzum": 1}
 ```
+
+`add` kalit bo'lmasa noldan boshlaydi: `counts.add(word, 1)` bu `counts[word] = counts.get_or(word, 0) + 1` ning qisqasi va tezrog'i.
 
 **Mashq.** `"banan"` so'zida har harf necha marta uchrashini sanang.
 

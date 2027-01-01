@@ -1955,6 +1955,7 @@ fn builtin_method(ty: &Type, name: &str) -> Option<(&'static str, BSig)> {
             match name {
                 "get" => sig("get", false, vec![k], option(v)),
                 "get_or" => sig("get_or", false, vec![k, v.clone()], v),
+                "add" if matches!(v, Int | Float) => sig("add", true, vec![k, v], Void),
                 "has" => sig("has", false, vec![k], Bool),
                 "remove" => sig("remove", true, vec![k], option(v)),
                 "keys" => sig("keys", false, vec![], list(k)),

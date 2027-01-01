@@ -207,9 +207,9 @@ class Gen:
             a, b = e(I), e(I)
             if k < 2:
                 op = r.choice("+-")
-                return f"({a[0]} {op} {b[0]}) % 1000", f"mod({a[1]} {op} {b[1]}, 1000)"
+                return f"(({a[0]} {op} {b[0]}) % 1000)", f"mod({a[1]} {op} {b[1]}, 1000)"
             if k == 2:
-                return f"({a[0]} * {b[0]}) % 97", f"mod({a[1]} * {b[1]}, 97)"
+                return f"(({a[0]} * {b[0]}) % 97)", f"mod({a[1]} * {b[1]}, 97)"
             if k == 3:
                 t = r.choice([S, LI, LS, LL, MI, ML])
                 x = e(t)
@@ -318,6 +318,10 @@ class Gen:
                 e = self.expr(t)
                 if t in (S, LS, LI) and r.random() < 0.6:
                     k = r.randint(0, 3)
+                    if t == S and r.random() < 0.4:
+                        # `x += "..{e}.."` oraliq satrsiz yoziladi.
+                        q = self.expr(r.choice([S, I]))
+                        e = (f'"<{{{e[0]}}}|{{{q[0]}}}>"', f"('<' + str({e[1]}) + '|' + str({q[1]}) + '>')")
                     es = [e] if k < 3 else [e, self.expr(t)]
                     # Siklda o'zini o'ziga qo'shish matnni ikki karra o'stiraveradi.
                     root = re.match(r"\w+", p[0])[0]

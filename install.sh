@@ -11,6 +11,7 @@ root=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 
 if [ "${1:-}" = --remove ]; then
     rm -f "$bin/raven"
+    rm -rf "${XDG_CACHE_HOME:-$HOME/.cache}/raven"
     echo "O'chirildi: $bin/raven"
     exit
 elif [ $# -gt 0 ]; then

@@ -1,6 +1,7 @@
 //! Raven kompilyatori: `raven FAYL.rv`, `raven build | check | emit | fmt | lsp`.
 
 mod ast;
+mod cache;
 mod check;
 mod diag;
 mod emit_c;
@@ -31,6 +32,7 @@ const HELP: &str = "Raven dasturlash tili
 Tanlovlar (fayl nomidan oldin):
   --debug      -O0 va debugger ma'lumoti
   --sanitize   ASan va UBSan bilan
+  --native     shu kompyuter protsessori uchun: tezroq bo'lishi mumkin, boshqasida ishlamasligi mumkin
   --watch      fayl o'zgarsa dasturni qayta ishga tushirish (faqat run)
 
 Muhit: RAVEN_CC (C kompilyatori), RAVEN_CFLAGS (qo'shimcha bayroqlar)";
@@ -127,23 +129,53 @@ fn temp_dir() -> std::io::Result<Temp> {
     unreachable!()
 }
 
-fn compile_c(code: &str, links: &[tir::Link], dir: &Path, out: &Path, debug: bool, sanitize: bool) -> Result<(), String> {
+/// `build.rs` yig'gan obyekt, bo'sh bo'lishi ham mumkin.
+const MIMALLOC: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/mimalloc.o"));
+
+#[derive(Clone, Copy, Default)]
+struct Opts {
+    debug: bool,
+    sanitize: bool,
+    native: bool,
+}
+
+/// C kompilyatorlari, birinchi topilgani ishlatiladi.
+fn ccs() -> Vec<String> {
+    let set = std::env::var("RAVEN_CC").ok().filter(|s| !s.is_empty());
+    set.map_or(vec!["clang".to_string(), "gcc".to_string()], |c| vec![c])
+}
+
+fn compile_c(code: &str, links: &[tir::Link], dir: &Path, out: &Path, o: Opts) -> Result<(), String> {
     let c = dir.join("main.c");
     std::fs::write(&c, code).map_err(|e| format!("{}: {e}", c.display()))?;
-    let set = std::env::var("RAVEN_CC").ok().filter(|s| !s.is_empty());
-    let ccs = set.map_or(vec!["clang".to_string(), "gcc".to_string()], |c| vec![c]);
+    let flags = std::env::var("RAVEN_CFLAGS").unwrap_or_default();
+    // Sanitizer va statik libc o'z `malloc` ini talab qiladi.
+    let fast = !o.debug && !o.sanitize && !MIMALLOC.is_empty() && !flags.contains("-fsanitize") && !flags.contains("-static");
+    let alloc = dir.join("mimalloc.o");
+    if fast {
+        std::fs::write(&alloc, MIMALLOC).map_err(|e| format!("{}: {e}", alloc.display()))?;
+    }
+    let ccs = ccs();
     for cc in &ccs {
         let mut cmd = Command::new(cc);
-        cmd.args([if debug { "-O0" } else { "-O2" }, "-std=gnu11", "-fno-math-errno", "-w"]);
-        if debug || sanitize {
+        cmd.args([if o.debug { "-O0" } else { "-O2" }, "-std=gnu11", "-fno-math-errno", "-ffp-contract=off", "-w"]);
+        // Aks holda qisqa funksiyaning tezligi dasturning boshqa joyidagi o'zgarishdan 10% gacha tebranadi.
+        cmd.arg("-falign-functions=32");
+        if o.native {
+            cmd.arg("-march=native");
+        }
+        if o.debug || o.sanitize {
             cmd.arg("-g");
         }
-        if sanitize {
+        if o.sanitize {
             cmd.args(["-fsanitize=address,undefined", "-fno-sanitize-recover=all", "-DRV_SAN"]);
         }
-        cmd.args(std::env::var("RAVEN_CFLAGS").unwrap_or_default().split_whitespace());
+        cmd.args(flags.split_whitespace());
         // Ctrl+C bosilsa clang oraliq fayllarini tashlab ketadi, ular ham shu papka bilan o'chsin.
         cmd.env("TMPDIR", dir).arg("-o").arg(out).arg(&c);
+        if fast {
+            cmd.arg(&alloc).arg("-Wl,--gc-sections");
+        }
         for l in links.iter().flat_map(|l| &l.libs) {
             // Yo'l bo'lsa fayl, aks holda `-lnom`.
             cmd.arg(if l.contains('/') { l.clone() } else { format!("-l{l}") });
@@ -268,13 +300,13 @@ fn real_main() -> i32 {
             Err(_) => return fail("argument UTF-8 emas"),
         }
     }
-    let (mut debug, mut sanitize, mut watch) = (false, false, false);
+    let (mut o, mut watch) = (Opts::default(), false);
     let Some(mut cmd) = args.first().cloned() else {
         return say(&format!("{HELP}\n"));
     };
     // `python fayl.py` kabi: `raven fayl.rv`. Skript nomi (`#!` bilan) `.rv` siz ham bo'lishi mumkin.
     let known = ["run", "build", "check", "emit", "lsp", "fmt", "help", "version"].contains(&cmd.as_str());
-    if !known && (["--debug", "--sanitize", "--watch"].contains(&cmd.as_str()) || cmd.ends_with(".rv") || Path::new(&cmd).is_file()) {
+    if !known && (["--debug", "--sanitize", "--native", "--watch"].contains(&cmd.as_str()) || cmd.ends_with(".rv") || Path::new(&cmd).is_file()) {
         cmd = "run".to_string();
         args.insert(0, cmd.clone());
     }
@@ -289,8 +321,9 @@ fn real_main() -> i32 {
     let mut i = 1;
     while let Some(a) = args.get(i).filter(|a| a.starts_with("--")) {
         match a.as_str() {
-            "--debug" => debug = true,
-            "--sanitize" => sanitize = true,
+            "--debug" => o.debug = true,
+            "--sanitize" => o.sanitize = true,
+            "--native" => o.native = true,
             "--watch" if cmd != "run" => return fail("`--watch` faqat `raven run` bilan ishlaydi"),
             "--watch" => watch = true,
             _ => return fail(format!("noma'lum tanlov `{a}`")),
@@ -306,18 +339,23 @@ fn real_main() -> i32 {
         _ => return fail(format!("ortiqcha argument: {}", rest.join(" "))),
     }
     if watch {
-        return watch::run(file, rest, sanitize);
+        return watch::run(file, rest, o.sanitize);
     }
     let src = match read_source(file) {
         Ok(s) => s,
         Err(e) => return fail(e),
     };
     let loaded = modules::load(file, src, None);
-    let Some((code, links)) = translate(&loaded, debug || sanitize) else { return 1 };
+    let Some((code, links)) = translate(&loaded, o.debug || o.sanitize) else { return 1 };
     match cmd.as_str() {
         "check" => return 0,
         "emit" => return say(&code),
         _ => {}
+    }
+    let saved = if cmd == "run" { cache::Entry::new(&code, &links, o) } else { None };
+    if let Some(exe) = saved.as_ref().and_then(|s| s.open()) {
+        // Ishga tushmasa (masalan, papka `noexec`), odatdagidek yig'iladi.
+        let _ = exec(&exe, file, rest);
     }
     let tmp = match temp_dir() {
         Ok(t) => t,
@@ -328,22 +366,29 @@ fn real_main() -> i32 {
     } else if let Some(e) = bad_output(file, &out) {
         return fail(e);
     }
-    if let Err(e) = compile_c(&code, &links, &tmp.0, &out, debug, sanitize) {
+    if let Err(e) = compile_c(&code, &links, &tmp.0, &out, o) {
         return fail(unwritable(&out).map_or(e, |w| format!("`{}` yozilmadi: {w}", out.display())));
     }
     if cmd == "build" {
         return 0;
     }
-    // Dastur shu jarayonning o'rniga ishga tushadi: Ctrl+C va `kill` to'g'ri unga boradi. Fayl ochiq turgani uchun
-    // papkani oldindan o'chirsa bo'ladi.
-    use std::os::{fd::AsRawFd, unix::process::CommandExt};
+    if let Some(s) = saved {
+        s.save(&out);
+    }
     let exe = match std::fs::File::open(&out) {
         Ok(f) => f,
         Err(e) => return fail(format!("dastur ishga tushmadi: {e}")),
     };
     drop(tmp);
-    let e = Command::new(format!("/proc/self/fd/{}", exe.as_raw_fd())).arg0(&out).args(rest).exec();
-    fail(format!("dastur ishga tushmadi: {e}"))
+    fail(format!("dastur ishga tushmadi: {}", exec(&exe, file, rest)))
+}
+
+/// Dastur shu jarayonning o'rniga ishga tushadi: Ctrl+C va `kill` to'g'ri unga boradi. Fayl ochiq turgani uchun uni
+/// oldindan o'chirsa bo'ladi.
+fn exec(exe: &std::fs::File, file: &str, args: &[String]) -> std::io::Error {
+    use std::os::{fd::AsRawFd, unix::process::CommandExt};
+    let name = Path::new(file).file_stem().unwrap_or_default();
+    Command::new(format!("/proc/self/fd/{}", exe.as_raw_fd())).arg0(name).args(args).exec()
 }
 
 fn main() {

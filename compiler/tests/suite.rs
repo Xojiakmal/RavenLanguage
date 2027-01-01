@@ -340,6 +340,98 @@ fn command_line() {
     std::fs::remove_dir_all(&d).unwrap();
 }
 
+/// Saqlangan dastur faqat kod ham, sharoit ham o'zgarmaganda ishlatiladi.
+#[test]
+fn program_cache() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let d = temp("raven-cache");
+    let home = d.join("cache");
+    let (src, part) = (d.join("a.rv"), d.join("part.rv"));
+    let main = |n: i64| format!("import part\nfn main() {{ print({n}, part.f(), args()) }}\n");
+    std::fs::write(&src, main(1)).unwrap();
+    std::fs::write(&part, "fn f() -> int { return 1 }\n").unwrap();
+    let go = |args: &[&str], env: &[(&str, &str)]| {
+        let mut all = vec![("XDG_CACHE_HOME", home.to_str().unwrap())];
+        all.extend(env);
+        let o = raven(args, &src, b"", &all);
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+        String::from_utf8(o.stdout).unwrap()
+    };
+    let saved = || -> Vec<PathBuf> {
+        let all = std::fs::read_dir(home.join("raven")).map(|d| d.map(|e| e.unwrap().path()).collect());
+        all.unwrap_or_default()
+    };
+    // C kompilyatorisiz faqat saqlangan dastur ishlay oladi.
+    let bin = d.join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    let cc = bin.join("cc");
+    let count = d.join("count");
+    std::fs::write(&cc, format!("#!/bin/sh\necho x >> '{}'\nexec clang \"$@\"\n", count.display())).unwrap();
+    std::fs::set_permissions(&cc, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let cc = cc.to_str().unwrap();
+    let built = || std::fs::read_to_string(&count).map_or(0, |s| s.lines().count());
+    let env = [("RAVEN_CC", cc)];
+
+    assert_eq!(go(&[], &env), "1 1 []\n");
+    assert_eq!(go(&[], &env), "1 1 []\n");
+    assert_eq!((built(), saved().len()), (1, 1));
+    assert_eq!(std::fs::metadata(home.join("raven")).unwrap().mode() & 0o777, 0o700);
+
+    // Kod, modul va bayroq.
+    std::fs::write(&src, main(2)).unwrap();
+    assert_eq!(go(&[], &env), "2 1 []\n");
+    std::fs::write(&part, "fn f() -> int { return 5 }\n").unwrap();
+    assert_eq!(go(&[], &env), "2 5 []\n");
+    assert_eq!(go(&["--native"], &env), "2 5 []\n");
+    assert_eq!((built(), saved().len()), (4, 4));
+    for (args, extra) in [(&["--debug"][..], None), (&["--sanitize"], None), (&[], Some(("RAVEN_CFLAGS", "-O1")))] {
+        let env: Vec<_> = env.into_iter().chain(extra).collect();
+        assert_eq!(go(args, &env), "2 5 []\n");
+    }
+    assert_eq!((built(), saved().len()), (7, 4));
+    // Kompilyatorning o'zi yangilansa.
+    std::fs::write(cc, std::fs::read_to_string(cc).unwrap() + "# yangi\n").unwrap();
+    assert_eq!(go(&[], &env), "2 5 []\n");
+    assert_eq!((built(), saved().len()), (8, 5));
+
+    // Buzilgan, qisqargan va bo'sh fayl ishga tushmaydi, qaytadan yoziladi.
+    for (i, f) in [|b: &mut Vec<u8>| b[5000] ^= 1, |b: &mut Vec<u8>| b.truncate(3000), |b: &mut Vec<u8>| b.clear()].into_iter().enumerate() {
+        for p in saved() {
+            let mut b = std::fs::read(&p).unwrap();
+            f(&mut b);
+            std::fs::write(&p, b).unwrap();
+        }
+        assert_eq!(go(&[], &env), "2 5 []\n");
+        assert_eq!(go(&[], &env), "2 5 []\n");
+        assert_eq!(built(), 9 + i);
+    }
+
+    // Bir vaqtda ishga tushganlar bir-biriga xalaqit bermaydi.
+    std::fs::write(&src, main(3)).unwrap();
+    parallel(&[(); 16], |_| (go(&[], &env) == "3 5 []\n").then_some(()).ok_or("farq".to_string()));
+    assert_eq!(saved().len(), 6);
+    assert!(saved().iter().all(|p| p.extension().is_none()));
+
+    // Yozib bo'lmaydigan yoki boshqalar yoza oladigan papka.
+    let n = built();
+    for mode in [0o500, 0o777] {
+        std::fs::remove_dir_all(home.join("raven")).unwrap();
+        std::fs::create_dir(home.join("raven")).unwrap();
+        std::fs::set_permissions(home.join("raven"), std::fs::Permissions::from_mode(mode)).unwrap();
+        assert_eq!(go(&[], &env), "3 5 []\n");
+        assert_eq!(saved().len(), 0);
+    }
+    assert_eq!(go(&[], &[("XDG_CACHE_HOME", "/dev/null"), env[0]]), "3 5 []\n");
+    assert_eq!(built(), n + 3);
+
+    // C kutubxonasi kodga ko'rinmay o'zgarishi mumkin.
+    std::fs::set_permissions(home.join("raven"), std::fs::Permissions::from_mode(0o700)).unwrap();
+    std::fs::write(&src, "extern \"C\" { fn labs(n: int) -> int }\nfn main() { print(labs(-4)) }\n").unwrap();
+    assert_eq!(go(&[], &env), "4\n");
+    assert_eq!(saved().len(), 0);
+    std::fs::remove_dir_all(&d).unwrap();
+}
+
 #[test]
 fn deep_nesting() {
     let n = 100_000;

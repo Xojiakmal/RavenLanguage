@@ -258,7 +258,17 @@ static @L* split_@L(RvStr* s, RvStr* sep, int line) {
 //# chars
 static @L* chars_@L(RvStr* s) {
     @L* x = new_@L(s->len);
+    // Bir baytli har belgidan bitta nusxa yetadi.
+    RvStr* ascii[128];
+    bool many = s->len > 32;
+    if (many) memset(ascii, 0, sizeof ascii);
     for (int64_t i = 0, k; i < s->len; i += k) {
+        uint8_t c = (uint8_t)s->data[i];
+        if (many && c < 128) {
+            k = 1;
+            x->data[x->len++] = ascii[c] ? retain_str(ascii[c]) : (ascii[c] = rv_str_of(s->data + i, 1));
+            continue;
+        }
         k = rv_char_len(s->data[i]);
         push_@L(&x, rv_str_of(s->data + i, k));
     }

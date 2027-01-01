@@ -1,7 +1,7 @@
 //! `raven run --watch`: fayllar o'zgarsa dasturni qayta quradi va qayta ishga tushiradi.
 
 use crate::modules::{self, Loaded};
-use crate::{Temp, compile_c, fail, read_source, temp_dir, translate};
+use crate::{Opts, Temp, compile_c, fail, read_source, temp_dir, translate};
 use std::fs::Metadata;
 use std::io::Write;
 use std::os::unix::fs::MetadataExt;
@@ -226,7 +226,7 @@ impl Watch<'_> {
         if self.running.is_some() && code == self.code {
             return Ok(None);
         }
-        compile_c(&code, &links, &self.tmp.0, exe, true, self.sanitize).map_err(Some)?;
+        compile_c(&code, &links, &self.tmp.0, exe, Opts { debug: true, sanitize: self.sanitize, native: false }).map_err(Some)?;
         Ok(Some(code))
     }
 

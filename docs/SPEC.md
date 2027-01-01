@@ -131,7 +131,7 @@ match shape {
 
 **List:** `len` (maydon), `xs[i]` (chegaradan chiqsa panic), `get(i) -> Option[T]`, `push(x)`, `pop() -> Option[T]`, `insert(i, x)`, `remove(i) -> T`, `swap(i, j)`, `clear()`, `reverse()`, `slice(a, b)`, `contains(x)`, `index_of(x) -> Option[int]` (`Eq`), `sort()`, `sorted()` (`Ord`, barqaror), `sort_by(f)` (`f: fn(T, T) -> bool`, "oldin turadi"; barqaror). `List[str]` da `join(sep)`. `List.filled(n, x)` n ta nusxa yaratadi.
 
-**Map:** `len` (maydon), `m[k]` (kalit bo'lmasa panic), `m[k] = v`, `get(k) -> Option[V]`, `get_or(k, v)`, `has(k)`, `remove(k) -> Option[V]`, `keys()`, `values()`, `clear()`.
+**Map:** `len` (maydon), `m[k]` (kalit bo'lmasa panic), `m[k] = v`, `get(k) -> Option[V]`, `get_or(k, v)`, `add(k, n)` (qiymat `int` yoki `float`: `m[k] = m.get_or(k, 0) + n`, bitta qidiruv), `has(k)`, `remove(k) -> Option[V]`, `keys()`, `values()`, `clear()`.
 
 **Option, Result:** `is_some() is_none() is_ok() is_err()`, `or_else(qiymat)`, `unwrap()` (bo'lmasa panic).
 
@@ -378,7 +378,10 @@ s.send("men@sayt.uz", ["ali@x.uz"], "Subject: Salom\n\nXat matni")?
 
 ## 10. Asboblar
 
-- `raven FAYL.rv [argumentlar]` dasturni ishga tushiradi, `raven run FAYL.rv` ham shu. Tanlovlar (`--debug`, `--sanitize`) fayl nomidan oldin, undan keyingi hamma narsa dasturga beriladi.
+- `raven FAYL.rv [argumentlar]` dasturni ishga tushiradi, `raven run FAYL.rv` ham shu. Tanlovlar (`--debug`, `--sanitize`, `--native`) fayl nomidan oldin, undan keyingi hamma narsa dasturga beriladi.
+- Yig'ilgan dastur `$XDG_CACHE_HOME/raven` yoki `~/.cache/raven` da saqlanadi (256 MB gacha), keyingi safar C kompilyatori ishlamaydi. Kod, modul, tanlov, `raven` yoki C kompilyatori o'zgarsa, qaytadan yig'iladi. `extern "C"` li dastur, `--debug`, `--sanitize` va `RAVEN_CFLAGS` bilan yig'ilgani saqlanmaydi. Papkani istalgan payt o'chirsa bo'ladi.
+- `--native`: shu kompyuter protsessorining hamma buyruqlari ishlatiladi (`-march=native`). Sonli sikllar tezlashishi mumkin, dastur boshqa kompyuterda ishlamasligi mumkin. `float` natijasi o'zgarmaydi: `a * b + c` doim ikki marta yaxlitlanadi.
+- Dastur xotirani ichiga joylangan mimalloc'dan oladi. `--debug`, `--sanitize` va `-static` da tizimning `malloc` i qoladi.
 - `raven run --watch FAYL.rv [argumentlar]`: shu fayl yoki u import qilgan `.rv` o'zgarsa, dastur qayta quriladi va qayta yonadi. Yig'ish `--debug` dagidek. Kodda xato bo'lsa, eski dastur ishlayveradi. Dasturga `SIGTERM` beriladi, 5 soniyada tugamasa, majburan to'xtatiladi. Xotiradagi holat yo'qoladi. Boshqa fayllar (baza, `.h`) kuzatilmaydi, lekin `web` bu rejimda shablonlarni har safar yangi o'qiydi va 500 sahifasida asl xatoni ko'rsatadi.
 - Fayl `#!/usr/bin/env raven` qatori bilan boshlanishi mumkin. Unda fayl `chmod +x` dan keyin o'zi ishga tushadi, nomi `.rv` bilan tugashi shart emas.
 - `raven fmt FAYL|PAPKA..` fayllarni joyida formatlaydi, `raven fmt -` stdin'dan stdout'ga. `--check` hech narsa yozmaydi: farqli fayllar nomini chiqaradi, kod 1.

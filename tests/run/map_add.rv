@@ -1,0 +1,52 @@
+fn tally(words: List[str]) -> Map[str, int] {
+    var m: Map[str, int] = {}
+    for w in words { m.add(w, 1) }
+    return m
+}
+
+fn bump(inout m: Map[str, int]) -> int {
+    m.add("y", 10)
+    return m.len
+}
+
+struct Stat { sums: Map[int, float] }
+
+fn main() {
+    let m = tally("b a b c a b".split(" "))
+    print(m)
+    var n = m
+    n.add("b", -3)
+    n.add("z", 0)
+    print(n, m)
+    n.add("x", bump(&n))
+    print(n)
+
+    var s = Stat(sums: {})
+    for i in 0..20 { s.sums.add(i % 3, float(i) / 2.0) }
+    print(s)
+    var nested = {"a": {1: 1}}
+    nested["a"].add(1, 5)
+    nested["a"].add(2, 7)
+    print(nested)
+
+    // Nusxada o'chirilgan yozuvlar ham to'g'ri ko'chadi.
+    var big: Map[int, int] = {}
+    for i in 0..1000 { big.add(i, i) }
+    for i in 0..1000 { if i % 3 != 0 { big.remove(i) } }
+    let copy = big
+    for i in 0..1000 { big.add(i, 1) }
+    var sum = 0
+    for k, v in big { sum += k * v }
+    var left = 0
+    for k, v in copy { left += v }
+    print(big.len, sum, copy.len, left, copy.has(3), copy.has(4), copy.get(999))
+    let ch: Channel[Map[int, int]] = channel(1)
+    ch.send(copy)
+    var got = ch.recv().unwrap()
+    got.add(4, 4)
+    got.add(3, 1)
+    print(got == copy, got.len, got[3], got[4], copy[3], got.keys().slice(0, 4))
+
+    n.add("max", 9223372036854775807)
+    n.add("max", 1)
+}
