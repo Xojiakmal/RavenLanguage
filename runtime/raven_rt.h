@@ -12,6 +12,7 @@
 #include <string.h>
 #include <sys/mman.h>
 #include <sys/random.h>
+#include <sys/uio.h>
 #include <time.h>
 #ifdef __GLIBC__
 #include <ucontext.h>
@@ -488,6 +489,20 @@ static bool rv_to_float(RvStr* s, double* out) {
 
 // ---- Satrga aylantirish ----
 
+// `p` dagi UTF-8 belgining uzunligi, noto'g'ri bo'lsa 0. `n`: qolgan baytlar.
+static inline int64_t rv_utf8_len(const char* p, int64_t n) {
+    uint8_t c = (uint8_t)p[0];
+    int64_t k = c < 0x80 ? 1 : c >= 0xC2 && c < 0xE0 ? 2 : c >= 0xE0 && c < 0xF0 ? 3 : c >= 0xF0 && c < 0xF5 ? 4 : 0;
+    if (k > n) return 0;
+    for (int64_t j = 1; j < k; j++)
+        if (((uint8_t)p[j] & 0xC0) != 0x80) return 0;
+    if (k > 2) {
+        uint8_t d = (uint8_t)p[1];
+        if ((c == 0xE0 && d < 0xA0) || (c == 0xED && d >= 0xA0) || (c == 0xF0 && d < 0x90) || (c == 0xF4 && d >= 0x90)) return 0;
+    }
+    return k;
+}
+
 static void show_str(RvStr** b, RvStr* s, bool quoted) {
     if (!quoted) {
         rv_put(b, s->data, s->len);
@@ -501,7 +516,15 @@ static void show_str(RvStr** b, RvStr* s, bool quoted) {
         else if (c == '\n') rv_puts(b, "\\n");
         else if (c == '\t') rv_puts(b, "\\t");
         else if (c == '\r') rv_puts(b, "\\r");
-        else rv_putc(b, c);
+        else if (c >= 0) rv_putc(b, c);
+        else {
+            // `bytes.Bytes` ichida har qanday bayt bo'lishi mumkin, chiqadigan satr esa doim UTF-8.
+            int64_t k = rv_utf8_len(s->data + i, s->len - i);
+            char hex[8];
+            if (k == 0) k = 1, snprintf(hex, sizeof hex, "\\x%02x", (uint8_t)c), rv_puts(b, hex);
+            else rv_put(b, s->data + i, k);
+            i += k - 1;
+        }
     }
     rv_putc(b, '"');
 }
@@ -600,6 +623,18 @@ static void rv_print(RvStr* s) {
     rv_out_unlock();
 }
 
+static void rv_eprint(RvStr* s) {
+    rv_out_lock();
+    // Avval chiqqan satr terminalda ham avval turadi.
+    rv_flush_out();
+    struct iovec v[2] = {{s->data, (size_t)s->len}, {"\n", 1}};
+    ssize_t k = writev(2, v, 2);
+    size_t n = k < 0 ? 0 : (size_t)k;
+    if (n < (size_t)s->len) rv_write_all(2, s->data + n, (size_t)s->len - n), n = (size_t)s->len;
+    if (n == (size_t)s->len) rv_write_all(2, "\n", 1);
+    rv_out_unlock();
+}
+
 // ---- Oddiy tiplar uchun bir xil nomli yordamchilar ----
 
 static inline int64_t retain_int(int64_t v) { return v; }
@@ -623,15 +658,8 @@ static RvStr* rv_from_bytes(const char* p, int64_t n) {
     RvStr* r = RV_EMPTY;
     int64_t start = 0, i = 0;
     while (i < n) {
-        uint8_t c = (uint8_t)p[i];
-        int64_t k = c < 0x80 ? 1 : c >= 0xC2 && c < 0xE0 ? 2 : c >= 0xE0 && c < 0xF0 ? 3 : c >= 0xF0 && c < 0xF5 ? 4 : 0;
-        bool ok = k > 0 && i + k <= n;
-        for (int64_t j = 1; ok && j < k; j++) ok = ((uint8_t)p[i + j] & 0xC0) == 0x80;
-        if (ok && k > 2) {
-            uint8_t d = (uint8_t)p[i + 1];
-            ok = !((c == 0xE0 && d < 0xA0) || (c == 0xED && d >= 0xA0) || (c == 0xF0 && d < 0x90) || (c == 0xF4 && d >= 0x90));
-        }
-        if (ok) {
+        int64_t k = rv_utf8_len(p + i, n - i);
+        if (k) {
             i += k;
             continue;
         }

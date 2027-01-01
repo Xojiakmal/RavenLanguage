@@ -1,0 +1,38 @@
+[]
+[["a"]]
+[["a", "b"], ["c", "d"]]
+[["a", "b"], ["c", "d"]]
+[["ism", "yosh"]]
+[["", ""], [], [""], ["", "", ""]]
+[["a,b", "c \"d\"", ""], ["1", "ikki\nqator\r\nuch", "3"], ["4"]]
+[["a\"b", "c \"d\""]]
+[["oxiri"], ["yana"]]
+[["o'zbek", "ўзбек, тил"]]
+xato: 2-qator: qo'shtirnoq yopilmagan
+xato: 3-qator: yopilgan qo'shtirnoqdan keyin ortiqcha belgi
+xato: 1-qator: yopilgan qo'shtirnoqdan keyin ortiqcha belgi
+xato: 1-qator: qo'shtirnoq yopilmagan
+[["a", "b;c", "d,e"]] [["a", "b", ""]]
+true
+true
+true
+true
+true
+[{"ism": "Ali", "yosh": "30"}, {"ism": "Vali", "yosh": ""}]
+[] []
+[{"a": "1", "b": "2,5"}]
+4-qator: 2 ta ustun kerak, bu yerda 1 ta
+2-qator: 2 ta ustun kerak, bu yerda 3 ta
+1-qator: `a` ustuni ikki marta yozilgan
+2-qator: qo'shtirnoq yopilmagan
+a,b c,
+""
+
+,
+"x,y","""q""","1
+2","3",;,ў
+﻿
+
+true true
+true true "a;b";c,d
+

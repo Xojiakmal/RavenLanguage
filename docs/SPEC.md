@@ -130,7 +130,7 @@ match shape {
 
 ## 7. O'rnatilgan imkoniyatlar
 
-**Funksiyalar:** `print(x, ...)` (probel bilan ajratadi, yangi qator qo'shadi), `input() -> Option[str]`, `args() -> List[str]`, `panic(msg)`, `assert(shart)` yoki `assert(shart, msg)`, `abs min max` (`int` yoki `float`), `sqrt pow floor ceil sin cos` (`float`).
+**Funksiyalar:** `print(x, ...)` (probel bilan ajratadi, yangi qator qo'shadi), `eprint(x, ...)` (stderr'ga, darhol), `input() -> Option[str]`, `args() -> List[str]`, `panic(msg)`, `assert(shart)` yoki `assert(shart, msg)`, `abs min max` (`int` yoki `float`), `sqrt pow floor ceil sin cos` (`float`).
 
 **str:** `len` (bayt soni, maydon), `upper() lower()` (ASCII), `trim() split(sep) contains(s) starts_with(s) ends_with(s) replace(a, b) repeat(n)`, `find(s) -> Option[int]`, `slice(a, b)` (bayt chegaralari, belgi o'rtasidan kesilsa panic), `chars() -> List[str]`, `byte(i) -> int`, `strip_prefix(s) strip_suffix(s) -> Option[str]`, `split_once(sep) -> Option[List[str]]` (birinchi `sep` ning ikki tomoni), `pad_left(n, s) pad_right(n, s)` (`n` belgigacha to'ldiradi, `s` bitta belgi), `to_int() -> Option[int]`, `to_float() -> Option[float]`. `s[i]` yo'q. `split` va `replace` da qidirilayotgan bo'sh satr panic beradi. `input` va `args` dagi noto'g'ri UTF-8 baytlar U+FFFD bo'ladi.
 
@@ -218,8 +218,9 @@ fn main() {
 
 ### 9.5. `fs`, `os`
 
-- `fs`: `read(yo'l) -> Result[str]`, `write append rename mkdir remove` (`Result[void]`), `list(yo'l) -> Result[List[str]]`, `exists`, `is_dir`. Faqat matn: `read` UTF-8 bo'lmagan faylda xato beradi, bunday faylni `base64(yo'l) -> Result[str]` o'qiydi.
-- `os`: `env(nom) -> Option[str]`, `time() -> float` (Unix vaqti, soniya), `clock()` (o'lchash uchun, orqaga yurmaydi), `sleep(soniya)`, `exit(kod)`, `run(dastur, argumentlar) -> Result[int]` (qobiqsiz ishga tushiradi, tugashini kutadi va chiqish kodini beradi; signaldan o'lsa 128 + signal), `exec(dastur, argumentlar) -> Result[void]` (shu jarayon o'rniga ishga tushiradi, faqat xato bo'lsa qaytadi), `stopping() -> bool` (to'xtatish so'raldimi: birinchi chaqiruvdan boshlab SIGTERM va Ctrl+C dasturni o'ldirmaydi, sikl shuni tekshirib chiqadi; ikkinchi signal darhol to'xtatadi).
+- `fs`: `read(yo'l) -> Result[str]`, `write append rename mkdir remove` (`Result[void]`), `list(yo'l) -> Result[List[str]]`, `exists`, `is_dir`. Faqat matn: `read` UTF-8 bo'lmagan faylda xato beradi, bunday faylni `bytes.read` (9.13) yoki `base64(yo'l) -> Result[str]` o'qiydi.
+- Papkalar bilan: `copy(a, b)` (bitta fayl, huquqlari bilan, `b` ustidan yozadi), `walk(yo'l) -> Result[List[str]]` (ichma-ich hamma fayl), `glob(naqsh) -> List[str]` (`*.rv`, `rasm?.png`, `[a-c]*`, `src/**/*.rv`), `remove_all(yo'l)` (papkani ichi bilan o'chiradi; `/`, bo'sh yo'l, `.` va `..` rad etiladi). `walk` va `remove_all` havola ortidan kirmaydi: havolaning o'zi olinadi yoki o'chadi.
+- `os`: `env(nom) -> Option[str]`, `time() -> float` (Unix vaqti, soniya), `clock()` (o'lchash uchun, orqaga yurmaydi), `sleep(soniya)`, `exit(kod)`, `run(dastur, argumentlar) -> Result[int]` (qobiqsiz ishga tushiradi, tugashini kutadi va chiqish kodini beradi; signaldan o'lsa 128 + signal), `capture(dastur, argumentlar) -> Result[Output]` (`run` kabi, lekin chiqishini yig'adi: `code out err`), `pipe(dastur, argumentlar, kirish)` (`capture`, kirishiga matn beriladi), `cwd() -> Result[str]`, `write(matn)` (yangi qatorsiz va darhol chiqaradi), `exec(dastur, argumentlar) -> Result[void]` (shu jarayon o'rniga ishga tushiradi, faqat xato bo'lsa qaytadi), `stopping() -> bool` (to'xtatish so'raldimi: birinchi chaqiruvdan boshlab SIGTERM va Ctrl+C dasturni o'ldirmaydi, sikl shuni tekshirib chiqadi; ikkinchi signal darhol to'xtatadi).
 - Tashqaridan kelgan boshqa satrlarda (`input`, `args`, `env`, fayl nomlari, HTTP, SQLite, C dan qaytgan matn) noto'g'ri UTF-8 baytlar U+FFFD bo'ladi.
 
 ### 9.6. `http`
@@ -246,7 +247,8 @@ Mijoz (tizimdagi `libcurl` ishlatiladi, HTTPS sertifikati tekshiriladi):
 - `http.parse_query(matn) -> Map[str, str]`: `a=1&b=x+y` ni ochadi.
 - `http.get(url)`, `http.post(url, json)`, `http.request(usul, url, sarlavhalar, tana, timeout)`; hammasi `Result[Response]`. `Response`: `status headers body`, `data() -> Result[Json]`.
 - 4xx va 5xx xato emas, `status` da ko'rinadi. Yo'naltirishlar kuzatiladi (10 tagacha; libcurl 8.13 dan eski bo'lsa, `GET`, `HEAD`, `POST` dan boshqasida faqat o'sha server ichida). `get` va `post` ning umumiy vaqti 60 soniya. Javob 100 MB gacha.
-- Server ham, mijoz ham matn bilan ishlaydi: tanadagi noto'g'ri UTF-8 U+FFFD bo'ladi, rasm kabi baytlar buziladi.
+- `body` matn: undagi noto'g'ri UTF-8 U+FFFD bo'ladi. Rasm kabi baytlar uchun `bytes() -> bytes.Bytes` (`Request` da ham, `Response` da ham), yuborish uchun serverda `req.send_bytes(kod, sarlavhalar, b)`, mijozda `http.upload(usul, url, sarlavhalar, b, timeout)`.
+- `http.stream(usul, url, sarlavhalar, tana, timeout) -> Result[Stream]`: sarlavhalar kelishi bilan qaytadi, tana bo'lak-bo'lak o'qiladi. `timeout` bu yerda umumiy vaqt emas, server jim turishi mumkin bo'lgan eng uzoq vaqt; hajm cheklanmagan. `Stream`: `status headers`, `read() -> Result[Option[Bytes]]` (kelgan baytlar), `line() -> Result[Option[str]]`, `event() -> Result[Option[Event]]` (Server-Sent Events: `name data`), `text()` (qolgani). Tugasa `none`, aloqa uzilsa `err`. Oxirigacha o'qilmasa, `close()` chaqiring. Namuna: `examples/ai_chat.rv`.
 
 ### 9.7. `sqlite`
 
@@ -380,6 +382,43 @@ s.send("men@sayt.uz", ["ali@x.uz"], "Subject: Salom\n\nXat matni")?
 - Tizimdagi `libcurl` ishlatiladi. `smtp://` STARTTLS bilan, `smtps://` boshidan shifrlangan. Shifrlash shart va sertifikat tekshiriladi; `s.tls = false` faqat shu kompyuterdagi server uchun. `s.timeout` bitta xatga, boshida 30 soniya.
 - Tayyor xat matnini yuboradi: sarlavhalar va kodlash chaqiruvchining ishi. Qator oxirlari CRLF ga o'tkaziladi, bitta nuqtali qator buzilmaydi.
 - Xato kodi serverning javobi: 5xx bo'lsa, qayta yuborish foydasiz, 0 bo'lsa, ulanib bo'lmagan.
+
+### 9.13. `bytes`
+
+```
+let b = bytes.read("rasm.png")?
+if b.starts_with(bytes.from_hex("89504e47")?) { print("PNG, eni {b.int_be(16, 4)}") }
+```
+
+- `bytes.Bytes`: har qanday baytlar, qiymat kabi nusxalanadi. Maydoni `len`.
+- Yasash: `from(matn)`, `from_list(List[int])` (0..255, aks holda panic), `from_hex(s)`, `from_base64(s)` (`Result`), `from_int_le(n, hajm)`, `from_int_be(n, hajm)` (1..8 bayt), bo'shi `bytes.Bytes()`. Fayl: `read(yo'l) -> Result[Bytes]`, `write(yo'l, b) -> Result[void]`.
+- Metodlar: `at(i)`, `slice(a, b)` (chegaradan chiqsa panic), `append(b)`, `find(b, qayerdan) -> Option[int]`, `starts_with(b)`, `text() -> Result[str]` (UTF-8 bo'lmasa xato), `to_list()`, `hex()`, `base64()`, `int_le(joy, hajm)`, `int_be(joy, hajm)`.
+- JSON'ga aylanmaydi (E0302): `base64()` yoki `hex()` bilan bering.
+
+### 9.14. `time`
+
+```
+let d = time.at(time.now(), "Asia/Tashkent")?
+print(d.format("%d.%m.%Y %H:%M"), d.add_months(1).iso())
+```
+
+- Lahza doim Unix soniyasi (`int`). `now()`, `utc(t) -> Date`, `local(t) -> Date` (`TZ` yoki `/etc/localtime`), `at(t, zona) -> Result[Date]`. Zona: `"Asia/Tashkent"`, `"UTC"` yoki `"+05:00"`; nomlar tizimdagi `zoneinfo` dan o'qiladi.
+- `Date`: `year month day hour minute second`, `weekday` (1 dushanba ... 7 yakshanba), `offset` (UTC'dan farq, soniya). O'zingiz yasaganda oxirgi beshtasini yozmasa ham bo'ladi. Yil 1..9999, undan chiqqan natija chetida to'xtaydi; oshib ketgan maydon keyingisiga o'tadi (32-yanvar 1-fevral).
+- `d.unix()` (`offset` bilan), `d.unix_in(zona) -> Result[int]` (`offset` qaralmaydi; ikki marta kelgan soatning birinchisi, tushib qolgan soat oldinga suriladi).
+- `d.add_days(n)`, `d.add_months(n)` (kun sig'masa oyning oxirgi kuni): soat va `offset` o'zgarmaydi, yozgi vaqtli zonada keyin `unix_in(zona)` oling. `days_between(a, b)` kalendar kunlari.
+- `d.format(qolip)`: `%Y %m %d %H %M %S`, `%e` (nolsiz kun), `%B %b` (oy), `%A %a` (hafta kuni), `%j`, `%z`, `%F`, `%T`, `%%`. Nomlar o'zbekcha. `d.iso()`: `2027-01-31T15:04:05+05:00`.
+- `parse(matn) -> Result[Date]`: ISO ko'rinishi, vaqtsiz ham. `parse_as(matn, qolip)`: `%Y %m %d %H %M %S %z`, `%Y` shart.
+- `duration(soniya)`: `2 soat 5 daqiqa`.
+
+### 9.15. `csv`
+
+- `parse(matn) -> Result[List[List[str]]]` (RFC 4180; bo'sh qator `[]`), `records(matn) -> Result[List[Map[str, str]]]` (birinchi qator ustun nomlari), `format(qatorlar) -> str`. Boshqa ajratuvchi: `parse_sep records_sep format_sep` (`";"`, `"\t"`).
+- Xato qator raqami bilan keladi. Fayl boshidagi BOM tashlanadi.
+
+### 9.16. `math`, `random`
+
+- `math`: `pi tau e`, `exp log log2 log10 tan asin acos atan atan2(y, x) sinh cosh tanh cbrt hypot round trunc is_nan is_inf`, `fixed(x, n) -> str` (nuqtadan keyin `n` raqam), `clamp(x, past, yuqori)`, `gcd(a, b)`.
+- `random`: `range(a, b)` (`b` kirmaydi), `random()` (0 dan 1 gacha), `chance(p)`, `choice(xs) -> Option[T]`, `shuffle(&xs)`, `sample(xs, n)`, `seed(n)` (shu oqimda bir xil ketma-ketlik). Parol va token uchun emas: u yerda `crypto.token()`.
 
 ## 10. Asboblar
 

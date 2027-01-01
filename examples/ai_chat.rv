@@ -1,0 +1,64 @@
+// Terminalda AI bilan suhbat: javob yozilishi bilan bo'lak-bo'lak chiqadi.
+//   ANTHROPIC_API_KEY=... raven examples/ai_chat.rv
+// Kalit: platform.claude.com. Uni kodga yozmang. Boshqa model: AI_MODEL=...
+import http
+import json
+import os
+
+struct Message { role: str, content: str }
+
+struct Ask {
+    model: str
+    max_tokens: int = 4096
+    stream: bool = true
+    messages: List[Message]
+}
+
+// Javobni ekranga yozib boradi va to'liq matnini qaytaradi.
+fn ask(url: str, key: str, body: Ask) -> Result[str] {
+    let headers = {"Content-Type": "application/json", "x-api-key": key, "anthropic-version": "2023-06-01"}
+    let s = http.stream("POST", "{url}/v1/messages", headers, json.encode(body), 120.0)?
+    if s.status != 200 {
+        let why = json.parse(s.text()?).or_else(none)
+        return err("{s.status}: {why.get("error").get("message").as_str().or_else("noma'lum xato")}")
+    }
+    var all = ""
+    while some(e) = s.event()? {
+        let data = json.parse(e.data)?
+        if e.name == "error" {
+            s.close()
+            return err(data.get("error").get("message").as_str().or_else("noma'lum xato"))
+        }
+        if some(text) = data.get("delta").get("text").as_str() {
+            os.write(text)
+            all += text
+        }
+    }
+    print()
+    return ok(all)
+}
+
+fn main() -> Result[void] {
+    let key = os.env("ANTHROPIC_API_KEY").or_else("")
+    if key == "" { return err("ANTHROPIC_API_KEY berilmagan") }
+    let url = os.env("AI_API").or_else("https://api.anthropic.com")
+    let model = os.env("AI_MODEL").or_else("claude-opus-5-6")
+    var messages: List[Message] = []
+    os.write("> ")
+    while some(line) = input() {
+        if line.trim() != "" {
+            messages.push(Message(role: "user", content: line))
+            match ask(url, key, Ask(model: model, messages: messages)) {
+                ok(text) => messages.push(Message(role: "assistant", content: text))
+                err(e) => {
+                    eprint("xato: {e.message}")
+                    // Javobsiz qolgan savol suhbatni buzmasin.
+                    messages.pop()
+                }
+            }
+        }
+        os.write("> ")
+    }
+    print()
+    return ok()
+}

@@ -11,6 +11,10 @@ extern "Raven" "raven/fs.h" {
     fn _rename(from: str, to: str) -> void
     fn _mkdir(path: str) -> void
     fn _list(path: str) -> str
+    fn _is_link(path: str) -> bool
+    fn _copy(from: str, to: str) -> void
+    fn _remove_all(path: str) -> void
+    fn _match(name: str, pattern: str) -> bool
 }
 
 fn _done() -> Result[void] {
@@ -72,4 +76,77 @@ fn list(path: str) -> Result[List[str]] {
     _done()?
     if s == "" { return ok([]) }
     return ok(s.split("/").sorted())
+}
+
+// Fayl nusxasi, huquqlari bilan. `to` bor bo'lsa ustidan yozadi.
+fn copy(from: str, to: str) -> Result[void] {
+    _copy(from, to)
+    return _done()
+}
+
+// Fayl yoki papkani ichi bilan o'chiradi. Havolaning o'zi o'chadi, u ko'rsatgan narsa qoladi. Yo'q bo'lsa xato emas.
+fn remove_all(path: str) -> Result[void] {
+    _remove_all(path)
+    return _done()
+}
+
+fn _join(dir: str, name: str) -> str {
+    if dir == "" or dir.ends_with("/") { return dir + name }
+    return "{dir}/{name}"
+}
+
+fn _real_dir(path: str) -> bool { return _is_dir(path) and not _is_link(path) }
+
+// Ichma-ich papkalardagi hamma fayl, yo'li `path` dan boshlanadi. Papkaga havola ichiga kirmaydi.
+fn walk(path: str) -> Result[List[str]] {
+    var out: List[str] = []
+    var dirs = [path]
+    while some(dir) = dirs.pop() {
+        for name in list(dir)? {
+            let p = _join(dir, name)
+            if _real_dir(p) { dirs.push(p) } else { out.push(p) }
+        }
+    }
+    return ok(out.sorted())
+}
+
+// Naqshga mos yo'llar, tartibda: `*.rv`, `rasm?.png`, `[a-c]*`, `src/**/*.rv` (`**` har qancha papka).
+// Nuqtadan boshlangan nom faqat naqsh ham nuqtadan boshlansa olinadi. O'qib bo'lmagan papka tashlab ketiladi.
+fn glob(pattern: str) -> List[str] {
+    var parts: List[str] = []
+    for p in pattern.split("/") {
+        if p != "" and (p != "**" or parts.last() != some("**")) { parts.push(p) }
+    }
+    var out: Map[str, bool] = {}
+    _glob(if pattern.starts_with("/") { "/" } else { "" }, parts, 0, &out)
+    return out.keys().sorted()
+}
+
+fn _names(dir: str) -> List[str] { return list(if dir == "" { "." } else { dir }).or_else([]) }
+
+fn _glob(dir: str, parts: List[str], i: int, inout out: Map[str, bool]) {
+    if i == parts.len {
+        if dir != "" { out[dir] = true }
+        return
+    }
+    let p = parts[i]
+    let last = i + 1 == parts.len
+    if p == "**" {
+        if not last { _glob(dir, parts, i + 1, &out) }
+        for name in _names(dir) {
+            if name.starts_with(".") { continue }
+            let path = _join(dir, name)
+            if last { out[path] = true }
+            if _real_dir(path) { _glob(path, parts, i, &out) }
+        }
+    } else if p.contains("*") or p.contains("?") or p.contains("[") {
+        for name in _names(dir) {
+            if name.starts_with(".") and not p.starts_with(".") or not _match(name, p) { continue }
+            let path = _join(dir, name)
+            if last or is_dir(path) { _glob(path, parts, i + 1, &out) }
+        }
+    } else {
+        let path = _join(dir, p)
+        if exists(path) { _glob(path, parts, i + 1, &out) }
+    }
 }

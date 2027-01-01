@@ -1,0 +1,30 @@
+import http
+import os
+
+fn main() -> Result[void] {
+    let u = args()[0]
+    for p in ["/sse", "/redir"] {
+        let t = os.clock()
+        let s = http.stream("POST", u + p, {}, "x", 5.0)?
+        // Sarlavhalar tananing oxirini kutmaydi.
+        print(s.status, s.headers.get("x-a"), os.clock() - t < 0.4)
+        while some(e) = s.event()? { print(e) }
+        print(s.line())
+    }
+    let s = http.stream("GET", "{u}/slow", {}, "", 0.6)?
+    print(s.line(), s.line(), s.line())
+    let c = http.stream("GET", "{u}/cut", {}, "", 5.0)?
+    print(c.line(), c.line(), c.line())
+    let n = http.stream("GET", "{u}/404", {}, "", 5.0)?
+    print(n.status, n.text())
+    var size = 0
+    let big = http.stream("GET", "{u}/big", {}, "", 5.0)?
+    while some(b) = big.read()? { size += b.len }
+    print(size)
+    let x = http.stream("GET", "{u}/big", {}, "", 5.0)?
+    print(x.read()?.is_some())
+    x.close()
+    x.close()
+    print(x.read(), http.stream("GET", "http://127.0.0.1:1/", {}, "", 1.0).is_err())
+    return ok()
+}

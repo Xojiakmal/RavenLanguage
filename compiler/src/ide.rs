@@ -58,6 +58,7 @@ pub struct Ide {
 
 const BUILTINS: &[(&str, &str)] = &[
     ("print", "fn print(...)"),
+    ("eprint", "fn eprint(...)"),
     ("input", "fn input() -> Option[str]"),
     ("args", "fn args() -> List[str]"),
     ("panic", "fn panic(xabar: str)"),

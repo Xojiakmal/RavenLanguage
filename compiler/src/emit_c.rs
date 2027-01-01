@@ -1722,7 +1722,7 @@ impl<'a> Gen<'a> {
         let all = c.join(", ");
         let recv = vs.first().map_or(Type::Void, |v| v.ty.clone());
         let call = match name {
-            "print" => {
+            "print" | "eprint" => {
                 let b = if let ([v], [Type::Str]) = (&vs[..], std::slice::from_ref(&recv)) {
                     v.c.clone()
                 } else {
@@ -1736,7 +1736,7 @@ impl<'a> Gen<'a> {
                     }
                     b.c
                 };
-                format!("rv_print({b})")
+                format!("rv_{name}({b})")
             }
             "input" => {
                 let t = self.fresh();

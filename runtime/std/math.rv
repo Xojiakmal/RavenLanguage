@@ -1,0 +1,85 @@
+// Matematik funksiyalar va doimiylar. `sqrt pow floor ceil sin cos abs min max` importsiz bor.
+
+extern "Raven" "raven/math.h" {
+    fn _exp(x: float) -> float
+    fn _log(x: float) -> float
+    fn _log2(x: float) -> float
+    fn _log10(x: float) -> float
+    fn _tan(x: float) -> float
+    fn _asin(x: float) -> float
+    fn _acos(x: float) -> float
+    fn _atan(x: float) -> float
+    fn _sinh(x: float) -> float
+    fn _cosh(x: float) -> float
+    fn _tanh(x: float) -> float
+    fn _cbrt(x: float) -> float
+    fn _round(x: float) -> float
+    fn _trunc(x: float) -> float
+    fn _atan2(y: float, x: float) -> float
+    fn _hypot(y: float, x: float) -> float
+    fn _fixed(x: float, digits: int) -> str
+}
+
+let pi = 3.141592653589793
+let tau = 6.283185307179586
+let e = 2.718281828459045
+
+// e ning x-darajasi.
+fn exp(x: float) -> float { return _exp(x) }
+
+// Natural logarifm. Nol va manfiyda `-inf`, `nan`.
+fn log(x: float) -> float { return _log(x) }
+
+fn log2(x: float) -> float { return _log2(x) }
+
+fn log10(x: float) -> float { return _log10(x) }
+
+// Burchaklar radianda.
+fn tan(x: float) -> float { return _tan(x) }
+
+fn asin(x: float) -> float { return _asin(x) }
+
+fn acos(x: float) -> float { return _acos(x) }
+
+fn atan(x: float) -> float { return _atan(x) }
+
+fn sinh(x: float) -> float { return _sinh(x) }
+
+fn cosh(x: float) -> float { return _cosh(x) }
+
+fn tanh(x: float) -> float { return _tanh(x) }
+
+fn cbrt(x: float) -> float { return _cbrt(x) }
+
+// Eng yaqin butun songa, yarimi noldan uzoqqa: 2.5 dan 3.0.
+fn round(x: float) -> float { return _round(x) }
+
+// Kasr qismini tashlaydi.
+fn trunc(x: float) -> float { return _trunc(x) }
+
+// (x, y) nuqtaning burchagi, -pi dan pi gacha.
+fn atan2(y: float, x: float) -> float { return _atan2(y, x) }
+
+// Gipotenuza: sqrt(x*x + y*y), oraliqda to'lib ketmaydi.
+fn hypot(x: float, y: float) -> float { return _hypot(x, y) }
+
+fn is_nan(x: float) -> bool { return x != x }
+
+fn is_inf(x: float) -> bool { return x == x and x - x != x - x }
+
+fn clamp[T: Ord](x: T, low: T, high: T) -> T { return if x < low { low } else if x > high { high } else { x } }
+
+// Eng katta umumiy bo'luvchi.
+fn gcd(a: int, b: int) -> int {
+    var x = abs(a)
+    var y = abs(b)
+    while y != 0 {
+        let rest = x % y
+        x = y
+        y = rest
+    }
+    return x
+}
+
+// Nuqtadan keyin aynan `digits` ta raqam: `fixed(3.14159, 2)` dan "3.14".
+fn fixed(x: float, digits: int) -> str { return _fixed(x, digits) }

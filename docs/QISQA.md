@@ -114,7 +114,7 @@ xato: port noto'g'ri: 99999
 
 ## O'rnatilganlar
 
-- **Funksiyalar:** `print(x, ...)`, `input() -> Option[str]` (bitta qator), `args() -> List[str]` (dastur nomisiz), `panic(s)`, `assert(shart[, s])`, `abs min max`, `sqrt pow floor ceil sin cos` (`float`).
+- **Funksiyalar:** `print(x, ...)`, `eprint(x, ...)` (stderr), `input() -> Option[str]` (bitta qator), `args() -> List[str]` (dastur nomisiz), `panic(s)`, `assert(shart[, s])`, `abs min max`, `sqrt pow floor ceil sin cos` (`float`).
 - **str:** maydon `len` (bayt). `upper lower trim split(s) contains(s) starts_with(s) ends_with(s) replace(a, b) repeat(n) slice(a, b) chars() byte(i) pad_left(n, " ") pad_right(n, " ")`; Option qaytaradi: `find(s) to_int() to_float() strip_prefix(s) strip_suffix(s) split_once(s)`. `s[i]` yo'q.
 - **List:** maydon `len`; `xs[i]`, `xs[i] = x` (chegaradan chiqsa va manfiy indeksda panic). `push insert(i, x) remove(i) swap(i, j) clear reverse extend(ys) sort sort_by(fn(a, b) => a.n < b.n)` joyida o'zgartiradi; `sorted slice(a, b) contains(x) map filter any all count(f) join(", ")`; Option: `get(i) pop() last() find(f) index_of(x)`. `List.filled(n, 0)`. `a + b` ulaydi.
 - **Map:** maydon `len`; `m[k]` (yo'q bo'lsa panic), `m[k] = v`, `get(k) -> Option`, `get_or(k, v) add(k, n) has(k) remove(k) keys() values() clear()`.
@@ -122,10 +122,13 @@ xato: port noto'g'ri: 99999
 
 ## Modullar (`import NOM` shart)
 
-- `fs`: `read(p) -> Result[str]`, `write(p, s) append(p, s) rename(a, b) mkdir(p) remove(p) -> Result[void]`, `list(p) -> Result[List[str]]`, `exists(p) is_dir(p)`.
-- `os`: `env(s) -> Option[str]`, `time() clock() -> float`, `sleep(s: float)`, `run(dastur, [arg]) -> Result[int]`, `exit(kod)`.
+- `fs`: `read(p) -> Result[str]`, `write(p, s) append(p, s) rename(a, b) mkdir(p) remove(p) -> Result[void]`, `list(p) -> Result[List[str]]`, `exists(p) is_dir(p)`, `copy(a, b) remove_all(p)`, `walk(p) -> Result[List[str]]`, `glob("src/**/*.rv") -> List[str]`.
+- `os`: `env(s) -> Option[str]`, `time() clock() -> float`, `sleep(s: float)`, `run(dastur, [arg]) -> Result[int]`, `capture(dastur, [arg]) -> Result[Output]` (`.code .out .err`), `write(s)` (yangi qatorsiz), `exit(kod)`.
 - `json`: `decode(s) -> Result[T]`, `parse(s) -> Result[Json]`, `encode(x) -> str`; `j.get("a").at(0).as_str()` (`as_int as_float as_bool as_list as_map`, Option).
-- `http` mijoz: `get(url)`, `post(url, json)`, `request(usul, url, sarlavhalar, tana, 30.0)` `-> Result[Response]`: `.status .body .headers .data()`.
+- `http` mijoz: `get(url)`, `post(url, json)`, `request(usul, url, sarlavhalar, tana, 30.0)` `-> Result[Response]`: `.status .body .headers .data() .bytes()`. `stream(...)` bo'laklab o'qiydi: `while some(e) = s.event()? { e.data }`, `line()`.
+- `time` (lahza `int`): `now()`, `utc(t) local(t) -> Date`, `at(t, "Asia/Tashkent")? parse(s)? -> Date`; `d.year .weekday`, `d.format("%d.%m.%Y %H:%M") iso() unix() add_days(n) add_months(n)`, `days_between(a, b) duration(s)`.
+- `csv`: `parse(s)? -> List[List[str]]`, `records(s)? -> List[Map[str, str]]`, `format(rows)`. `bytes`: `read(p)? write(p, b)? from(s) from_hex(s)?`, `b.len at(i) slice(a, b) text()? hex() base64()`.
+- `math`: `pi e exp log tan atan2(y, x) round fixed(x, 2) clamp`. `random`: `range(a, b) random() choice(xs) shuffle(&xs) sample(xs, n) seed(n)`.
 - `sqlite`: quyidagi namuna; `sql` ham shunday, manzili `postgres://`, `mysql://`. `db.tx(f, arg)` tranzaksiya.
 - `crypto`: `hash_password(s) check_password(s, xesh) token() sha256(s) hmac(k, s) base64(s)`. `memo`: umumiy kesh, `smtp`: xat.
 

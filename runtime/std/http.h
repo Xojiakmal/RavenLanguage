@@ -31,8 +31,8 @@
 #define HT_REPLY 600000
 #define HT_RECV 65536
 
-// Oxirgi so'rov yoki javob bo'laklari: usul, manzil, sarlavhalar, tana.
-static _Thread_local RvStr* ht_parts[4];
+// Oxirgi so'rov yoki javob bo'laklari: usul, manzil, sarlavhalar, tana, matn bo'lmagan tananing asl baytlari.
+static _Thread_local RvStr* ht_parts[5];
 static RvStr* http_part(int64_t i) {
     RvStr* s = ht_parts[i];
     ht_parts[i] = NULL;
@@ -41,6 +41,12 @@ static RvStr* http_part(int64_t i) {
 static void ht_part(int i, RvStr* s) {
     if (ht_parts[i]) release_str(ht_parts[i]);
     ht_parts[i] = s;
+}
+static void ht_body(const char* p, size_t n) {
+    RvStr* s = rv_from_bytes(p, (int64_t)n);
+    // Har noto'g'ri bayt uch baytga almashadi.
+    ht_part(4, s->len == (int64_t)n ? NULL : rv_str_of(p, (int64_t)n));
+    ht_part(3, s);
 }
 
 static int64_t ht_now(void) {
@@ -959,7 +965,7 @@ static int64_t http_next(int64_t id) {
     if (!s || !ht_take(s, &t)) return 0;
     ht_part(0, rv_from_bytes(t.in, (int64_t)t.method_len));
     ht_part(1, rv_from_bytes(t.in + t.target, (int64_t)t.target_len));
-    ht_part(3, rv_from_bytes(t.in + t.head, (int64_t)(t.body - t.head)));
+    ht_body(t.in + t.head, (size_t)(t.body - t.head));
     ht_part(2, rv_from_bytes(t.in + t.lines, (int64_t)ht_lines(&t)));
     ht_done(s, &t);
     return t.id;
@@ -1049,6 +1055,18 @@ static struct {
 } cu;
 static const char* const cu_names[] = {"global_init",  "easy_init",    "easy_cleanup",  "easy_reset",   "easy_setopt",
                                        "easy_getinfo", "easy_perform", "easy_strerror", "slist_append", "slist_free_all"};
+// Oqimli o'qish uchun, eski libcurl'da bo'lmasligi mumkin.
+static struct {
+    void* (*init)(void);
+    int (*add_handle)(void*, void*);
+    int (*remove_handle)(void*, void*);
+    int (*cleanup)(void*);
+    int (*perform)(void*, int*);
+    int (*poll)(void*, void*, unsigned, int, int*);
+    void* (*info_read)(void*, int*);
+} cm;
+static const char* const cm_names[] = {"init", "add_handle", "remove_handle", "cleanup", "perform", "poll", "info_read"};
+static bool cm_ok;
 static char cu_why[200];
 static bool cu_obey;
 static pthread_once_t cu_once = PTHREAD_ONCE_INIT;
@@ -1079,6 +1097,15 @@ static void cu_load(void) {
             return;
         }
         memcpy((char*)&cu + i * sizeof f, &f, sizeof f);
+    }
+    _Static_assert(sizeof cm == sizeof cm_names, "nomlar soni mos emas");
+    cm_ok = true;
+    for (size_t i = 0; i < sizeof cm_names / sizeof *cm_names; i++) {
+        char n[64];
+        snprintf(n, sizeof n, "curl_multi_%s", cm_names[i]);
+        void* f = dlsym(h, n);
+        cm_ok &= f != NULL;
+        memcpy((char*)&cm + i * sizeof f, &f, sizeof f);
     }
     const char* (*version)(void) = (const char* (*)(void))dlsym(h, "curl_version");
     int major = 0, minor = 0;
@@ -1126,31 +1153,21 @@ static double cu_now(void) {
     return (double)t.tv_sec * 1000 + (double)t.tv_nsec / 1e6;
 }
 
-static int64_t http_fetch(RvStr* method, RvStr* url, RvStr* lines, RvStr* body, double timeout) {
+// Umumiy tekshiruv, xatoda false.
+static bool cu_ready(RvStr* method, RvStr* url, double timeout) {
     pthread_once(&cu_once, cu_load);
     const char* bad = cu_why[0] ? cu_why : !ht_token(method->data, (size_t)method->len) ? "usul nomi noto'g'ri"
         : memchr(url->data, 0, (size_t)url->len)                                       ? "manzilda nol bayt bor"
         : !(timeout > 0)                                                               ? "`timeout` musbat bo'lishi kerak"
                                                                                        : NULL;
-    if (bad) {
-        rv_fail("http", bad);
-        return 0;
-    }
-    rv_flush();
-    // Har oqimda bitta tutqich: ulanishlar qayta ishlatiladi.
-    void* h = pthread_getspecific(cu_key);
-    if (h) {
-        cu.easy_reset(h);
-    } else {
-        h = cu.easy_init();
-        if (!h) {
-            rv_fail("http", "libcurl ishga tushmadi");
-            return 0;
-        }
-        pthread_setspecific(cu_key, h);
-    }
-    HtBuf out = {0}, head = {0};
-    char why[256] = "";
+    if (bad) rv_fail("http", bad);
+    return !bad;
+}
+static long cu_ms(double timeout) { return timeout > 1e6 ? 1000000000L : (long)(timeout * 1000) + 1; }
+
+// So'rovning umumiy sozlamalari. Sarlavhalar ro'yxati `list` da, uni chaqiruvchi bo'shatadi.
+// `ms`: ulanish uchun eng ko'p vaqt. `custom`: GET, HEAD va POST dan boshqa usul. Libcurl xatosini qaytaradi.
+static int cu_setup(void* h, RvStr* method, RvStr* url, RvStr* lines, RvStr* body, long ms, char* why, void** out_list, bool* custom) {
     const char* m = method->data;
     bool post = strcmp(m, "POST") == 0;
     // Katta tanada `100-continue` kutilmasin.
@@ -1169,20 +1186,13 @@ static int64_t http_fetch(RvStr* method, RvStr* url, RvStr* lines, RvStr* body, 
         list = cu.slist_append(list, line);
         free(line);
     }
-    long ms = timeout > 1e6 ? 1000000000L : (long)(timeout * 1000) + 1;
     cu.easy_setopt(h, 99, 1L);                         // NOSIGNAL
     cu.easy_setopt(h, 10010, why);                     // ERRORBUFFER
     cu.easy_setopt(h, 10002, url->data);               // URL
-    cu.easy_setopt(h, 155, ms);                        // TIMEOUT_MS
     cu.easy_setopt(h, 156, ms < 15000 ? ms : 15000L);  // CONNECTTIMEOUT_MS
     cu.easy_setopt(h, 68, 10L);                        // MAXREDIRS
-    cu.easy_setopt(h, 10102, "");                      // ACCEPT_ENCODING
     cu.easy_setopt(h, 10018, "raven");                 // USERAGENT
     cu.easy_setopt(h, 10023, list);                    // HTTPHEADER
-    cu.easy_setopt(h, 20011, cu_body);                 // WRITEFUNCTION
-    cu.easy_setopt(h, 10001, &out);                    // WRITEDATA
-    cu.easy_setopt(h, 20079, cu_head);                 // HEADERFUNCTION
-    cu.easy_setopt(h, 10029, &head);                   // HEADERDATA
     // Faqat http va https: 7.85 dan eski libcurl'da bitli ko'rinishi bor.
     int e = cu.easy_setopt(h, 10318, "http,https") ? cu.easy_setopt(h, 181, 3L) : 0;
     if (!e) e = cu.easy_setopt(h, 10319, "http,https") ? cu.easy_setopt(h, 182, 3L) : 0;
@@ -1190,12 +1200,43 @@ static int64_t http_fetch(RvStr* method, RvStr* url, RvStr* lines, RvStr* body, 
         cu.easy_setopt(h, 30120, (int64_t)body->len);  // POSTFIELDSIZE_LARGE
         cu.easy_setopt(h, 10015, body->data);          // POSTFIELDS
     }
-    bool custom = false;
+    *custom = false;
     if (strcmp(m, "HEAD") == 0) cu.easy_setopt(h, 44, 1L);                              // NOBODY
-    else if (!post && (body->len || strcmp(m, "GET") != 0)) custom = true;
-    if (custom) cu.easy_setopt(h, 10036, m);  // CUSTOMREQUEST
+    else if (!post && (body->len || strcmp(m, "GET") != 0)) *custom = true;
+    if (*custom) cu.easy_setopt(h, 10036, m);  // CUSTOMREQUEST
     // FOLLOWLOCATION. 2: 303 dan keyin DELETE emas, GET ketadi. 8.13 dan eski libcurl buni bilmaydi.
-    cu.easy_setopt(h, 52, !custom ? 1L : cu_obey ? 2L : 0L);
+    cu.easy_setopt(h, 52, !*custom ? 1L : cu_obey ? 2L : 0L);
+    *out_list = list;
+    return e;
+}
+
+static int64_t http_fetch(RvStr* method, RvStr* url, RvStr* lines, RvStr* body, double timeout) {
+    if (!cu_ready(method, url, timeout)) return 0;
+    rv_flush();
+    // Har oqimda bitta tutqich: ulanishlar qayta ishlatiladi.
+    void* h = pthread_getspecific(cu_key);
+    if (h) {
+        cu.easy_reset(h);
+    } else {
+        h = cu.easy_init();
+        if (!h) {
+            rv_fail("http", "libcurl ishga tushmadi");
+            return 0;
+        }
+        pthread_setspecific(cu_key, h);
+    }
+    HtBuf out = {0}, head = {0};
+    char why[256] = "";
+    void* list;
+    bool custom;
+    long ms = cu_ms(timeout);
+    int e = cu_setup(h, method, url, lines, body, ms, why, &list, &custom);
+    cu.easy_setopt(h, 155, ms);         // TIMEOUT_MS
+    cu.easy_setopt(h, 10102, "");       // ACCEPT_ENCODING
+    cu.easy_setopt(h, 20011, cu_body);  // WRITEFUNCTION
+    cu.easy_setopt(h, 10001, &out);     // WRITEDATA
+    cu.easy_setopt(h, 20079, cu_head);  // HEADERFUNCTION
+    cu.easy_setopt(h, 10029, &head);    // HEADERDATA
     double until = cu_now() + (double)ms;
     if (!e) e = cu_perform(h);
     long status = 0;
@@ -1235,9 +1276,228 @@ static int64_t http_fetch(RvStr* method, RvStr* url, RvStr* lines, RvStr* body, 
         rv_fail("http", e == 23 ? "javob juda katta" : why[0] ? why : cu.easy_strerror(e));
     } else {
         ht_part(2, rv_from_bytes(head.p ? head.p : "", (int64_t)head.len));
-        ht_part(3, rv_from_bytes(out.p ? out.p : "", (int64_t)out.len));
+        ht_body(out.p ? out.p : "", out.len);
     }
     free(out.p);
     free(head.p);
     return status;
+}
+
+// ---- Oqimli javob ----
+
+typedef struct HtStream {
+    struct HtStream* next;
+    int64_t id;
+    void *easy, *multi, *list;
+    // `out` ning `at` gacha qismi berilgan, `scan` gacha qismida yangi qator yo'q.
+    HtBuf out, head;
+    size_t at, scan;
+    long status, ms;
+    // `ready`: sarlavhalar keldi. `done`: javob tugadi, `error`: libcurl xatosi bilan.
+    bool ready, done, busy, closed;
+    int error;
+    char why[256];
+} HtStream;
+static pthread_mutex_t st_mu = PTHREAD_MUTEX_INITIALIZER;
+static HtStream* st_all;
+static int64_t st_last;
+
+static size_t st_body(char* p, size_t a, size_t n, void* to) {
+    HtStream* s = to;
+    ht_add(&s->out, p, a * n);
+    s->ready = true;
+    return a * n;
+}
+static size_t st_head(char* p, size_t a, size_t n, void* to) {
+    HtStream* s = to;
+    if (a * n <= 2) {
+        // Yo'naltirish va 1xx dan keyin yana sarlavha keladi.
+        cu.easy_getinfo(s->easy, 0x200002, &s->status);  // RESPONSE_CODE
+        if (s->status >= 200 && (s->status < 300 || s->status >= 400)) s->ready = true;
+    }
+    return cu_head(p, a, n, &s->head);
+}
+
+static void st_free(HtStream* s) {
+    rv_guard.hold++;
+    if (s->multi) {
+        cm.remove_handle(s->multi, s->easy);
+        cm.cleanup(s->multi);
+    }
+    if (s->easy) cu.easy_cleanup(s->easy);
+    cu.slist_free_all(s->list);
+    rv_guard.hold--;
+    free(s->out.p);
+    free(s->head.p);
+    free(s);
+}
+// Oqimni band qiladi: bir vaqtda faqat bitta o'quvchi bo'ladi.
+static HtStream* st_take(int64_t id) {
+    pthread_mutex_lock(&st_mu);
+    HtStream* s = st_all;
+    while (s && s->id != id) s = s->next;
+    bool busy = s && s->busy;
+    if (s) s->busy = true;
+    pthread_mutex_unlock(&st_mu);
+    if (!busy) return s;
+    rv_fail("http", "bu javobni boshqa oqim o'qiyapti");
+    return NULL;
+}
+static void st_give(HtStream* s, bool end) {
+    pthread_mutex_lock(&st_mu);
+    s->busy = false;
+    end |= s->closed;
+    if (end) {
+        HtStream** p = &st_all;
+        while (*p != s) p = &(*p)->next;
+        *p = s->next;
+    }
+    pthread_mutex_unlock(&st_mu);
+    if (end) st_free(s);
+}
+static void http_stream_close(int64_t id) {
+    pthread_mutex_lock(&st_mu);
+    HtStream** p = &st_all;
+    while (*p && (*p)->id != id) p = &(*p)->next;
+    HtStream* s = *p;
+    // O'qiyotgan oqim bo'lsa, u tugatgach o'zi yopadi.
+    if (s && s->busy) s->closed = true, s = NULL;
+    if (s) *p = s->next;
+    pthread_mutex_unlock(&st_mu);
+    if (s) st_free(s);
+}
+
+// Yangi bayt kelguncha yoki javob tugaguncha kutadi. `head`: sarlavhalar kelguncha. Jimlik `ms` dan oshsa xato.
+static void st_wait(HtStream* s, bool head) {
+    size_t had = s->out.len;
+    double until = cu_now() + (double)s->ms;
+    rv_guard.hold++;
+    while (!s->done && !s->closed && (head ? !s->ready : s->out.len == had)) {
+        int running = 0, e = cm.perform(s->multi, &running);
+        struct {
+            int msg;
+            void* easy;
+            union {
+                void* p;
+                int result;
+            } data;
+        }* m;
+        int left;
+        if (!e && running == 0) {
+            s->done = true;
+            while ((m = cm.info_read(s->multi, &left)))
+                if (m->msg == 1) s->error = m->data.result;  // CURLMSG_DONE
+        } else if (e) {
+            s->done = true;
+            s->error = 2;  // FAILED_INIT
+        } else if (head ? !s->ready : s->out.len == had) {
+            double rest = until - cu_now();
+            if (rest <= 0) {
+                s->done = true;
+                s->error = 28;  // OPERATION_TIMEDOUT
+                snprintf(s->why, sizeof s->why, "server %.1f soniya jim turdi", (double)s->ms / 1000);
+            } else {
+                // `close` boshqa oqimdan chaqirilsa ham tez sezilsin.
+                cm.poll(s->multi, NULL, 0, rest < 200 ? (int)rest + 1 : 200, NULL);
+            }
+        }
+    }
+    rv_guard.hold--;
+}
+static void st_fail(HtStream* s) { rv_fail("http", s->why[0] ? s->why : cu.easy_strerror(s->error)); }
+
+// Javob sarlavhalari kelguncha kutadi. Oqim raqami, xatoda 0.
+static int64_t http_stream_open(RvStr* method, RvStr* url, RvStr* lines, RvStr* body, double timeout) {
+    if (!cu_ready(method, url, timeout)) return 0;
+    if (!cm_ok) {
+        rv_fail("http", "oqimli o'qish uchun libcurl 7.66 yoki yangisi kerak");
+        return 0;
+    }
+    rv_flush();
+    HtStream* s = rv_alloc(sizeof *s);
+    memset(s, 0, sizeof *s);
+    s->easy = cu.easy_init();
+    void* multi = s->easy ? cm.init() : NULL;
+    s->ms = cu_ms(timeout);
+    bool custom;
+    s->error = multi ? cu_setup(s->easy, method, url, lines, body, s->ms, s->why, &s->list, &custom) : 2;
+    if (!s->error) {
+        if (body->len) cu.easy_setopt(s->easy, 10165, body->data);  // COPYPOSTFIELDS
+        cu.easy_setopt(s->easy, 20011, st_body);                    // WRITEFUNCTION
+        cu.easy_setopt(s->easy, 10001, s);                          // WRITEDATA
+        cu.easy_setopt(s->easy, 20079, st_head);                    // HEADERFUNCTION
+        cu.easy_setopt(s->easy, 10029, s);                          // HEADERDATA
+        cu.easy_setopt(s->easy, 265, 1L);                           // SUPPRESS_CONNECT_HEADERS
+        if (cm.add_handle(multi, s->easy) == 0) s->multi = multi;
+        else s->error = 2;
+    }
+    if (multi && !s->multi) cm.cleanup(multi);
+    if (!s->error) st_wait(s, true);
+    if (s->error && !s->ready) {
+        st_fail(s);
+        st_free(s);
+        return 0;
+    }
+    cu.easy_getinfo(s->easy, 0x200002, &s->status);
+    ht_part(2, rv_from_bytes(s->head.p ? s->head.p : "", (int64_t)s->head.len));
+    pthread_mutex_lock(&st_mu);
+    int64_t id = s->id = ++st_last;
+    s->next = st_all;
+    st_all = s;
+    pthread_mutex_unlock(&st_mu);
+    return id;
+}
+static int64_t http_stream_status(int64_t id) {
+    HtStream* s = st_take(id);
+    if (!s) return 0;
+    int64_t n = s->status;
+    st_give(s, false);
+    return n;
+}
+
+// Navbatdagi bo'lak yoki qator `part` ga tushadi: qator matn (3), bo'lak baytlar (4). Javob tugasa false.
+static bool http_stream_next(int64_t id, bool line) {
+    HtStream* s = st_take(id);
+    if (!s) return false;
+    for (;;) {
+        char* p = s->out.p + s->at;
+        size_t n = s->out.len - s->at, take = n, skip = 0;
+        if (line && n) {
+            char* q = memchr(s->out.p + s->scan, '\n', s->out.len - s->scan);
+            s->scan = s->out.len;
+            if (q) take = (size_t)(q - p), skip = 1;
+            else if (!s->done && n <= HT_MAX_REPLY) take = 0;
+            if (skip && take && p[take - 1] == '\r') take--, skip++;
+        }
+        if (line && n > HT_MAX_REPLY && !skip) {
+            rv_fail("http", "qator juda uzun");
+            st_give(s, true);
+            return false;
+        }
+        if (take || skip) {
+            if (line) ht_part(3, rv_from_bytes(p, (int64_t)take));
+            else ht_part(4, rv_str_of(p, (int64_t)take));
+            s->at += take + skip;
+            s->scan = s->at;
+            if (s->at == s->out.len) s->at = s->scan = s->out.len = 0;
+            st_give(s, false);
+            return true;
+        }
+        if (s->done) {
+            if (s->error) st_fail(s);
+            st_give(s, true);
+            return false;
+        }
+        if (s->at) {
+            s->out.len -= s->at;
+            memmove(s->out.p, s->out.p + s->at, s->out.len);
+            s->scan -= s->at;
+            s->at = 0;
+        }
+        st_wait(s, false);
+        if (s->closed) {
+            st_give(s, true);
+            return false;
+        }
+    }
 }

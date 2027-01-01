@@ -1,0 +1,6 @@
+import bytes
+import json
+
+fn main() {
+    print(json.encode(bytes.from("a"))) // xato: E0302
+}

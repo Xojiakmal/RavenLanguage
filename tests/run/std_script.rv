@@ -1,0 +1,76 @@
+// `os`, `fs`, `math`, `random`: skriptlar uchun.
+import fs
+import math
+import os
+import random
+
+fn files(dir: str) -> Result[void] {
+    fs.mkdir("{dir}/a/.h/x")?
+    fs.mkdir("{dir}/b")?
+    for p in ["a/1.rv", "a/.h/x/2.rv", "b/ш1.txt", "keep"] { fs.write("{dir}/{p}", p)? }
+    os.run("ln", ["-s", "..", "{dir}/a/up"])?
+    os.run("ln", ["-s", "../keep", "{dir}/b/link"])?
+    print(fs.walk(dir)?.map(fn(p) => p.replace(dir, "")), fs.walk("{dir}/yoq").is_err())
+    for p in ["*", "**", "**/**/*.rv", "a/.h/**/*.rv", "b/?1.txt", "b/[а-я]*", "b/[!a]*", "k[e]ep", "yoq/*", "b/[", "*/"] {
+        print(p, fs.glob("{dir}/{p}").map(fn(q) => q.replace(dir, "")))
+    }
+    fs.copy("{dir}/keep", "{dir}/copy")?
+    print(fs.read("{dir}/copy")?, fs.copy("{dir}/keep", "{dir}/b/link").is_ok(), fs.read("{dir}/keep")?)
+    print(fs.copy("{dir}/a", "{dir}/z").is_ok(), fs.exists("{dir}/z"), fs.copy("{dir}/yoq", "{dir}/z").is_ok())
+    // Havola o'chadi, u ko'rsatgan papka qoladi.
+    fs.remove_all("{dir}/a")?
+    print(fs.exists("{dir}/a"), fs.exists("{dir}/keep"), fs.exists("{dir}/b/ш1.txt"))
+    print(fs.remove_all("{dir}/b/.").is_err(), fs.remove_all("{dir}/b/..").is_err(), fs.remove_all("{dir}/yoq").is_ok())
+    return ok()
+}
+
+fn programs() -> Result[void] {
+    print(os.capture("sh", ["-c", "echo out; echo err >&2; exit 3"])?)
+    print(os.pipe("tr", ["a-z", "A-Z"], "salom")?, os.pipe("cat", [], "")?)
+    // Kirish ham, chiqish ham quvurga sig'maydi.
+    let big = "0123456789abcdef".repeat(50000)
+    print(os.pipe("cat", [], big)?.out == big, os.pipe("sh", ["-c", "cat >&2"], big)?.err.len)
+    print(os.pipe("true", [], big)?.code, os.pipe("head", ["-c", "3"], big)?.out)
+    print(os.capture("raven-yoq-dastur", []), os.cwd()?.starts_with("/"))
+    os.write("yangi qatorsiz")
+    print()
+    eprint("xato", 1, [2])
+    return ok()
+}
+
+fn numbers() {
+    print(math.fixed(2.0 / 3.0, 3), math.fixed(-0.001, 2), math.fixed(5.0, 0), math.fixed(math.pi, 4))
+    print(math.round(2.5), math.round(-2.5), math.trunc(-2.7), math.clamp(12, 0, 9), math.gcd(12, -18), math.gcd(0, 0))
+    print(math.is_inf(1.0 / 0.0), math.is_inf(2.0), math.is_nan(0.0 / 0.0), math.is_nan(1.0 / 0.0))
+    print(math.fixed(math.exp(math.log(10.0)), 6), math.log2(8.0), math.log10(1000.0), math.hypot(3.0, 4.0))
+    print(math.fixed(math.atan2(1.0, -1.0), 6), math.fixed(math.tan(math.pi / 4.0), 6), math.fixed(math.cbrt(27.0), 9))
+}
+
+fn chances() {
+    random.seed(7)
+    let xs = [1, 2, 3, 4, 5].map(fn(_) => random.range(0, 1000))
+    random.seed(7)
+    print(xs == [1, 2, 3, 4, 5].map(fn(_) => random.range(0, 1000)))
+    var seen = [0, 0, 0, 0, 0, 0]
+    for _ in 0..6000 { seen[random.range(-3, 3) + 3] += 1 }
+    print(seen.all(fn(n) => n > 800 and n < 1200))
+    var mixed = [1, 2, 3, 4, 5, 6, 7, 8]
+    random.shuffle(&mixed)
+    print(mixed.sorted(), random.sample(mixed, 3).len, random.sample(mixed, 99).sorted() == mixed.sorted())
+    let none_of: List[int] = []
+    print(random.choice(none_of), random.choice([5]), random.chance(0.0), random.chance(1.0))
+    let x = random.random()
+    print(x >= 0.0 and x < 1.0)
+}
+
+fn main() -> Result[void] {
+    let dir = os.capture("mktemp", ["-d"])?.out.trim()
+    if not dir.starts_with("/tmp/") { return err("vaqtinchalik papka ochilmadi") }
+    files(dir)?
+    fs.remove_all(dir)?
+    print(fs.exists(dir))
+    programs()?
+    numbers()
+    chances()
+    return ok()
+}

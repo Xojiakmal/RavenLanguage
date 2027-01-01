@@ -1,0 +1,115 @@
+// Baytlar ketma-ketligi: rasm, arxiv va matn bo'lmagan boshqa ma'lumot uchun.
+import fs
+
+extern "Raven" "raven/bytes.h" {
+    fn _error() -> str
+    fn _read(path: str) -> str
+    fn _slice(s: str, a: int, b: int) -> str
+    fn _is_text(s: str) -> bool
+    fn _find(s: str, part: str, from: int) -> int
+    fn _hex(s: str) -> str
+    fn _base64(s: str) -> str
+    fn _from_hex(s: str) -> str
+    fn _from_base64(s: str) -> str
+    fn _pack(n: int, size: int, big: bool) -> str
+    fn _unpack(s: str, at: int, size: int, big: bool) -> int
+}
+
+struct Bytes {
+    len: int = 0
+    _raw: str = ""
+}
+
+fn _of(raw: str) -> Bytes { return Bytes(len: raw.len, _raw: raw) }
+
+fn _checked(raw: str) -> Result[Bytes] {
+    let e = _error()
+    if e != "" { return err(e) }
+    return ok(_of(raw))
+}
+
+// Matnning UTF-8 baytlari.
+fn from(text: str) -> Bytes { return _of(text) }
+
+// Har son 0..255 oralig'ida.
+fn from_list(xs: List[int]) -> Bytes {
+    var raw = ""
+    for x in xs {
+        if x < 0 or x > 255 { panic("bayt 0..255 oralig'ida bo'ladi: {x}") }
+        raw += _pack(x, 1, false)
+    }
+    return _of(raw)
+}
+
+fn from_hex(text: str) -> Result[Bytes] { return _checked(_from_hex(text)) }
+
+// Oddiy va URL uchun alifbo ham o'qiladi.
+fn from_base64(text: str) -> Result[Bytes] { return _checked(_from_base64(text)) }
+
+// Butun sonning past `size` bayti (1..8), kichik bayt oldin.
+fn from_int_le(n: int, size: int) -> Bytes { return _of(_pack(n, _size(size), false)) }
+
+// Katta bayt oldin: tarmoq tartibi.
+fn from_int_be(n: int, size: int) -> Bytes { return _of(_pack(n, _size(size), true)) }
+
+fn _size(size: int) -> int {
+    if size < 1 or size > 8 { panic("son 1..8 bayt bo'ladi: {size}") }
+    return size
+}
+
+// Faylni to'liq o'qiydi.
+fn read(path: str) -> Result[Bytes] { return _checked(_read(path)) }
+
+// Faylni yaratadi yoki ustidan yozadi.
+fn write(path: str, data: Bytes) -> Result[void] { return fs.write(path, data._raw) }
+
+// `i` o'rnidagi bayt, 0..255. Chegaradan chiqsa panic.
+fn Bytes.at(self, i: int) -> int { return self._raw.byte(i) }
+
+fn Bytes.slice(self, a: int, b: int) -> Bytes {
+    if a < 0 or b > self.len or a > b { panic("slice({a}, {b}): uzunlik {self.len}") }
+    return _of(_slice(self._raw, a, b))
+}
+
+fn Bytes.append(inout self, other: Bytes) {
+    self._raw += other._raw
+    self.len = self._raw.len
+}
+
+// `part` birinchi uchragan joy, `from` dan boshlab.
+fn Bytes.find(self, part: Bytes, from: int) -> Option[int] {
+    if from < 0 or from > self.len { panic("find: {from} chegaradan tashqarida, uzunlik {self.len}") }
+    let i = _find(self._raw, part._raw, from)
+    return if i < 0 { none } else { some(i) }
+}
+
+fn Bytes.starts_with(self, part: Bytes) -> bool { return self._raw.starts_with(part._raw) }
+
+// Matn, UTF-8 bo'lmasa xato.
+fn Bytes.text(self) -> Result[str] {
+    if not _is_text(self._raw) { return err("baytlar UTF-8 matn emas") }
+    return ok(self._raw)
+}
+
+fn Bytes.to_list(self) -> List[int] {
+    var xs: List[int] = []
+    for i in 0..self.len {
+        xs.push(self._raw.byte(i))
+    }
+    return xs
+}
+
+fn Bytes.hex(self) -> str { return _hex(self._raw) }
+
+fn Bytes.base64(self) -> str { return _base64(self._raw) }
+
+// `at` dan boshlab `size` bayt (1..8) ishorasiz son, kichik bayt oldin. 8 baytda ishorali.
+fn Bytes.int_le(self, at: int, size: int) -> int { return _unpack(self._raw, _room(self, at, size), size, false) }
+
+// Katta bayt oldin: tarmoq tartibi, PNG va JPEG.
+fn Bytes.int_be(self, at: int, size: int) -> int { return _unpack(self._raw, _room(self, at, size), size, true) }
+
+fn _room(b: Bytes, at: int, size: int) -> int {
+    if at < 0 or at > b.len - _size(size) { panic("{size} baytli son {at} o'rinda sig'maydi, uzunlik {b.len}") }
+    return at
+}

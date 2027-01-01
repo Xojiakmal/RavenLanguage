@@ -79,6 +79,7 @@ Web va bot namunalari ([examples](examples)); ular uchun tizimda `libcurl` va `l
 raven examples/api.rv                              # JSON API, http://localhost:8080/tasks
 (cd examples/notes && raven run --watch app.rv)    # to'liq sayt: kirish, eslatmalar, rasmlar, jonli yangilanish
 TELEGRAM_TOKEN=... raven examples/echo_bot.rv  # token @BotFather dan olinadi
+ANTHROPIC_API_KEY=... raven examples/ai_chat.rv  # AI bilan suhbat, javob yozilishi bilan chiqadi
 TELEGRAM_TOKEN=... raven examples/reminder_bot.rv  # eslatma boti: "10m choy", /list, /del 1
 ```
 

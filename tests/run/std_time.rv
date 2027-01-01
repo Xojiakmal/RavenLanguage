@@ -1,0 +1,98 @@
+// Tizimda tzdata kerak (/usr/share/zoneinfo).
+import time
+
+fn worker(out: Channel[int]) {
+    var sum = 0
+    for i in 0..1000 {
+        for zone in ["Asia/Tokyo", "America/New_York", "Europe/Dublin", "+05:30"] {
+            sum += time.at(i * 10000000, zone).unwrap().offset
+        }
+    }
+    out.send(sum)
+}
+
+fn main() -> Result[void] {
+    let t = 1801390625
+    print(time.utc(t))
+    print(time.at(t, "Asia/Tashkent")?)
+    for zone in ["UTC", "Z", "+05:00", "-0330", "+14", "America/New_York", "Asia/Kathmandu"] {
+        print(zone, time.at(t, zone)?.iso())
+    }
+    // Chegaralar va 1970 dan oldin.
+    print(time.utc(0).iso(), time.utc(-1).iso(), time.at(-3000000000, "Asia/Tashkent")?.iso())
+    print(time.utc(9223372036854775807).iso(), time.at(-9223372036854775807, "Asia/Tokyo")?.iso())
+    // Kelajak: fayldagi oxirgi o'tishdan keyin qoida ishlaydi.
+    for month in [1, 7] {
+        let x = time.Date(year: 2399, month: month, day: 15, hour: 12).unix()
+        for zone in ["Europe/Dublin", "Australia/Sydney", "America/New_York", "Asia/Tashkent"] {
+            print(time.at(x, zone)?.iso())
+        }
+    }
+
+    // Nom foydalanuvchidan keladi.
+    for zone in ["", "Mars/Base", "../../etc/passwd", "/etc/localtime", "Asia/../UTC", "Asia", "Asia/", "Asia/Tash\u{0}kent", "+25:00", "+05:0", "zone.tab"] {
+        match time.at(0, zone) {
+            ok(d) => print("o'tib ketdi", d)
+            err(e) => print(e.message)
+        }
+    }
+
+    // Devor soatidan lahza: oddiy, sakralgan va takrorlangan soat.
+    for text in ["2026-03-08 01:59:59", "2026-03-08 02:30", "2026-03-08 03:00", "2026-11-01 00:59", "2026-11-01 01:30", "2026-11-01 02:00"] {
+        let x = time.parse(text)?.unix_in("America/New_York")?
+        print(text, x, time.at(x, "America/New_York")?.iso())
+    }
+
+    let d = time.at(t, "Asia/Tashkent")?
+    print(d.format("%Y %m %d %e %H %M %S | %B %b %A %a | %j %z | %F %T | %% %q %"))
+    print(time.Date(year: 2027, month: 2, day: 3).format("%e-%B, %A"), time.Date(year: 7, month: 12, day: 31).format("%F %j"))
+    print(d.unix() == t, time.parse(d.iso())? == d, time.local(t).unix() == t)
+
+    for text in [
+        "2027-01-31",
+        "2027-01-31 15:04",
+        "2027-01-31T15:04:05",
+        "2027-01-31T15:04:05.123456789012345678901Z",
+        "2027-01-31T15:04:05+05:00",
+        "2027-01-31T15:04:05-0330",
+        "2024-02-29",
+        "2000-02-29",
+        "0001-01-01",
+        "9999-12-31T23:59:59+05:00"
+    ] {
+        let p = time.parse(text)?
+        print(p.iso(), p.weekday, p.unix())
+    }
+    var bad = 0
+    let wrong = [
+        "", "2027", "2027-1-31", "2027-02-29", "1900-02-29", "2027-04-31", "2027-13-01", "2027-00-10", "2027-01-00", "0000-01-01", " 2027-01-31", "2027-01-31 ", "2027-01-31T", "2027-01-31 24:00", "2027-01-31 15:60", "2027-01-31 15:04:60",
+        "2027-01-31 15:04:05.", "2027-01-31 15:04:05+5", "2027-01-31 15:04:05+24:00", "2027-01-31 15:04:05+05:60", "2027-01-31 15:04Zz", "2027-01-31+05:00", "+027-01-31", "99999999999999999999-01-01"
+    ]
+    for text in wrong {
+        if time.parse(text).is_err() { bad += 1 }
+    }
+    print(bad == wrong.len, time.parse("o'ttiz birinchi yanvar ikki ming yigirma yettinchi yil"))
+
+    print(time.parse_as("31.01.2027 09:05", "%d.%m.%Y %H:%M")?.iso(), time.parse_as("1/2/2027", "%d/%m/%Y")?.iso())
+    print(time.parse_as("2027-06", "%Y-%m")?.iso(), time.parse_as("20270131T150405+0500", "%Y%m%dT%H%M%S%z")?.iso())
+    print(time.parse_as("31.02.2027", "%d.%m.%Y"), time.parse_as("1.2.27", "%d.%m.%Y").is_err(), time.parse_as("1.2.2027x", "%d.%m.%Y").is_err())
+    print(time.parse_as("yanvar", "%B"), time.parse_as("12:30", "%H:%M"), time.parse_as("2027", "%Y%").is_err())
+
+    let last = time.parse("2027-01-31T15:04:05+05:00")?
+    print(last.add_days(1).iso(), last.add_days(-31).iso(), last.add_months(1).iso(), last.add_months(13).iso(), last.add_months(-2).iso())
+    print(last.add_days(9223372036854775807).iso(), last.add_months(-9223372036854775807).iso(), last.add_days(1).weekday)
+    print(time.days_between(last, time.parse("2028-01-31")?), time.days_between(last, time.parse("2027-01-01")?), time.days_between(last, last))
+    print(time.Date(year: 2027, month: 14, day: 32, hour: 25).unix() == time.parse("2028-03-04 01:00")?.unix())
+    let huge = 9223372036854775807
+    let _ = time.Date(year: huge, month: huge, day: -huge, hour: huge, minute: huge, second: huge, offset: huge).unix()
+
+    for s in [0, 1, 59, 60, 61, 3600, 7500, 3605, 86400, 93784, -7500] { print(time.duration(s)) }
+    let now = time.now()
+    print(now > 1700000000, time.utc(now).year >= 2026)
+
+    let out: Channel[int] = channel(4)
+    for i in 0..4 { spawn worker(out) }
+    let first = out.recv()
+    for i in 0..3 { print(out.recv() == first) }
+    return ok()
+}

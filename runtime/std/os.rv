@@ -8,6 +8,10 @@ extern "Raven" "raven/os.h" {
     fn _sleep(seconds: float) -> void
     fn _exit(code: int) -> void
     fn _run(words: str) -> int
+    fn _capture(words: str, input: str, feed: bool) -> int
+    fn _output(i: int) -> str
+    fn _cwd() -> str
+    fn _write(text: str) -> void
     fn _exec(words: str) -> void
     fn _stopping() -> bool
     fn _error() -> str
@@ -33,6 +37,38 @@ fn run(program: str, args: List[str]) -> Result[int] {
     let code = _run(_words(program, args))
     if code < 0 { return err("{program}: {_error()}") }
     return ok(code)
+}
+
+struct Output {
+    // Chiqish kodi, signaldan o'lsa 128 + signal.
+    code: int
+    out: str
+    // Xatolar oqimi (stderr).
+    err: str
+}
+
+// `run` kabi, lekin chiqishini ekranga emas, natijaga yig'adi.
+fn capture(program: str, args: List[str]) -> Result[Output] { return _captured(program, args, "", false) }
+
+// `capture` kabi, `input` dasturning kirishiga beriladi.
+fn pipe(program: str, args: List[str], input: str) -> Result[Output] { return _captured(program, args, input, true) }
+
+fn _captured(program: str, args: List[str], input: str, feed: bool) -> Result[Output] {
+    let code = _capture(_words(program, args), input, feed)
+    let out = _output(0)
+    let text = _output(1)
+    if code < 0 { return err("{program}: {_error()}") }
+    return ok(Output(code: code, out: out, err: text))
+}
+
+// Ekranga yangi qatorsiz va darhol chiqaradi: savol yoki bo'lak-bo'lak kelayotgan matn uchun.
+fn write(text: str) { _write(text) }
+
+// Joriy papka.
+fn cwd() -> Result[str] {
+    let dir = _cwd()
+    if dir == "" { return err(_error()) }
+    return ok(dir)
 }
 
 fn _words(program: str, args: List[str]) -> str {

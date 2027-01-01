@@ -21,6 +21,11 @@ pub const STD: &[(&str, &str)] = &[
     ("web", include_str!("../../runtime/std/web.rv")),
     ("memo", include_str!("../../runtime/std/memo.rv")),
     ("smtp", include_str!("../../runtime/std/smtp.rv")),
+    ("math", include_str!("../../runtime/std/math.rv")),
+    ("random", include_str!("../../runtime/std/random.rv")),
+    ("bytes", include_str!("../../runtime/std/bytes.rv")),
+    ("time", include_str!("../../runtime/std/time.rv")),
+    ("csv", include_str!("../../runtime/std/csv.rv")),
 ];
 
 /// O'rnatilgan tiplarning Raven'da yozilgan metodlari. Har dasturga importsiz qo'shiladi.
@@ -32,6 +37,10 @@ pub const CORE_PREFIX: &str = "#.";
 pub const STD_C: &[(&str, &str)] = &[
     ("raven/fs.h", include_str!("../../runtime/std/fs.h")),
     ("raven/os.h", include_str!("../../runtime/std/os.h")),
+    ("raven/math.h", include_str!("../../runtime/std/math.h")),
+    ("raven/random.h", include_str!("../../runtime/std/random.h")),
+    ("raven/bytes.h", include_str!("../../runtime/std/bytes.h")),
+    ("raven/time.h", include_str!("../../runtime/std/time.h")),
     ("raven/json.h", include_str!("../../runtime/std/json.h")),
     ("raven/http.h", include_str!("../../runtime/std/http.h")),
     ("raven/smtp.h", include_str!("../../runtime/std/smtp.h")),

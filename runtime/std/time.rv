@@ -1,0 +1,357 @@
+// Sana va vaqt. Lahza doim Unix soniyasi (int), zona nomi bilan beriladi: "Asia/Tashkent", "UTC", "+05:00".
+// Yil 1..9999 oralig'ida: undan chiqqan natija shu oraliqning chetida to'xtaydi.
+
+extern "Raven" "raven/time.h" {
+    fn _error() -> str
+    fn _now() -> int
+    fn _offset(zone: str, x: int, wall: bool) -> int
+    fn _local_offset(t: int) -> int
+}
+
+// `weekday` va `offset` ni modul hisoblaydi, o'zingiz yasaganda yozish shart emas.
+struct Date {
+    year: int
+    month: int
+    day: int
+    hour: int = 0
+    minute: int = 0
+    second: int = 0
+    // 1 dushanba ... 7 yakshanba; 0: hisoblanmagan.
+    weekday: int = 0
+    // UTC'dan farq, soniyada.
+    offset: int = 0
+}
+
+// 0001-01-01 00:00:00 va 9999-12-31 23:59:59.
+let _FIRST = -62135596800
+let _LAST = 253402300799
+
+let _MONTHS = "yanvar fevral mart aprel may iyun iyul avgust sentabr oktabr noyabr dekabr"
+let _MONTHS_SHORT = "yan fev mar apr may iyn iyl avg sen okt noy dek"
+let _DAYS = "dushanba seshanba chorshanba payshanba juma shanba yakshanba"
+let _DAYS_SHORT = "dush sesh chor pay jum shan yak"
+
+// Hozirgi lahza.
+fn now() -> int { return _now() }
+
+// Lahza UTC bo'yicha.
+fn utc(t: int) -> Date { return _date(_near(t), 0) }
+
+// Lahza shu kompyuter zonasida: `TZ` yoki `/etc/localtime`, aniqlab bo'lmasa UTC.
+fn local(t: int) -> Date {
+    let x = _near(t)
+    return _date(x, _local_offset(x))
+}
+
+// Lahza berilgan zonada. Noma'lum zona xato.
+fn at(t: int, zone: str) -> Result[Date] {
+    let x = _near(t)
+    return ok(_date(x, _zone(zone, x, false)?))
+}
+
+// Unix soniyasi, `offset` hisobga olinadi. Oshib ketgan maydon keyingisiga o'tadi: 32-yanvar 1-fevral bo'ladi.
+fn Date.unix(self) -> int { return self._wall() - self._shift() }
+
+// Shu sana va soat zonada qaysi lahza, `offset` qaralmaydi. Soat orqaga surilib ikki marta kelgan vaqtning birinchisi,
+// oldinga surilib tushib qolgan vaqt esa shuncha oldinga surilgani olinadi (02:30 o'rniga 03:30).
+fn Date.unix_in(self, zone: str) -> Result[int] {
+    let w = self._wall()
+    return ok(w - _zone(zone, _near(w), true)?)
+}
+
+// `%Y-%m-%d %H:%M:%S`. Yana `%e` nolsiz kun, `%B %b` oy, `%A %a` hafta kuni, `%j` yil kuni, `%z` farq (+0500),
+// `%F` sana, `%T` soat, `%%` foiz. Boshqasi o'zicha qoladi.
+fn Date.format(self, pattern: str) -> str {
+    let d = self._fixed()
+    var out = ""
+    var from = 0
+    var i = 0
+    while i + 1 < pattern.len {
+        if pattern.byte(i) != 37 {
+            i += 1
+            continue
+        }
+        if some(s) = d._part(pattern.byte(i + 1)) {
+            out += pattern.slice(from, i)
+            out += s
+            from = i + 2
+            i += 1
+        }
+        i += 1
+    }
+    return out + pattern.slice(from, pattern.len)
+}
+
+// `2027-01-31T15:04:05+05:00`, UTC'da oxiri `Z`.
+fn Date.iso(self) -> str {
+    let d = self._fixed()
+    return "{d._day()}T{d._clock()}{if d.offset == 0 { "Z" } else { _sign(d.offset, ":") }}"
+}
+
+// `2027-01-31`, `2027-01-31 15:04[:05]`, o'rtada `T` ham bo'ladi, oxirida `Z`, `+05:00` yoki `+0500`.
+// Farq yozilmagan bo'lsa `offset` 0. Soniyaning kasr qismi tashlab yuboriladi.
+fn parse(text: str) -> Result[Date] { return _iso(text).or_err("sana noto'g'ri: {_cut(text)}") }
+
+// Berilgan qolipdagi sana: `parse_as("31.01.2027", "%d.%m.%Y")`. Faqat `%Y %m %d %H %M %S %z`, `%Y` shart.
+// Yil to'rt raqam, qolganlari bir yoki ikki. Qolipda yo'q oy va kun 1, soat 0.
+fn parse_as(text: str, pattern: str) -> Result[Date] {
+    let bad = "sana `{pattern}` ko'rinishida emas: {_cut(text)}"
+    var d = Date(year: 0, month: 1, day: 1)
+    var i = 0
+    var k = 0
+    while k < pattern.len {
+        let c = pattern.byte(k)
+        k += 1
+        if c != 37 {
+            if i >= text.len or text.byte(i) != c { return err(bad) }
+            i += 1
+            continue
+        }
+        let f = if k < pattern.len { pattern.byte(k) } else { 0 }
+        k += 1
+        if f == 122 {
+            d.offset = _read_offset(text, &i).or_err(bad)?
+            continue
+        }
+        let n = if f == 89 { _digits(text, &i, 4, 4) } else { _digits(text, &i, 1, 2) }
+        match f {
+            89 => d.year = n.or_err(bad)?
+            109 => d.month = n.or_err(bad)?
+            100 => d.day = n.or_err(bad)?
+            72 => d.hour = n.or_err(bad)?
+            77 => d.minute = n.or_err(bad)?
+            83 => d.second = n.or_err(bad)?
+            _ => return err("qolip noto'g'ri: {pattern} (faqat %Y %m %d %H %M %S %z)")
+        }
+    }
+    if not pattern.contains("%Y") { return err("qolipda %Y yo'q: {pattern}") }
+    if i != text.len { return err(bad) }
+    return _checked(d).or_err(bad)
+}
+
+// Soat va `offset` o'zgarmaydi. Yozgi vaqtli zonada lahzani keyin `unix_in(zona)` bilan oling.
+fn Date.add_days(self, n: int) -> Date {
+    return _make(self._wall() + _clamp(n, 10000000) * 86400, self._shift())
+}
+
+// Kun yangi oyda bo'lmasa, oyning oxirgi kuni: 31-yanvar + 1 oy = 28-fevral.
+fn Date.add_months(self, n: int) -> Date {
+    let d = self._fixed()
+    let m = d.year * 12 + d.month - 1 + _clamp(n, 1000000)
+    let year = _floor(m, 12)
+    let month = m - year * 12 + 1
+    let day = min(d.day, _month_len(year, month))
+    return _make(_days(year, month, day) * 86400 + d.hour * 3600 + d.minute * 60 + d.second, d.offset)
+}
+
+// `a` dan `b` gacha kalendar kunlari, soat qaralmaydi. `b` oldin bo'lsa manfiy.
+fn days_between(a: Date, b: Date) -> int { return _floor(b._wall(), 86400) - _floor(a._wall(), 86400) }
+
+// Davomiylik eng katta ikki birlikda: "2 soat 5 daqiqa", "3 kun", "40 soniya".
+fn duration(seconds: int) -> str {
+    let s = abs(max(seconds, -9223372036854775807))
+    let sign = if seconds < 0 { "-" } else { "" }
+    if s >= 86400 { return sign + _pair(s / 86400, "kun", s % 86400 / 3600, "soat") }
+    if s >= 3600 { return sign + _pair(s / 3600, "soat", s % 3600 / 60, "daqiqa") }
+    if s >= 60 { return sign + _pair(s / 60, "daqiqa", s % 60, "soniya") }
+    return "{sign}{s} soniya"
+}
+
+fn _pair(a: int, big: str, b: int, small: str) -> str {
+    return if b == 0 { "{a} {big}" } else { "{a} {big} {b} {small}" }
+}
+
+fn _floor(a: int, b: int) -> int { return if a >= 0 { a / b } else { (a + 1) / b - 1 } }
+
+fn _clamp(n: int, most: int) -> int { return max(min(n, most), -most) }
+
+// Hisob to'lib ketmaydigan oraliq: chetidan bir necha kun tashqarisi ham kiradi, aniq chegarani `_make` qo'yadi.
+fn _near(t: int) -> int { return max(min(t, _LAST + 200000), _FIRST - 200000) }
+
+fn _leap(y: int) -> bool { return y % 4 == 0 and (y % 100 != 0 or y % 400 == 0) }
+
+fn _month_len(y: int, m: int) -> int {
+    if m == 2 { return if _leap(y) { 29 } else { 28 } }
+    return if m == 4 or m == 6 or m == 9 or m == 11 { 30 } else { 31 }
+}
+
+// 1970-01-01 dan kunlar. Yil martdan boshlanadi: kabisa kuni oxiriga tushadi (Howard Hinnant usuli).
+fn _days(year: int, month: int, day: int) -> int {
+    let y = if month <= 2 { year - 1 } else { year }
+    let era = _floor(y, 400)
+    let yoe = y - era * 400
+    let doy = (153 * (if month > 2 { month - 3 } else { month + 9 }) + 2) / 5 + day - 1
+    return era * 146097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719468
+}
+
+fn _date(t: int, offset: int) -> Date { return _make(t + offset, offset) }
+
+// Devor soatidagi soniyadan sana.
+fn _make(wall: int, offset: int) -> Date {
+    let w = max(min(wall, _LAST), _FIRST)
+    let days = _floor(w, 86400)
+    let rest = w - days * 86400
+    // 0000-03-01 dan sanaladi, `w` chegarada bo'lgani uchun manfiy chiqmaydi.
+    let z = days + 719468
+    let era = z / 146097
+    let doe = z % 146097
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+    let mp = (5 * doy + 2) / 153
+    let month = if mp < 10 { mp + 3 } else { mp - 9 }
+    return Date(
+        year: yoe + era * 400 + (if month <= 2 { 1 } else { 0 }),
+        month: month,
+        day: doy - (153 * mp + 2) / 5 + 1,
+        hour: rest / 3600,
+        minute: rest / 60 % 60,
+        second: rest % 60,
+        weekday: (z + 2) % 7 + 1,
+        offset: offset
+    )
+}
+
+// Maydonlar JSON'dan ham kelishi mumkin: har qanday son bilan to'lib ketmasin.
+fn Date._wall(self) -> int {
+    let big = 1000000000000
+    let m = _clamp(self.year, 100000) * 12 + _clamp(self.month, 1000000) - 1
+    let year = _floor(m, 12)
+    let day = _days(year, m - year * 12 + 1, 1) + _clamp(self.day, 100000000) - 1
+    return day * 86400 + _clamp(self.hour, big) * 3600 + _clamp(self.minute, big) * 60 + _clamp(self.second, big)
+}
+
+fn Date._shift(self) -> int { return _clamp(self.offset, 93599) }
+
+fn Date._fixed(self) -> Date { return _make(self._wall(), self._shift()) }
+
+fn _two(n: int) -> str { return if n < 10 { "0{n}" } else { str(n) } }
+
+fn Date._day(self) -> str {
+    let y = str(self.year)
+    return "{"0".repeat(4 - y.len)}{y}-{_two(self.month)}-{_two(self.day)}"
+}
+
+fn Date._clock(self) -> str { return "{_two(self.hour)}:{_two(self.minute)}:{_two(self.second)}" }
+
+// Eski mahalliy vaqtlarda soniya ham bor (+04:37:11), u nol bo'lmasagina yoziladi.
+fn _sign(offset: int, sep: str) -> str {
+    let n = abs(offset)
+    let tail = if n % 60 == 0 { "" } else { sep + _two(n % 60) }
+    return "{if offset < 0 { "-" } else { "+" }}{_two(n / 3600)}{sep}{_two(n / 60 % 60)}{tail}"
+}
+
+fn Date._part(self, c: int) -> Option[str] {
+    return match c {
+        89 => some(self._day().slice(0, 4))
+        109 => some(_two(self.month))
+        100 => some(_two(self.day))
+        101 => some(str(self.day))
+        72 => some(_two(self.hour))
+        77 => some(_two(self.minute))
+        83 => some(_two(self.second))
+        66 => some(_MONTHS.split(" ")[self.month - 1])
+        98 => some(_MONTHS_SHORT.split(" ")[self.month - 1])
+        65 => some(_DAYS.split(" ")[self.weekday - 1])
+        97 => some(_DAYS_SHORT.split(" ")[self.weekday - 1])
+        106 => some(str(_days(self.year, self.month, self.day) - _days(self.year, 1, 1) + 1).pad_left(3, "0"))
+        122 => some(_sign(self.offset, ""))
+        70 => some(self._day())
+        84 => some(self._clock())
+        37 => some("%")
+        _ => none
+    }
+}
+
+fn _zone(zone: str, x: int, wall: bool) -> Result[int] {
+    if zone == "UTC" { return ok(0) }
+    var i = 0
+    if some(n) = _read_offset(zone, &i) {
+        if i == zone.len { return ok(n) }
+    }
+    let n = _offset(zone, x, wall)
+    let e = _error()
+    if e != "" { return err(e) }
+    return ok(n)
+}
+
+// Xato matniga begona uzun satr to'liq tushmasin.
+fn _cut(text: str) -> str {
+    if text.len <= 40 { return text }
+    var n = 40
+    // Belgi o'rtasidan kesilmasin.
+    while text.byte(n) >= 128 and text.byte(n) < 192 { n -= 1 }
+    return text.slice(0, n) + "..."
+}
+
+fn _digits(text: str, inout i: int, least: int, most: int) -> Option[int] {
+    var n = 0
+    var k = 0
+    while k < most and i < text.len {
+        let c = text.byte(i)
+        if c < 48 or c > 57 { break }
+        n = n * 10 + c - 48
+        i += 1
+        k += 1
+    }
+    return if k < least { none } else { some(n) }
+}
+
+fn _skip(text: str, inout i: int, c: int) -> bool {
+    if i >= text.len or text.byte(i) != c { return false }
+    i += 1
+    return true
+}
+
+// `Z`, `+05`, `+0500`, `+05:00`, eski vaqtlar uchun soniyasi bilan ham.
+fn _read_offset(text: str, inout i: int) -> Option[int] {
+    if _skip(text, &i, 90) { return some(0) }
+    let minus = _skip(text, &i, 45)
+    if not minus and not _skip(text, &i, 43) { return none }
+    let hours = _digits(text, &i, 2, 2)?
+    var n = hours * 3600
+    let colon = _skip(text, &i, 58)
+    if colon or (i < text.len and text.byte(i) >= 48 and text.byte(i) <= 57) {
+        let minutes = _digits(text, &i, 2, 2)?
+        var seconds = 0
+        if colon {
+            if _skip(text, &i, 58) { seconds = _digits(text, &i, 2, 2)? }
+        } else if i < text.len and text.byte(i) >= 48 and text.byte(i) <= 57 {
+            seconds = _digits(text, &i, 2, 2)?
+        }
+        if minutes > 59 or seconds > 59 { return none }
+        n += minutes * 60 + seconds
+    }
+    if hours > 23 { return none }
+    return some(if minus { -n } else { n })
+}
+
+fn _iso(text: str) -> Option[Date] {
+    var i = 0
+    var d = Date(year: _digits(text, &i, 4, 4)?, month: 0, day: 0)
+    if not _skip(text, &i, 45) { return none }
+    d.month = _digits(text, &i, 2, 2)?
+    if not _skip(text, &i, 45) { return none }
+    d.day = _digits(text, &i, 2, 2)?
+    if i == text.len { return _checked(d) }
+    if not _skip(text, &i, 84) and not _skip(text, &i, 32) { return none }
+    d.hour = _digits(text, &i, 2, 2)?
+    if not _skip(text, &i, 58) { return none }
+    d.minute = _digits(text, &i, 2, 2)?
+    if _skip(text, &i, 58) {
+        d.second = _digits(text, &i, 2, 2)?
+        if _skip(text, &i, 46) or _skip(text, &i, 44) {
+            // Bittalab: kasr uzun bo'lsa ham son to'lib ketmaydi.
+            let _ = _digits(text, &i, 1, 1)?
+            while _digits(text, &i, 1, 1).is_some() {}
+        }
+    }
+    if i < text.len { d.offset = _read_offset(text, &i)? }
+    return if i == text.len { _checked(d) } else { none }
+}
+
+// Maydonlar haqiqiy sanami. To'g'ri bo'lsa hafta kuni qo'yiladi.
+fn _checked(d: Date) -> Option[Date] {
+    if d.year < 1 or d.month < 1 or d.month > 12 or d.day < 1 or d.day > _month_len(d.year, d.month) { return none }
+    if d.hour > 23 or d.minute > 59 or d.second > 59 { return none }
+    return some(d._fixed())
+}

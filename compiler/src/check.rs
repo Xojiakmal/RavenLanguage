@@ -100,6 +100,8 @@ impl FnState {
 }
 
 struct Checker {
+    /// C qismi bor standart modullarning fayllari: ular bir-birining ichki nomlarini ko'radi.
+    std: HashSet<u32>,
     defs: Defs,
     types: HashMap<String, Head>,
     sigs: Vec<Sig>,
@@ -122,7 +124,7 @@ struct Checker {
 }
 
 pub const BUILTIN_FNS: &[&str] = &[
-    "print", "input", "args", "panic", "assert", "abs", "min", "max", "sqrt", "pow", "floor", "ceil", "sin", "cos",
+    "print", "eprint", "input", "args", "panic", "assert", "abs", "min", "max", "sqrt", "pow", "floor", "ceil", "sin", "cos",
     "wrap_add", "wrap_mul", "int", "float", "str", "some", "none", "ok", "err",
     "channel", "__unjson", "__shape", "__names", "__kinds",
 ];
@@ -156,6 +158,12 @@ fn run(decls: &[Decl], ide: Option<ide::Ide>) -> (Option<Program>, Vec<Diag>, Op
         closures: vec![],
         defaults: HashMap::new(),
         core: 0..0,
+        std: decls
+            .iter()
+            .filter_map(|d| if let Decl::Link { header: Some(h), .. } = d { Some(h) } else { None })
+            .filter(|h| h.s.starts_with("raven/"))
+            .map(|h| h.span.file)
+            .collect(),
         ide,
     };
     c.declare(decls);
@@ -700,8 +708,12 @@ impl Checker {
             Type::Map(_, v) => b == Bound::Eq && self.satisfies(v, b, seen),
             Type::Struct(i, a) => {
                 seen.push(t.clone());
+                let s = &self.defs.structs[*i];
+                // `bytes.Bytes` ning ichi matn emas.
+                let raw = s.name == "bytes.Bytes" && s.fields.iter().any(|f| f.0 == "_raw");
                 b != Bound::Ord
-                    && self.defs.structs[*i].fields.iter().all(|f| self.satisfies(&f.1.subst(a), b, seen))
+                    && !(raw && b == Bound::Json)
+                    && s.fields.iter().all(|f| self.satisfies(&f.1.subst(a), b, seen))
             }
             Type::Enum(i, a) => {
                 seen.push(t.clone());
@@ -1384,7 +1396,7 @@ impl Checker {
 
     /// Boshqa moduldagi `_nom` ga murojaat.
     fn private(&mut self, n: &Name, file: u32) {
-        if n.s.starts_with('_') && n.span.file != file {
+        if n.s.starts_with('_') && n.span.file != file && !(self.std.contains(&file) && self.std.contains(&n.span.file)) {
             self.error("E0216", n.span, format!("`{}` boshqa modulning ichki nomi", n.s));
         }
     }
@@ -2097,7 +2109,7 @@ impl Checker {
                 }
                 if self.number(&t, name, sp) { e } else { self.bad(sp) }
             }
-            "print" | "str" => {
+            "print" | "eprint" | "str" => {
                 if n == "str" && args.len() != 1 {
                     return self.fail("E0312", sp, format!("`str` 1 ta argument oladi, {} ta berilgan", args.len()));
                 }

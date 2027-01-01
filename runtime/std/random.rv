@@ -1,0 +1,47 @@
+// Tasodifiy sonlar: o'yin, sinov va namuna uchun. Parol va token uchun emas, u yerda `crypto.token()`.
+
+extern "Raven" "raven/random.h" {
+    fn _seed(n: int) -> void
+    fn _range(from: int, to: int) -> int
+    fn _float() -> float
+}
+
+// Bir xil son bir xil ketma-ketlik beradi, faqat shu oqimda. Chaqirilmasa, har ishga tushishda boshqacha.
+fn seed(n: int) { _seed(n) }
+
+// `from` dan `to` gacha, `to` kirmaydi: `0..10` kabi.
+fn range(from: int, to: int) -> int {
+    if from >= to { panic("random.range: bo'sh oraliq {from}..{to}") }
+    return _range(from, to)
+}
+
+// 0.0 dan 1.0 gacha, 1.0 kirmaydi.
+fn random() -> float { return _float() }
+
+// `p` ehtimol bilan `true`: `chance(0.5)` tanga tashlash.
+fn chance(p: float) -> bool { return _float() < p }
+
+// Bitta element, bo'sh ro'yxatda `none`.
+fn choice[T](xs: List[T]) -> Option[T] {
+    if xs.len == 0 { return none }
+    return some(xs[_range(0, xs.len)])
+}
+
+// Ro'yxatni joyida aralashtiradi.
+fn shuffle[T](inout xs: List[T]) {
+    var i = xs.len - 1
+    while i > 0 {
+        xs.swap(i, _range(0, i + 1))
+        i -= 1
+    }
+}
+
+// Takrorlanmaydigan `n` ta o'rindagi elementlar, ro'yxat qisqa bo'lsa hammasi.
+fn sample[T](xs: List[T], n: int) -> List[T] {
+    var all = xs
+    let k = max(min(n, xs.len), 0)
+    for i in 0..k {
+        all.swap(i, _range(i, all.len))
+    }
+    return all.slice(0, k)
+}

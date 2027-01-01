@@ -1,0 +1,49 @@
+import csv
+
+fn show(text: str) {
+    match csv.parse(text) {
+        ok(rows) => print(rows)
+        err(e) => print("xato:", e.message)
+    }
+}
+
+fn main() -> Result[void] {
+    for text in [
+        "",
+        "a",
+        "a,b\nc,d",
+        "a,b\r\nc,d\r\n",
+        "\u{FEFF}ism,\"yosh\"\n",
+        ",\n\n\"\"\n,,",
+        "\"a,b\",\"c \"\"d\"\"\",\"\"\n1,\"ikki\nqator\r\nuch\",3\r\n4",
+        "a\"b,c \"d\"\n",
+        "\"oxiri\"\r\n\"yana\"",
+        "o'zbek,\"ўзбек, тил\"",
+        "a\n\"b\nc\nd",
+        "a\n\"b\nc\"x,1",
+        "\"a\" ,b",
+        "\""
+    ] {
+        show(text)
+    }
+
+    print(csv.parse_sep("a;\"b;c\";d,e\n", ";")?, csv.parse_sep("a\tb\t\n", "\t")?)
+    for sep in ["", ",,", "\"", "\n", "§"] { print(csv.parse_sep("a", sep).is_err()) }
+
+    print(csv.records("ism,yosh\nAli,30\n\n\"Vali\",\"\"\n")?)
+    print(csv.records("")?, csv.records("ism,yosh\n")?)
+    print(csv.records_sep("a;b\n1;2,5", ";")?)
+    for text in ["a,b\n\"1\n2\",3\n4\n", "a,b\n1,2,3", "a,b,a\n1,2,3", "a\n\"1"] {
+        match csv.records(text) {
+            ok(r) => print("o'tib ketdi", r)
+            err(e) => print(e.message)
+        }
+    }
+
+    let rows = [["a", "b c", ""], [""], [], ["", ""], ["x,y", "\"q\"", "1\n2", "3\r", ";", "ў"], ["\u{FEFF}"]]
+    print(csv.format(rows))
+    print(csv.parse(csv.format(rows))? == rows, csv.parse_sep(csv.format_sep(rows, ";"), ";")? == rows)
+    let bom = [["\u{FEFF}a", "b"]]
+    print(csv.parse(csv.format(bom))? == bom, csv.format([]) == "", csv.format_sep([["a;b", "c,d"]], ";"))
+    return ok()
+}

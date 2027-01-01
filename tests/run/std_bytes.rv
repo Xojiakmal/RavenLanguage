@@ -1,0 +1,35 @@
+import bytes
+import fs
+import http
+import os
+
+fn echo(srv: http.Server) {
+    while true {
+        let r = srv.next()
+        r.send_bytes(200, {}, r.bytes())
+    }
+}
+
+fn main() -> Result[void] {
+    var b = bytes.from_list([255, 0, 65, 200])
+    print(b, b.len, b.at(0), b.hex(), b.base64(), b.to_list())
+    print(b.text(), bytes.from("salom ў").text(), bytes.Bytes())
+    print(bytes.from_hex("ff0041C8")? == b, bytes.from_hex("f"), bytes.from_hex("0g").is_err())
+    print(bytes.from_base64(b.base64())? == b, bytes.from_base64("_w")?.to_list(), bytes.from_base64("")?.len)
+    for s in ["a", "ab=c", "a===", "AB", "AA=", "ab c"] { print(s, bytes.from_base64(s).is_ok()) }
+    print(b.slice(1, 3), b.find(bytes.from("A"), 0), b.find(bytes.from("A"), 3), b.starts_with(b.slice(0, 2)))
+    b.append(bytes.from_int_be(258, 4))
+    print(b.len, b.int_be(4, 4), b.int_le(4, 4), b.int_le(0, 1), bytes.from_int_le(-1, 8).int_be(0, 8))
+
+    let path = "/tmp/raven-bytes-{os.time()}-{os.clock()}"
+    bytes.write(path, b)?
+    print(bytes.read(path)? == b, fs.read(path).is_err(), bytes.read("/yoq/a"))
+    fs.remove(path)?
+
+    let srv = http.listen(0)?
+    spawn echo(srv)
+    let url = "http://127.0.0.1:{srv.port()}/"
+    print(http.upload("POST", url, {}, b, 5.0)?.bytes() == b, http.post(url, "ў")?.bytes().text())
+    print(b.slice(3, 99))
+    return ok()
+}

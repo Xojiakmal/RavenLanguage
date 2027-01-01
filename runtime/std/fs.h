@@ -136,3 +136,136 @@ static RvStr* fs_list(RvStr* path) {
     closedir(d);
     return r;
 }
+
+static bool fs_is_link(RvStr* path) {
+    struct stat st;
+    return strlen(path->data) == (size_t)path->len && lstat(path->data, &st) == 0 && S_ISLNK(st.st_mode);
+}
+
+static void fs_copy(RvStr* from, RvStr* to) {
+    if (!fs_path_ok(from) || !fs_path_ok(to)) return;
+    const char* bad = from->data;
+    struct stat a, b;
+    int in = open(from->data, O_RDONLY | O_CLOEXEC), out = -1, e = 0;
+    if (in < 0 || fstat(in, &a) != 0) e = errno;
+    else if (S_ISDIR(a.st_mode)) e = EISDIR;
+    else {
+        bad = to->data;
+        out = open(to->data, O_WRONLY | O_CREAT | O_CLOEXEC, a.st_mode & 0777);
+        // Nusxa o'zining ustiga yozilsa, fayl bo'shab qolardi.
+        if (out < 0 || fstat(out, &b) != 0) e = errno;
+        else if (a.st_dev == b.st_dev && a.st_ino == b.st_ino) e = EEXIST;
+        else if (S_ISREG(b.st_mode) && ftruncate(out, 0) != 0) e = errno;
+    }
+    if (e == 0) {
+        size_t cap = 1 << 17;
+        char* buf = rv_alloc(cap);
+        for (;;) {
+            ssize_t n = read(in, buf, cap);
+            if (n < 0 && errno == EINTR) continue;
+            if (n < 0) bad = from->data, e = errno;
+            if (n <= 0) break;
+            for (ssize_t done = 0; done < n && e == 0;) {
+                ssize_t k = write(out, buf + done, (size_t)(n - done));
+                if (k >= 0) done += k;
+                else if (errno != EINTR) e = errno;
+            }
+            if (e) break;
+        }
+        free(buf);
+    }
+    if (in >= 0) close(in);
+    if (out >= 0 && close(out) != 0 && e == 0) e = errno;
+    if (e) rv_fail(bad, strerror(e));
+}
+
+// `dir` dagi `name` ni ichi bilan o'chiradi. Havola ortidan kirmaydi: papka havolaga almashtirib qo'yilsa ham
+// tashqaridagi fayllarga tegmaydi, chunki hammasi ochiq papkaga nisbatan qilinadi.
+static int fs_wipe(int dir, const char* name, int depth) {
+    if (unlinkat(dir, name, 0) == 0) return 0;
+    if (errno != EISDIR && errno != EPERM && errno != EBUSY) return errno;
+    int was = errno;
+    if (depth > 900) return ELOOP;
+    int fd = openat(dir, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0) return errno == ENOTDIR || errno == ELOOP ? was : errno;
+    DIR* d = fdopendir(fd);
+    if (!d) {
+        int e = errno;
+        close(fd);
+        return e;
+    }
+    int e = 0;
+    struct dirent* x;
+    while (!e && (x = readdir(d)))
+        if (strcmp(x->d_name, ".") != 0 && strcmp(x->d_name, "..") != 0) {
+            e = fs_wipe(fd, x->d_name, depth + 1);
+            if (e == ENOENT) e = 0;
+        }
+    closedir(d);
+    if (!e && unlinkat(dir, name, AT_REMOVEDIR) != 0) e = errno;
+    return e;
+}
+static void fs_remove_all(RvStr* path) {
+    if (!fs_path_ok(path)) return;
+    size_t n = (size_t)path->len;
+    while (n > 1 && path->data[n - 1] == '/') n--;
+    char* p = strndup(path->data, n);
+    if (!p) rv_oom();
+    const char* last = strrchr(p, '/');
+    last = last ? last + 1 : p;
+    // `/`, `.` va `..`: ichi o'chib, o'zi qolardi, bunday buyruq odatda xato.
+    if (*last == 0 || strcmp(last, ".") == 0 || strcmp(last, "..") == 0) rv_fail(path->data, "bu papkani o'chirib bo'lmaydi");
+    else {
+        int e = fs_wipe(AT_FDCWD, p, 0);
+        if (e && e != ENOENT) rv_fail(path->data, strerror(e));
+    }
+    free(p);
+}
+
+static uint32_t fs_next(const char** p) {
+    int64_t k = rv_utf8_len(*p, 4);
+    if (k <= 1) return (uint8_t)*(*p)++;
+    uint32_t c = (uint8_t)**p & (0xFF >> (k + 1));
+    for (int64_t i = 1; i < k; i++) c = c << 6 | ((uint8_t)(*p)[i] & 0x3F);
+    *p += k;
+    return c;
+}
+// `[...]` ichida `c` bormi. Yopilmagan `[` oddiy belgi.
+static bool fs_class(const char** pat, uint32_t c, bool* ok) {
+    const char* p = *pat;
+    bool no = *p == '!' || *p == '^', hit = false;
+    p += no;
+    for (bool first = true; first || *p != ']'; first = false) {
+        if (!*p) return false;
+        uint32_t a = fs_next(&p), b = a;
+        if (p[0] == '-' && p[1] && p[1] != ']') p++, b = fs_next(&p);
+        hit |= a <= c && c <= b;
+    }
+    *pat = p + 1;
+    *ok = hit != no;
+    return true;
+}
+// Nom naqshga mosmi: `*`, `?`, `[a-z]`, `[!a]`. Orqaga faqat oxirgi `*` gacha qaytiladi.
+static bool fs_match(RvStr* name, RvStr* pattern) {
+    const char *s = name->data, *p = pattern->data, *star = NULL, *from = NULL;
+    while (*s) {
+        if (*p == '*') {
+            star = ++p;
+            from = s;
+            continue;
+        }
+        bool ok = false;
+        if (*p) {
+            uint32_t c = fs_next(&s), w = fs_next(&p);
+            if (w == '?') ok = true;
+            else if (w != '[' || !fs_class(&p, c, &ok)) ok = w == c;
+        }
+        if (ok) continue;
+        if (!star) return false;
+        p = star;
+        fs_next(&from);
+        s = from;
+    }
+    while (*p == '*') p++;
+    return !*p;
+}

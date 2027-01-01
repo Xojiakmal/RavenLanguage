@@ -1,4 +1,5 @@
 // HTTP/1.1 server va mijoz.
+import bytes
 import json
 
 extern "Raven" "raven/http.h" {
@@ -11,6 +12,15 @@ extern "Raven" "raven/http.h" {
     fn _reply(srv: int, id: int, status: int, headers: str, body: str) -> void
     fn _decode(s: str, plus: bool) -> str
     fn _fetch(method: str, url: str, headers: str, body: str, timeout: float) -> int
+    fn _stream_open(method: str, url: str, headers: str, body: str, timeout: float) -> int
+    fn _stream_status(id: int) -> int
+    fn _stream_next(id: int, line: bool) -> bool
+    fn _stream_close(id: int) -> void
+}
+
+fn _raw_part() -> Option[bytes.Bytes] {
+    let raw = _part(4)
+    return if raw == "" { none } else { some(bytes.from(raw)) }
 }
 
 // ---- Server ----
@@ -24,6 +34,8 @@ struct Request {
     // Nomlar kichik harfda.
     headers: Map[str, str]
     body: str
+    // Tana matn bo'lmasa, asl baytlari.
+    _raw: Option[bytes.Bytes] = none
     _srv: int
     _id: int
 }
@@ -63,6 +75,7 @@ fn Server.next(self) -> Request {
         query: parse_query(query),
         headers: _headers(_part(2)),
         body: _part(3),
+        _raw: _raw_part(),
         _srv: self._id,
         _id: id
     )
@@ -109,10 +122,17 @@ fn Request.param(self, name: str) -> Option[str] { return self.query.get(name) }
 // Tana JSON sifatida. Tayyor tipga: `let u: User = json.decode(req.body)?`.
 fn Request.data(self) -> Result[json.Json] { return json.parse(self.body) }
 
+// Tananing asl baytlari, masalan yuborilgan rasm.
+fn Request.bytes(self) -> bytes.Bytes { return self._raw.or_else(bytes.from(self.body)) }
+
 // Har so'rovga bir marta javob beriladi, boshqa oqimdan ham mumkin. Ortiqchasi e'tiborsiz qoladi.
 fn Request.send(self, status: int, headers: Map[str, str], body: str) {
     if status < 200 or status > 599 { panic("HTTP javob kodi 200..599 bo'lishi kerak: {status}") }
     _reply(self._srv, self._id, status, _lines(headers), body)
+}
+
+fn Request.send_bytes(self, status: int, headers: Map[str, str], body: bytes.Bytes) {
+    self.send(status, headers, body._raw)
 }
 
 fn Request.text(self, status: int, body: str) {
@@ -149,9 +169,13 @@ struct Response {
     // Nomlar kichik harfda.
     headers: Map[str, str]
     body: str
+    _raw: Option[bytes.Bytes] = none
 }
 
 fn Response.data(self) -> Result[json.Json] { return json.parse(self.body) }
+
+// Javobning asl baytlari: rasm, arxiv.
+fn Response.bytes(self) -> bytes.Bytes { return self._raw.or_else(bytes.from(self.body)) }
 
 fn get(url: str) -> Result[Response] { return request("GET", url, {}, "", 60.0) }
 
@@ -165,5 +189,82 @@ fn request(method: str, url: str, headers: Map[str, str], body: str, timeout: fl
     let status = _fetch(method, url, _lines(headers), body, timeout)
     let e = _error()
     if e != "" { return err(e) }
-    return ok(Response(status: status, headers: _headers(_part(2)), body: _part(3)))
+    return ok(Response(status: status, headers: _headers(_part(2)), body: _part(3), _raw: _raw_part()))
+}
+
+// `request` kabi, tanasi baytlar.
+fn upload(method: str, url: str, headers: Map[str, str], body: bytes.Bytes, timeout: float) -> Result[Response] {
+    return request(method, url, headers, body._raw, timeout)
+}
+
+// ---- Oqimli javob ----
+
+// Bo'lak-bo'lak o'qiladigan javob. Oxirigacha o'qilsa o'zi yopiladi, aks holda `close()` kerak.
+struct Stream {
+    status: int
+    // Nomlar kichik harfda.
+    headers: Map[str, str]
+    _id: int
+}
+
+// Server-Sent Events xabari.
+struct Event {
+    // Nomi berilmagan bo'lsa "message".
+    name: str
+    data: str
+}
+
+// Sarlavhalar kelishi bilan qaytadi. `timeout`: server eng ko'pi bilan shuncha soniya jim turishi mumkin.
+fn stream(method: str, url: str, headers: Map[str, str], body: str, timeout: float) -> Result[Stream] {
+    let id = _stream_open(method, url, _lines(headers), body, timeout)
+    let e = _error()
+    if e != "" { return err(e) }
+    return ok(Stream(status: _stream_status(id), headers: _headers(_part(2)), _id: id))
+}
+
+fn Stream.close(self) { _stream_close(self._id) }
+
+// Kelgan navbatdagi baytlar, javob tugasa `none`.
+fn Stream.read(self) -> Result[Option[bytes.Bytes]] {
+    let more = _stream_next(self._id, false)
+    let e = _error()
+    if e != "" { return err(e) }
+    return ok(if more { some(bytes.from(_part(4))) } else { none })
+}
+
+// Navbatdagi qator, oxiridagi yangi qator belgisisiz.
+fn Stream.line(self) -> Result[Option[str]] {
+    let more = _stream_next(self._id, true)
+    let e = _error()
+    if e != "" { return err(e) }
+    return ok(if more { some(_part(3)) } else { none })
+}
+
+// Navbatdagi Server-Sent Events xabari. Chala qolgan oxirgi xabar tashlab yuboriladi.
+fn Stream.event(self) -> Result[Option[Event]] {
+    var name = ""
+    var data: List[str] = []
+    while some(line) = self.line()? {
+        if line == "" {
+            if data.len > 0 { return ok(some(Event(name: if name == "" { "message" } else { name }, data: data.join("\n")))) }
+            name = ""
+            continue
+        }
+        let cut = line.find(":").or_else(line.len)
+        var value = line.slice(min(cut + 1, line.len), line.len)
+        if value.starts_with(" ") { value = value.slice(1, value.len) }
+        match line.slice(0, cut) {
+            "event" => { name = value }
+            "data" => { data.push(value) }
+            _ => {}
+        }
+    }
+    return ok(none)
+}
+
+// Javobning qolgan qismi matn bo'lib.
+fn Stream.text(self) -> Result[str] {
+    var all = bytes.Bytes()
+    while some(b) = self.read()? { all.append(b) }
+    return all.text()
 }

@@ -2095,3 +2095,107 @@ fn same_err() -> Result[int] { return err("uzatildi") }
     assert_eq!(raven(&["check"], &d.join("c.rv"), b"", &[]).status.code(), Some(1));
     std::fs::remove_dir_all(&d).unwrap();
 }
+
+/// Bo'lib-bo'lib keladigan javoblar: SSE, yo'naltirish, jim qolgan va uzilgan server, AI suhbat namunasi.
+#[test]
+fn http_stream() {
+    const HEAD: &str = "HTTP/1.1 200 OK\r\nX-A: b\r\nTransfer-Encoding: chunked\r\n\r\n";
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", l.local_addr().unwrap());
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let log = asked.clone();
+    std::thread::spawn(move || {
+        for c in l.incoming() {
+            let (mut c, log) = (c.unwrap(), log.clone());
+            std::thread::spawn(move || {
+                let mut r = BufReader::new(c.try_clone().unwrap());
+                let (mut head, mut n) = (String::new(), 0);
+                while !head.ends_with("\r\n\r\n") {
+                    if r.read_line(&mut head).unwrap_or(0) == 0 {
+                        return;
+                    }
+                    let last = head.lines().last().unwrap().to_lowercase();
+                    n = last.strip_prefix("content-length: ").map_or(n, |v| v.parse().unwrap());
+                }
+                let mut body = vec![0; n];
+                r.read_exact(&mut body).unwrap();
+                let path = head.split(' ').nth(1).unwrap().to_string();
+                let wait = |ms| std::thread::sleep(Duration::from_millis(ms));
+                // Mijoz ulanishni yopgan bo'lishi mumkin.
+                let mut put = |b: &[u8]| c.write_all(b).is_ok();
+                let chunk = |b: &[u8]| [format!("{:x}\r\n", b.len()).as_bytes(), b, b"\r\n"].concat();
+                match &*path {
+                    "/sse" => {
+                        put(HEAD.as_bytes());
+                        put(&chunk(b": izoh\n\nevent: a\ndata: 1\n"));
+                        wait(500);
+                        put(&chunk(b"data:2\n\ndata: \xd1"));
+                        wait(100);
+                        put(&chunk(b"\x9e\r\n\r\ndata: chala"));
+                        put(b"0\r\n\r\n");
+                    }
+                    "/slow" => {
+                        put(HEAD.as_bytes());
+                        put(&chunk(b"bir\nik"));
+                        wait(2000);
+                    }
+                    "/cut" => {
+                        put(HEAD.as_bytes());
+                        put(&chunk(b"bor\nchala"));
+                    }
+                    "/redir" => {
+                        put(b"HTTP/1.1 302 x\r\nLocation: /sse\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                    }
+                    "/404" => {
+                        put(b"HTTP/1.1 404 x\r\nContent-Length: 4\r\n\r\nyo'q");
+                    }
+                    "/big" => {
+                        put(HEAD.as_bytes());
+                        let b = chunk(&[b'x'; 65536]);
+                        let _ = (0..160).all(|_| put(&b)) && put(b"0\r\n\r\n");
+                    }
+                    _ => {
+                        let body = String::from_utf8(body).unwrap();
+                        let bad = body.contains("yomon");
+                        log.lock().unwrap().push((head, body));
+                        if bad {
+                            put(b"HTTP/1.1 400 x\r\nContent-Length: 38\r\n\r\n{\"error\": {\"message\": \"buzuq so'rov\"}}");
+                            return;
+                        }
+                        put(HEAD.as_bytes());
+                        for t in ["Sa", "lom"] {
+                            let d = format!("event: content_block_delta\ndata: {{\"type\":\"content_block_delta\",\"delta\":{{\"type\":\"text_delta\",\"text\":\"{t}\"}}}}\n\n");
+                            put(&chunk(d.as_bytes()));
+                        }
+                        put(b"0\r\n\r\n");
+                    }
+                }
+            });
+        }
+    });
+    let run = |file: &str, args: &[&str], input: &[u8]| {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_raven"));
+        c.args(["run", "--sanitize"]).arg(dir(file)).args(args).env("AI_API", &url).env("ANTHROPIC_API_KEY", "sinov");
+        let mut c = c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+        c.stdin.take().unwrap().write_all(input).unwrap();
+        let o = c.wait_with_output().unwrap();
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+        (String::from_utf8(o.stdout).unwrap(), String::from_utf8(o.stderr).unwrap())
+    };
+    let sse = "200 some(\"b\") true\nEvent(name: \"a\", data: \"1\\n2\")\nEvent(name: \"message\", data: \"ў\")\nok(none)\n";
+    let want = format!(
+        "{sse}{sse}ok(some(\"bir\")) ok(some(\"ik\")) err(Error(message: \"http: server 0.6 soniya jim turdi\"))\n\
+         ok(some(\"bor\")) ok(some(\"chala\")) "
+    );
+    let (out, _) = run("http/stream.rv", &[&url], b"");
+    assert!(out.starts_with(&want), "{out}");
+    assert!(out.ends_with("404 ok(\"yo'q\")\n10485760\ntrue\nok(none) true\n"), "{out}");
+
+    let (out, err) = run("../examples/ai_chat.rv", &[], "yomon\nbir\n\nikki\n".as_bytes());
+    assert_eq!(out, "> > Salom\n> > Salom\n> \n");
+    assert_eq!(err, "xato: 400: buzuq so'rov\n");
+    let asked = asked.lock().unwrap();
+    assert!(asked[0].0.to_lowercase().contains("x-api-key: sinov"), "{}", asked[0].0);
+    let last = r#""messages":[{"role":"user","content":"bir"},{"role":"assistant","content":"Salom"},{"role":"user","content":"ikki"}]"#;
+    assert!(asked[2].1.contains(last), "{}", asked[2].1);
+}

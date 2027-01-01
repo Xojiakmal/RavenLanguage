@@ -1,7 +1,7 @@
 201 application/json {"id":1,"title":"Non va sut"}
 a=1; Path=/; HttpOnly; SameSite=Lax
 b=2%203; Path=/; Max-Age=86400; HttpOnly; SameSite=Lax
-Response(status: 200, headers: {"content-type": "application/json", "x-content-type-options": "nosniff", "x-frame-options": "SAMEORIGIN", "referrer-policy": "strict-origin-when-cross-origin", "cache-control": "no-store"}, body: "{\"id\":1,\"title\":\"Non va sut\"}")
+Response(status: 200, headers: {"content-type": "application/json", "x-content-type-options": "nosniff", "x-frame-options": "SAMEORIGIN", "referrer-policy": "strict-origin-when-cross-origin", "cache-control": "no-store"}, body: "{\"id\":1,\"title\":\"Non va sut\"}", _raw: none)
 true
 404 true
 GET, HEAD, OPTIONS 403

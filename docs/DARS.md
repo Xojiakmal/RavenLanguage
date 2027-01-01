@@ -1270,6 +1270,46 @@ fn main() {
 berilmagan
 ```
 
+### Boshqa dasturlar, sana va jadval
+
+Kundalik ishlar uchun skript: buyruq chiqishini olish, CSV o'qish, sanani hisoblash.
+
+```raven
+import csv
+import math
+import os
+import time
+
+fn main() -> Result[void] {
+    let r = os.capture("echo", ["salom"])?
+    print(r.code, r.out.trim())
+
+    var total: Map[str, float] = {}
+    for row in csv.records("sana,nom,narx\n2027-01-30,non,4500\n2027-01-31,\"sut, 1 l\",12000.5\n")? {
+        let d = time.parse(row["sana"])?
+        total.add(row["nom"], row["narx"].to_float().or_err("narx noto'g'ri")?)
+        print(d.format("%e-%B, %A"), row["nom"], "keyingi to'lov", d.add_months(1).format("%d.%m.%Y"))
+    }
+    for name, sum in total { print(name, math.fixed(sum, 2)) }
+    eprint("tayyor")
+    return ok()
+}
+```
+
+```text
+0 salom
+30-yanvar, shanba non keyingi to'lov 28.02.2027
+31-yanvar, yakshanba sut, 1 l keyingi to'lov 28.02.2027
+non 4500.00
+sut, 1 l 12000.50
+tayyor
+```
+
+- `eprint` xabarni stderr'ga yozadi: `raven dars.rv > natija.txt` da u faylga tushmaydi.
+- `fs.glob("rasmlar/*.png")` naqshga mos fayllarni, `fs.walk("papka")` ichma-ich hammasini beradi.
+- Rasm kabi matn bo'lmagan fayl `bytes.read` bilan o'qiladi. Tasodifiy son: `random.range(1, 7)`.
+- Hozirgi vaqt: `time.at(time.now(), "Asia/Tashkent")?`.
+
 ### Kichik loyiha: xarajatlar daftari
 
 Shu paytgacha o'rganilganlarning hammasi bitta dasturda. `xarajat.rv`:
@@ -1529,6 +1569,7 @@ fn main() -> Result[void] {
 400 {"xato":"b: maydon yo'q"}
 ```
 
+- Uzoq yoziladigan javob (masalan AI xizmatlariniki) `http.stream` bilan kelishi zahoti o'qiladi: [ai_chat.rv](../examples/ai_chat.rv).
 - Boshqa saytdan olish: `http.get("https://...")?`. 404 xato emas, `status` da ko'rinadi. Aloqa uzilsa, `err` keladi.
 - `http.listen` faqat shu kompyuterdan ochiq. Internetga chiqarish uchun oldiga nginx yoki Caddy qo'yiladi, HTTPS ham o'shalarda.
 - Har so'rovni o'zingiz tekshirib, javob berasiz. Sayt va API uchun keyingi bobdagi `web` ancha qisqa.
@@ -2273,6 +2314,8 @@ Dastur ishlayotganda `panic: ... fayl:qator` chiqsa, shu qatorga qarang: indeks 
 | `None` | `none` (`Option`) |
 | `try: ... except:` | `match` yoki `?` (`Result`) |
 | `class A:` | `struct A { }` va `fn A.metod(self)` |
+| `subprocess.run(a, capture_output=True)` | `os.capture(dastur, argumentlar)?` |
+| `datetime.now().strftime("%d.%m.%Y")` | `time.local(time.now()).format("%d.%m.%Y")` |
 | `import json; json.loads(s)` | `import json` va `json.parse(s)` |
 
 Raven'da hozircha yo'q: meros, `async`, paketlar do'koni. Til qoidalarining to'liq bayoni: [SPEC.md](SPEC.md).
