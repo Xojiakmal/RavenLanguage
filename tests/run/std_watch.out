@@ -17,10 +17,10 @@ xato: Error(message: "http: ichki manzilga ulanish taqiqlangan: 2002:7f00:1::")
 200 ichki GET 
 xato: Error(message: "http: ichki manzilga ulanish taqiqlangan: 127.0.0.2")
 xato: Error(message: "http: ichki manzilga ulanish taqiqlangan: 127.0.0.2")
-xato: Error(message: "http: Protocol \"file\" is disabled (in redirect)")
+file yopiq: true
 200 ichki GET 
 xato: Error(message: "http: istisno `10.0.0.1` yoki `10.0.0.0/8` ko'rinishida yoziladi")
-xato: Error(message: "http: Protocol \"file\" is disabled")
+file yopiq: true
 insert into t(id) values(?) true 
 select * from yoq true sqlite: no such table: yoq
 insert into t(id) values(?) true 
