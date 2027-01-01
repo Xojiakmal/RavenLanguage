@@ -143,7 +143,7 @@ match shape {
 
 - Kirish nuqtasi: `fn main()` yoki `fn main() -> Result[void]`. `main` xato qaytarsa, stderr'ga `xato: <message>` chiqadi, kod 1.
 - `Error` maydonlari: `message: str`, `code: int`. `err("matn")` da kod 0, kodlisi `err(Error(message: "matn", code: 404))`. `?` kodni saqlaydi. Kod 0 bo'lsa, chop etishda va JSON'da ko'rinmaydi. Kodni `sqlite` va `web` ishlatadi.
-- **Panic** tuzatib bo'lmaydigan xato: stderr'ga `panic: <xabar>` va `fayl:qator`, kod 101. Ushlab bo'lmaydi. Yagona chegara `web` (9.9): handler yoki middleware ichidagi panic faqat shu so'rovni 500 bilan tugatadi (`on_error` dagisida oddiy xato javobi ketadi). Handler `spawn` qilgan oqimdagi panic, stek to'lishi va xotira tugashi baribir butun dasturni to'xtatadi.
+- **Panic** tuzatib bo'lmaydigan xato: stderr'ga `panic: <xabar>` va `fayl:qator`, kod 101. Ushlab bo'lmaydi. Yagona chegara `web` (9.10): handler yoki middleware ichidagi panic faqat shu so'rovni 500 bilan tugatadi (`on_error` dagisida oddiy xato javobi ketadi). Handler `spawn` qilgan oqimdagi panic, stek to'lishi va xotira tugashi baribir butun dasturni to'xtatadi.
 - Kompilyator xatosi: `E` kodi, o'zbekcha matn, `fayl:qator:ustun` va kod parchasi. Kodlar barqaror, matn o'zgarishi mumkin.
 - Generik funksiya o'zini tobora kattaroq tip bilan chaqirsa (`f([x])`), kompilyator E0601 beradi.
 - Tip parametri `void` bo'lishi mumkin emas (E0211), faqat `Result[T]` ichida mumkin. Unda ham `ok` ichidagi qiymat ishlatilmasligi kerak: `r?` gap sifatida bo'ladi, `let v = r?` esa E0211.
@@ -232,7 +232,7 @@ while true {
 - `Request` maydonlari: `method path query headers body`. `path` va `query` `%XX` dan ochilgan, sarlavha nomlari kichik harfda. Metodlar: `header(nom)`, `param(nom)` (`Option[str]`), `data() -> Result[Json]`.
 - Javob: `text(kod, matn)`, `html(kod, matn)`, `json(kod, qiymat)`, `send(kod, sarlavhalar, tana)`. Har so'rovga bittasi, boshqa oqimdan ham mumkin; ikkinchisi e'tiborsiz qoladi. 10 daqiqada javob berilmasa, mijozga 504 ketadi.
 - Bir necha `Set-Cookie` bitta qiymatda `\n` bilan ajratiladi, javobda ham, mijozda ham.
-- Chegaralar: sarlavhalar 64 KB, tana 10 MB, 10 000 ulanish, kelayotgan so'rovlar uchun jami 256 MB xotira (oshsa 503); sarlavha 30 soniyada, tana 5 daqiqada kelishi kerak, bo'sh ulanish 75 soniyadan keyin yopiladi. Sayt va API uchun `web` (9.9) qulayroq. TLS va HTTP/2 yo'q: internetga nginx yoki Caddy orqasida chiqaring.
+- Chegaralar: sarlavhalar 64 KB, tana 10 MB, 10 000 ulanish, kelayotgan so'rovlar uchun jami 256 MB xotira (oshsa 503); sarlavha 30 soniyada, tana 5 daqiqada kelishi kerak, bo'sh ulanish 75 soniyadan keyin yopiladi. Sayt va API uchun `web` (9.10) qulayroq. TLS va HTTP/2 yo'q: internetga nginx yoki Caddy orqasida chiqaring.
 
 Mijoz (tizimdagi `libcurl` ishlatiladi, HTTPS sertifikati tekshiriladi):
 
@@ -257,7 +257,27 @@ let users: List[User] = db.select("select id, name from users where id > ?", [0]
 - `Db` ni oqimlarga uzatish mumkin, so'rovlar navbat bilan bajariladi. Ochiq tranzaksiya uni boshlagan oqimniki: boshqalar tugashini 5 soniyagacha kutadi, keyin xato oladi. Oqim tranzaksiyani yopmay tugasa, u bekor bo'ladi. `last_id()` har oqimga alohida.
 - Fayl baza WAL rejimiga o'tadi va `synchronous=normal` bo'ladi: tok o'chsa, baza buzilmaydi, lekin oxirgi yozuvlar yo'qolishi mumkin. Dastur ishlayotganda bazaning yonida `-wal` va `-shm` fayllar turadi, shuning uchun zaxira nusxani fayldan ko'chirib emas, `db.exec("vacuum into 'nusxa.db'", [])` bilan oling.
 
-### 9.8. `crypto`
+### 9.8. `sql`
+
+SQLite, PostgreSQL va MySQL (MariaDB) uchun bitta interfeys, ulanishlar puli bilan:
+
+```
+let db = sql.open("postgres://ism:parol@localhost/baza")?
+let id = db.insert("insert into users(name) values(?)", ["Ali"])?
+let users: List[User] = db.select("select id, name from users where id > ?", [0])?
+```
+
+- Manzil: `sqlite:app.db`, `sqlite::memory:`, `postgres://...` (libpq'ning hamma sozlamalari bilan) yoki `mysql://ism:parol@host:port/baza`. Paroldagi maxsus belgilar `%XX` bilan yoziladi. MySQL sozlamalari: `?socket=/yo'l`, `?tls=on` (shifrlash majburiy), `?tls=verify` (sertifikat ham tekshiriladi); ularsiz ulanish shifrlanmagan bo'lishi mumkin.
+- Kutubxona ish vaqtida yuklanadi: `libsqlite3`, `libpq` yoki `libmariadb`, faqat ishlatilgani kerak.
+- `open_with(manzil, n)` puldagi ulanishlar sonini cheklaydi. `open` protsessorga qarab 4 dan 32 gacha tanlaydi. Hammasi band bo'lsa, navbat 5 soniya siljimaganda `sql.RETRY` kodli xato qaytadi. Uzilgan ulanish navbatdagi so'rovdan oldin almashtiriladi, bajarilayotgan so'rov esa takrorlanmaydi: xatosi qaytadi.
+- `exec query select tx last_id close` `sqlite` dagidek, `kind()` baza turi: `"sqlite"`, `"postgres"`, `"mysql"`. `insert(sql, qiymatlar) -> Result[int]` bitta qator qo'shib, uning `id` ustunini qaytaradi.
+- Parametr uchala bazada `?`. Uning o'zi kerak bo'lsa (PostgreSQL `jsonb` amali), `??` yoziladi. So'rovlar tayyorlab qo'yiladi, har ulanish oxirgi 256 tasini eslab qoladi.
+- Xato kodlari ham bir xil: `sql.DUPLICATE` (takror), `sql.REFERENCE` (`foreign key`), `sql.RETRY` (boshqa tranzaksiya bilan to'qnashuv, butun `tx` ni qayta boshlash kerak).
+- `select` bazada yo'q tiplarni ochadi: `List`, `Map` va struct maydonlari JSON matndan, `bool` 0 va 1 dan, `float` va `int` aniq o'nlik sondan (`numeric`). `query` da `numeric` va sana matn bo'lib qoladi. `BLOB` o'qilmaydi.
+- Ulanishlar UTF-8 va UTC vaqtda. SQLite'da `foreign_keys` yoqilgan, o'qish parallel, yozish navbat bilan; `:memory:` bitta ulanishda ishlaydi.
+- Ochiq tranzaksiya uni boshlagan oqimniki, oqim uni yopmay tugasa, bekor bo'ladi. MySQL'da `create table` kabi gaplar tranzaksiyani o'zi saqlab yopadi, bunday `tx` xato qaytaradi.
+
+### 9.9. `crypto`
 
 - `hash_password(parol) -> str`: scrypt (`ln=14, r=8, p=5`), tuzi har safar boshqa. Natija `$scrypt$...` matni, bazaga shu yoziladi.
 - `check_password(parol, xesh) -> bool`. Foydalanuvchi topilmasa ham `""` xesh bilan chaqiring: vaqti bir xil, javob tezligi ism borligini oshkor qilmaydi.
@@ -265,7 +285,7 @@ let users: List[User] = db.select("select id, name from users where id > ?", [0]
 - `sha256(matn)`, `hmac(kalit, matn)` (HMAC-SHA-256): 16 lik kichik harflarda. Parol uchun emas.
 - `equal(a, b) -> bool`: imzo va tokenlarni solishtiradi, vaqti farq joyini oshkor qilmaydi.
 
-### 9.9. `web`
+### 9.10. `web`
 
 ```
 struct State { db: sqlite.Db, auth: web.Auth }

@@ -757,6 +757,7 @@ impl<'a> Gen<'a> {
                     w!(s, "    for (int64_t i = 0; i < x->len; i++) r->data[r->len++] = {f}(x->data[i]);");
                     w!(s, "    return mk_{j}_5(r);");
                 } else {
+                    w!(s, "    if (j.tag == 4 && json_row_open(&j)) {{\n        bool ok = unjson_{m}(j, out, e);\n        release_{j}(j);\n        return ok;\n    }}");
                     // Formada bitta belgilangan qiymat ro'yxat emas, oddiy matn bo'lib keladi.
                     w!(s, "    if (j.tag != 5 && json_soft && j.tag == 4) {{\n        {ec} v;\n        if (!{f}(j, &v, e)) return false;");
                     w!(s, "        *out = new_{m}(1);\n        (*out)->data[(*out)->len++] = v;\n        return true;\n    }}");
@@ -773,6 +774,7 @@ impl<'a> Gen<'a> {
                     w!(s, "    {jm}* r = retain_{jm}(&empty_{jm});\n    for (int64_t i = 0; i < x->used; i++)");
                     w!(s, "        if (x->ents[i].h) set_{jm}(&r, x->ents[i].k, {f}(x->ents[i].v));\n    return mk_{j}_6(r);");
                 } else {
+                    w!(s, "    if (j.tag == 4 && json_row_open(&j)) {{\n        bool ok = unjson_{m}(j, out, e);\n        release_{j}(j);\n        return ok;\n    }}");
                     w!(s, "    if (j.tag != 6) return rv_json_want(e, j, \"obyekt\");\n    {jm}* a = j.u.v6.f0;");
                     w!(s, "    {m}* r = retain_{m}(&empty_{m});\n    for (int64_t i = 0; i < a->used; i++) {{\n        {vc} v;");
                     w!(s, "        if (!a->ents[i].h) continue;\n        if (!{f}(a->ents[i].v, &v, e)) {{");
@@ -808,6 +810,7 @@ impl<'a> Gen<'a> {
                 if to {
                     w!(s, "    {jm}* r = retain_{jm}(&empty_{jm});");
                 } else {
+                    w!(s, "    if (j.tag == 4 && json_row_open(&j)) {{\n        bool ok = unjson_{m}(j, out, e);\n        release_{j}(j);\n        return ok;\n    }}");
                     w!(s, "    if (j.tag != 6) return rv_json_want(e, j, \"obyekt\");\n    {jm}* a = j.u.v6.f0;\n    {j}* v;\n    int n = 0;");
                 }
                 for (k, f) in fs.iter().enumerate() {

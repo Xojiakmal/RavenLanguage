@@ -1,0 +1,149 @@
+// Natija uchala bazada bir xil. Boshqa baza: `tests/sql.sh` yoki `SQL_URL=postgres://...`.
+import json
+import os
+import sql
+
+struct Tag { name: str, weight: int }
+
+struct Item {
+    id: int
+    title: str
+    price: float
+    active: bool
+    tags: List[str]
+    info: Map[str, int]
+    main: Option[Tag]
+    note: Option[str]
+}
+
+fn id_type(db: sql.Db) -> str {
+    return match db.kind() {
+        "postgres" => "bigserial primary key"
+        "mysql" => "bigint auto_increment primary key"
+        _ => "integer primary key"
+    }
+}
+
+// Xabar matni har bazada boshqacha, kod esa bir xil.
+fn code[T](r: Result[T]) -> str {
+    return match r {
+        ok(_) => "ok"
+        err(e) => "xato {e.code}"
+    }
+}
+
+fn move(db: sql.Db, n: int) -> Result[int] {
+    db.exec("update acc set sum = sum - ? where id = ?", [n, 1])?
+    db.exec("update acc set sum = sum + ? where id = ?", [n, 2])?
+    let left: List[Map[str, int]] = db.select("select sum from acc where id = 1", [])?
+    if left[0]["sum"] < 0 { return err("pul yetmaydi") }
+    return ok(left[0]["sum"])
+}
+
+fn outer(db: sql.Db, n: int) -> Result[int] {
+    db.exec("update acc set sum = sum + 1 where id = 1", [])?
+    print(db.tx(move, n))
+    return db.tx(move, 10)
+}
+
+fn worker(db: sql.Db, n: int, done: Channel[str]) {
+    for _ in 0..n {
+        match db.tx(add_one, 2) {
+            ok(_) => {}
+            err(e) => {
+                done.send("{e}")
+                return
+            }
+        }
+    }
+    done.send("ok")
+}
+
+fn add_one(db: sql.Db, id: int) -> Result[int] {
+    return db.exec("update acc set sum = sum + 1 where id = ?", [id])
+}
+
+fn run(url: str) -> Result[int] {
+    let db = sql.open(url)?
+    db.exec("drop table if exists part", [])?
+    db.exec("drop table if exists item", [])?
+    db.exec("drop table if exists acc", [])?
+    let real = if db.kind() == "sqlite" { "real" } else { "double precision" }
+    db.exec("create table item(id {id_type(db)}, title varchar(200) not null unique, price {real} not null, active boolean not null, tags json not null, info json not null, main json, note text)", [])?
+    db.exec("create table part(id {id_type(db)}, item_id bigint not null, foreign key (item_id) references item(id))", [])?
+
+    let put = "insert into item(title, price, active, tags, info, main, note) values(?, ?, ?, ?, ?, ?, ?)"
+    let tags: json.Json = ["a", "b'\"\\"]
+    print(db.insert(put, ["O'zbek «matn» 🙂", 4.5, true, tags, {"k": 1}, {"name": "x", "weight": 3}, "?"])?)
+    print(db.insert(put, ["ikki", 2, false, [], {}, json.Json.null, json.Json.null])?)
+    print(db.last_id())
+
+    let items: List[Item] = db.select("select * from item where id > ? order by id", [0])?
+    for i in items { print(i) }
+    for r in db.query("select id, title, price, active, note, '?' as q from item order by id", [])? { print(r) }
+
+    print(code(db.insert(put, ["ikki", 1, true, [], {}, json.Json.null, json.Json.null])))
+    print(code(db.insert("insert into part(item_id) values(?)", [99])))
+    db.insert("insert into part(item_id) values(?)", [1])?
+    print(code(db.exec("delete from item where id = ?", [1])))
+    print(db.query("select yoq from item", []).is_err())
+    print(db.query("select id from item where id = ?", []).is_err())
+    print(db.exec("select id from item where id = ? -- ?", [1, 2]).is_err())
+    print(db.exec("delete from item \u{0}", []))
+
+    // Mos kelgan qatorlar sanaladi, qiymat o'zgarmagan bo'lsa ham.
+    print(db.exec("update item set note = ? where title = ?", ["yangi", "ikki"])?)
+    print(db.exec("update item set note = ? where title = ?", ["yangi", "ikki"])?)
+    print(db.exec("delete from item where id = ?", [1000])?)
+
+    // Jadval o'zgarsa, tayyorlangan so'rov qayta tayyorlanadi.
+    db.exec("alter table part add column extra text; insert into part(id, item_id, extra) values(50, 2, 'x;y')", [])?
+    print(db.query("select * from part where item_id = ?", [2])?)
+    db.exec("alter table part add column more text", [])?
+    print(db.query("select * from part where item_id = ?", [2])?)
+
+    db.exec("create table acc(id bigint primary key, sum bigint not null); insert into acc values(1, 100), (2, 0)", [])?
+    print(db.tx(move, 30))
+    print(db.tx(move, 300))
+    print(db.tx(outer, 300))
+    print(db.query("select id, sum from acc order by id", [])?)
+
+    // Parallel yozuvchilar bir-birini kutadi.
+    let done: Channel[str] = channel(8)
+    for _ in 0..8 { spawn worker(db, 25, done) }
+    for _ in 0..8 {
+        let r = done.recv()
+        if r != some("ok") { print(r) }
+    }
+    print(db.query("select sum from acc where id = ?", [2])?)
+
+    // 300 xil so'rov: keshdan eskisi chiqadi.
+    var total = 0
+    for i in 0..300 {
+        let r: List[Map[str, int]] = db.select("select id + {i} as n from acc where id = ?", [1])?
+        total += r[0]["n"]
+    }
+    print(total)
+    let long = "ў".repeat(30000)
+    db.exec("update item set note = ? where id = ?", [long, 2])?
+    let back: List[Item] = db.select("select * from item where id = ?", [2])?
+    print(back[0].note == some(long))
+
+    db.exec("drop table part", [])?
+    db.exec("drop table item", [])?
+    db.exec("drop table acc", [])?
+    db.close()
+    print(db.query("select 1", []))
+    db.close()
+    return ok(0)
+}
+
+fn main() {
+    print(sql.open("oracle://x"))
+    print(sql.open("sqlite:"))
+    print(sql.open("sqlite:/yoq/a.db").is_err())
+    match run(os.env("SQL_URL").or_else("sqlite::memory:")) {
+        ok(_) => print("tamom")
+        err(e) => print("xato: {e}")
+    }
+}

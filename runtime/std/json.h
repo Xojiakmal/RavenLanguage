@@ -61,15 +61,33 @@ static inline @J json_str(RvStr* v) { return mk_@J_4(retain_str(v)); }
 // Forma qiymatlari: hammasi matn. Yoqilganda `"25"` int, belgilanmagan katak `false` bo'ladi.
 // Faqat tip mos kelmaganda tekshiriladi, oddiy JSON sekinlashmaydi.
 static _Thread_local bool json_soft;
+// Baza qatori: bazada yo'q tiplar boshqa ko'rinishda keladi. JSON matn, `bool` 0 yoki 1, aniq o'nlik son matn bo'ladi.
+static _Thread_local bool json_row;
+
+static @J json_parse(RvStr* s);
+// Matndagi JSON ochilsa, `*j` o'rniga yoziladi va chaqiruvchi uni ozod qiladi.
+static RV_COLD bool json_row_open(@J* j) {
+    if (!json_row || j->tag != 4) return false;
+    @J v = json_parse(j->u.v4.f0);
+    bool ok = !rv_err[0];
+    rv_err[0] = 0;
+    if (ok) *j = v;
+    else release_@J(v);
+    return ok;
+}
 
 static RV_COLD bool json_soft_bool(@J j, bool* out) {
+    if (json_row && j.tag == 2 && (j.u.v2.f0 == 0 || j.u.v2.f0 == 1)) {
+        *out = j.u.v2.f0;
+        return true;
+    }
     if (!json_soft || j.tag != 4) return false;
     const char* s = j.u.v4.f0->data;
     *out = !strcmp(s, "on") || !strcmp(s, "true") || !strcmp(s, "1");
     return *out || !strcmp(s, "") || !strcmp(s, "off") || !strcmp(s, "false") || !strcmp(s, "0");
 }
 static RV_COLD bool json_soft_int(@J j, int64_t* out) {
-    if (!json_soft || j.tag != 4) return false;
+    if ((!json_soft && !json_row) || j.tag != 4) return false;
     const char *s = j.u.v4.f0->data, *d = s + (*s == '-');
     size_t n = strspn(d, "0123456789");
     if (n == 0 || (int64_t)n + (d - s) != j.u.v4.f0->len) return false;
@@ -78,7 +96,7 @@ static RV_COLD bool json_soft_int(@J j, int64_t* out) {
     return errno == 0;
 }
 static RV_COLD bool json_soft_float(@J j, double* out) {
-    if (!json_soft || j.tag != 4) return false;
+    if ((!json_soft && !json_row) || j.tag != 4) return false;
     const char* s = j.u.v4.f0->data;
     size_t n = strspn(s, "0123456789+-.eE");
     char* end;

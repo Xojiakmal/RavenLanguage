@@ -33,12 +33,16 @@ static struct {
     int (*get_autocommit)(void*);
     int (*libversion_number)(void);
     void (*set_last_insert_rowid)(void*, long long);
+    int (*reset)(void*);
+    int (*clear_bindings)(void*);
+    int (*stmt_readonly)(void*);
 } sq;
 static const char* const sq_names[] = {
     "open_v2", "close_v2", "busy_timeout", "prepare_v2", "step", "finalize", "bind_parameter_count", "bind_null",
     "bind_int64", "bind_double", "bind_text", "column_count", "column_name", "column_decltype", "column_type",
     "column_int64", "column_double", "column_text", "column_bytes", "changes", "total_changes", "last_insert_rowid",
     "errmsg", "extended_errcode", "get_autocommit", "libversion_number", "set_last_insert_rowid",
+    "reset", "clear_bindings", "stmt_readonly",
 };
 static char sq_why[200];
 static pthread_once_t sq_once = PTHREAD_ONCE_INIT;
@@ -66,7 +70,7 @@ static void sq_load(void) {
         memcpy((char*)&sq + i * sizeof f, &f, sizeof f);
     }
     pthread_key_create(&sq_key, sq_abandon_all);
-    __atomic_store_n(&rv_at_exit, sq_exit, __ATOMIC_RELEASE);
+    __atomic_store_n(&rv_at_exit[0], sq_exit, __ATOMIC_RELEASE);
     // https://sqlite.org/wal.html: 3.51.3 gacha ikki ulanish bir paytda yozsa, WAL bazani buzishi mumkin.
     int v = sq.libversion_number();
     sq_old = v < 3051003 && !(v >= 3044006 && v < 3045000) && !(v >= 3050007 && v < 3051000);
@@ -289,6 +293,9 @@ static void sq_exit(void) {
     }
 }
 
+// `sql` modulining xuddi shunday ishi, u import qilinmagan bo'lsa NULL.
+static int (*sq_more)(void);
+
 // Shu oqim yopmay qoldirgan tranzaksiyalarni bekor qiladi va sonini qaytaradi.
 static int sq_abandon(void) {
     int n = 0;
@@ -306,7 +313,8 @@ static int sq_abandon(void) {
             sq_nopen--;
         }
     }
-    return n;
+    int (*more)(void) = __atomic_load_n(&sq_more, __ATOMIC_ACQUIRE);
+    return more ? n + more() : n;
 }
 static void sq_abandon_all(void* p) {
     sq_abandon();

@@ -1,0 +1,32 @@
+err(Error(message: "sql: manzil `sqlite:`, `postgres://` yoki `mysql://` bilan boshlanadi"))
+err(Error(message: "sql: fayl nomi yo'q"))
+true
+1
+2
+2
+Item(id: 1, title: "O'zbek «matn» 🙂", price: 4.5, active: true, tags: ["a", "b'\"\\"], info: {"k": 1}, main: some(Tag(name: "x", weight: 3)), note: some("?"))
+Item(id: 2, title: "ikki", price: 2.0, active: false, tags: [], info: {}, main: none, note: none)
+{"id":1,"title":"O'zbek «matn» 🙂","price":4.5,"active":true,"note":"?","q":"?"}
+{"id":2,"title":"ikki","price":2.0,"active":false,"note":null,"q":"?"}
+xato 2067
+xato 787
+xato 787
+true
+true
+true
+err(Error(message: "sql: so'rovda nol bayt bor"))
+1
+1
+0
+[{"id":50,"item_id":2,"extra":"x;y"}]
+[{"id":50,"item_id":2,"extra":"x;y","more":null}]
+ok(70)
+err(Error(message: "pul yetmaydi"))
+err(Error(message: "pul yetmaydi"))
+ok(61)
+[{"id":1,"sum":61}, {"id":2,"sum":40}]
+[{"sum":240}]
+45150
+true
+err(Error(message: "sql: baza yopilgan"))
+tamom

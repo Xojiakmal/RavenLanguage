@@ -692,7 +692,7 @@ static bool web_take(int64_t id) {
                         !memcmp(web_cur.t.in, "OPTIONS", 7);
     web_cur.out.len = 0;
     web_cur.set = 0;
-    json_soft = false;
+    json_soft = json_row = false;
     rv_err[0] = 0;
     return true;
 }

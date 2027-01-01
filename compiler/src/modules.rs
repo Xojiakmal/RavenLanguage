@@ -16,6 +16,7 @@ pub const STD: &[(&str, &str)] = &[
     ("json", include_str!("../../runtime/std/json.rv")),
     ("http", include_str!("../../runtime/std/http.rv")),
     ("sqlite", include_str!("../../runtime/std/sqlite.rv")),
+    ("sql", include_str!("../../runtime/std/sql.rv")),
     ("crypto", include_str!("../../runtime/std/crypto.rv")),
     ("web", include_str!("../../runtime/std/web.rv")),
 ];
@@ -27,6 +28,7 @@ pub const STD_C: &[(&str, &str)] = &[
     ("raven/json.h", include_str!("../../runtime/std/json.h")),
     ("raven/http.h", include_str!("../../runtime/std/http.h")),
     ("raven/sqlite.h", include_str!("../../runtime/std/sqlite.h")),
+    ("raven/sql.h", include_str!("../../runtime/std/sql.h")),
     ("raven/crypto.h", include_str!("../../runtime/std/crypto.h")),
     ("raven/template.h", include_str!("../../runtime/std/template.h")),
     ("raven/web.h", include_str!("../../runtime/std/web.h")),

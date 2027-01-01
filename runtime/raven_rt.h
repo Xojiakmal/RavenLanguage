@@ -82,8 +82,8 @@ static void rv_flush_out(void) {
     rv_write_all(1, rv_out, n);
 }
 
-// Dastur odatdagidek tugaganda bajariladigan ish: `sqlite` ochiq bazalarni yopadi.
-static void (*rv_at_exit)(void);
+// Dastur odatdagidek tugaganda bajariladigan ish: `sqlite` va `sql` ochiq bazalarni yopadi.
+static void (*rv_at_exit[2])(void);
 
 static void rv_flush(void) {
     rv_out_lock();
@@ -92,8 +92,10 @@ static void rv_flush(void) {
 }
 static void rv_end(void) {
     rv_flush();
-    void (*f)(void) = __atomic_load_n(&rv_at_exit, __ATOMIC_ACQUIRE);
-    if (f) f();
+    for (int i = 0; i < 2; i++) {
+        void (*f)(void) = __atomic_load_n(&rv_at_exit[i], __ATOMIC_ACQUIRE);
+        if (f) f();
+    }
 }
 static _Noreturn void rv_exit(int code) {
     rv_end();

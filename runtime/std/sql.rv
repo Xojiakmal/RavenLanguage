@@ -1,0 +1,87 @@
+// SQLite, PostgreSQL va MySQL uchun bitta interfeys: ulanishlar puli va tayyorlangan so'rovlar bilan.
+// `libsqlite3`, `libpq` yoki `libmariadb` ish vaqtida yuklanadi, faqat ishlatilgani kerak.
+import json
+import sqlite
+
+extern "Raven" "raven/sql.h" {
+    fn _error() -> str
+    fn _code() -> int
+    fn _open(url: str, size: int) -> int
+    fn _close(id: int) -> void
+    fn _kind(id: int) -> str
+    fn _exec(id: int, sql: str, params: List[json.Json]) -> int
+    fn _query(id: int, sql: str, params: List[json.Json]) -> List[json.Json]
+    fn _last_id(id: int) -> int
+    fn _begin(id: int) -> bool
+    fn _end(id: int, inner: bool, keep: bool) -> void
+    fn _rows(on: bool) -> void
+}
+
+// `Error.code` uchala bazada bir xil.
+// `unique` yoki `primary key` ustunda bunday qiymat bor.
+let DUPLICATE = 2067
+// Bog'langan qator yo'q yoki uni o'chirib bo'lmaydi (`foreign key`).
+let REFERENCE = 787
+// Boshqa tranzaksiya bilan to'qnashdi: butun tranzaksiyani qayta boshlash kerak.
+let RETRY = 5
+
+// Bazaga havola: nusxalari bitta pulni ko'rsatadi.
+struct Db { _id: int }
+
+fn _check[T](value: T) -> Result[T] {
+    let e = _error()
+    if e != "" { return err(Error(message: e, code: _code())) }
+    return ok(value)
+}
+
+// `sqlite:app.db`, `sqlite::memory:`, `postgres://ism:parol@host/baza` yoki `mysql://ism:parol@host/baza`.
+fn open(url: str) -> Result[Db] { return open_with(url, 0) }
+
+// `size`: puldagi ulanishlarning eng ko'p soni. 0 bo'lsa, protsessorga qarab tanlanadi.
+fn open_with(url: str, size: int) -> Result[Db] { return _check(Db(_id: _open(url, size))) }
+
+// `sqlite`, `postgres` yoki `mysql`.
+fn Db.kind(self) -> str { return _kind(self._id) }
+
+// Natijasiz so'rov. O'zgargan qatorlar sonini qaytaradi.
+// Parametrsiz bo'lsa, `;` bilan ajratilgan bir nechta gap ham mumkin.
+fn Db.exec(self, sql: str, params: List[json.Json]) -> Result[int] {
+    return _check(_exec(self._id, sql, params))
+}
+
+// Bitta qator qo'shadi va uning `id` ustunini qaytaradi.
+fn Db.insert(self, sql: str, params: List[json.Json]) -> Result[int] {
+    let text = if self.kind() == "postgres" { "{sql} returning id" } else { sql }
+    self.exec(text, params)?
+    return ok(self.last_id())
+}
+
+// Har qator ustun nomlari bilan `Json` obyekt.
+fn Db.query(self, sql: str, params: List[json.Json]) -> Result[List[json.Json]] {
+    return _check(_query(self._id, sql, params))
+}
+
+// Qatorlar kerakli tipda: `let users: List[User] = db.select("...", [])?`.
+// JSON matni bo'lib saqlangan `List`, `Map` va struct maydonlari ham ochiladi.
+fn Db.select[T: Json](self, sql: str, params: List[json.Json]) -> Result[List[T]] {
+    let rows = json.Json.list(self.query(sql, params)?)
+    _rows(true)
+    let r: Result[List[T]] = rows.to()
+    _rows(false)
+    return r
+}
+
+// Shu oqimning oxirgi `insert` i bergan raqam. PostgreSQL'da `insert ... returning id` kerak, `insert` metodi uni o'zi qo'shadi.
+fn Db.last_id(self) -> int { return _last_id(self._id) }
+
+// Bitta tranzaksiya: `f` xato qaytarsa, uning barcha o'zgarishlari bekor bo'ladi.
+fn Db.tx[A, R](self, f: fn(Db, A) -> Result[R], arg: A) -> Result[R] {
+    let inner = _check(_begin(self._id))?
+    let r = f(self, arg)
+    _end(self._id, inner, r.is_ok())
+    let done = _check(inner)
+    if r.is_ok() { done? }
+    return r
+}
+
+fn Db.close(self) { _close(self._id) }

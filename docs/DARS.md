@@ -1125,7 +1125,7 @@ Hisobot
 - `_` bilan boshlangan nom faqat o'z faylida ko'rinadi.
 - Papkadagi fayl: `import lib/matn`. Boshqa nom berish: `import lib/matn as m`.
 - Tayyor kutubxona loyiha ildizidagi `vendor/` papkasiga qo'yiladi: `vendor/astra/app.rv` istalgan fayldan `import astra/app` bilan olinadi.
-- Tayyor modullar: `fs`, `os`, `json`, `http`, `sqlite`, `crypto`, `web`.
+- Tayyor modullar: `fs`, `os`, `json`, `http`, `sqlite`, `sql`, `crypto`, `web`.
 
 ---
 
@@ -1368,6 +1368,7 @@ oxirgi id: 2
 
 - `:memory:` vaqtinchalik baza. Doimiysi uchun fayl nomi: `sqlite.open("app.db")`.
 - Qiymatlarni doim `?` orqali bering, SQL ichiga `{name}` deb qo'ymang. Aks holda foydalanuvchi so'rovni buzib, bazani o'g'irlashi mumkin (SQL injection).
+- PostgreSQL yoki MySQL kerak bo'lsa, `sql` moduli bor: metodlari shu, faqat `sql.open("postgres://ism:parol@localhost/baza")?`. Batafsil: [SPEC](SPEC.md), 9.8.
 
 ---
 
