@@ -1100,6 +1100,7 @@ Hisobot
 - Modul ichidagi narsa doim nomi bilan chaqiriladi: `matn.title`.
 - `_` bilan boshlangan nom faqat o'z faylida ko'rinadi.
 - Papkadagi fayl: `import lib/matn`. Boshqa nom berish: `import lib/matn as m`.
+- Tayyor kutubxona loyiha ildizidagi `vendor/` papkasiga qo'yiladi: `vendor/astra/app.rv` istalgan fayldan `import astra/app` bilan olinadi.
 - Tayyor modullar: `fs`, `os`, `json`, `http`, `sqlite`, `crypto`, `web`.
 
 ---

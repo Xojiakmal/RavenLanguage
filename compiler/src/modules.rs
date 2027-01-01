@@ -60,6 +60,8 @@ struct Loader<'a> {
     mentions: Vec<(Span, usize)>,
     failed: Vec<(PathBuf, Option<Metadata>)>,
     ide: Option<&'a Overlay>,
+    /// Loyiha ildizi: asosiy fayldan yuqoridagi `vendor/` bor eng yaqin papka.
+    root: Option<PathBuf>,
 }
 
 /// Muharrirda ochiq, hali saqlanmagan fayllar: haqiqiy yo'li va matni.
@@ -74,15 +76,15 @@ pub struct Loaded {
     pub imports: Vec<HashMap<String, usize>>,
     /// Modul nomi uchragan joylar.
     pub mentions: Vec<(Span, usize)>,
-    /// Import qilib bo'lmagan fayllar va ularning o'sha paytdagi holati, `--watch` uchun.
+    /// Import qidirilgan, lekin olinmagan fayllar va ularning o'sha paytdagi holati, `--watch` uchun.
     pub failed: Vec<(PathBuf, Option<Metadata>)>,
 }
 
 /// `ide`: tahrirdagi fayl istalgan modul bo'lishi mumkin, uni boshqalar import qilsa ham xato emas.
 pub fn load(file: &str, src: String, ide: Option<&Overlay>) -> Loaded {
-    let mut l = Loader { ide, ..Default::default() };
     let path = Path::new(file);
     let dir = path.parent().map(Path::to_path_buf).unwrap_or_default();
+    let mut l = Loader { ide, root: project_root(&dir, ide.is_some()), ..Default::default() };
     l.seen.insert(path.canonicalize().unwrap_or_else(|_| path.to_path_buf()), 0);
     l.add(file.to_string(), src, String::new(), Some(dir));
     // Ro'yxat import topilgan sari uzayadi, halqali import ham muammo emas.
@@ -106,6 +108,14 @@ pub fn load(file: &str, src: String, ide: Option<&Overlay>) -> Loaded {
     let (decls, imports): (Vec<_>, Vec<_>) = l.modules.into_iter().map(|m| (m.decls, m.imports)).unzip();
     let decls = decls.into_iter().flatten().collect();
     Loaded { sources: l.sources, decls, diags: l.diags, imports, mentions: l.mentions, failed: l.failed }
+}
+
+/// `full` bo'lmasa, yo'l xabarlarda qisqa ko'rinishi uchun joriy papkaga nisbatan yoziladi.
+fn project_root(dir: &Path, full: bool) -> Option<PathBuf> {
+    let dir = if dir.as_os_str().is_empty() { Path::new(".") } else { dir }.canonicalize().ok()?;
+    let root = dir.ancestors().find(|d| d.join("vendor").is_dir())?;
+    let here = std::env::current_dir().ok().filter(|_| !full);
+    Some(here.and_then(|h| root.strip_prefix(h).ok()).unwrap_or(root).to_path_buf())
 }
 
 fn decl_name(d: &Decl) -> Option<&Name> {
@@ -196,12 +206,21 @@ impl Loader<'_> {
             self.seen.insert(key, m);
             return Ok(m);
         }
-        let file = local.ok_or("standart modul topilmadi")?;
-        let key = file.canonicalize().map_err(|_| {
-            self.failed.push((file.clone(), None));
+        let local = local.ok_or("standart modul topilmadi")?;
+        let mut places = vec![local];
+        if let Some(r) = &self.root {
+            places.extend([r.join(&rel), r.join("vendor").join(&rel)]);
+        }
+        // Topilmagan joylar ham kuzatiladi: u yerda fayl paydo bo'lsa, import o'zgaradi.
+        let found = places.iter().position(|f| f.canonicalize().is_ok());
+        let missed = &places[..found.unwrap_or(places.len())];
+        self.failed.extend(missed.iter().map(|f| (f.clone(), None)));
+        let Some(file) = found.map(|i| places[i].clone()) else {
             let std: Vec<&str> = STD.iter().map(|s| s.0).collect();
-            format!("`{}` topilmadi (standart modullar: {})", file.display(), std.join(", "))
-        })?;
+            let more = if places.len() > 1 { ", loyiha ildizi va `vendor/` da ham yo'q" } else { "" };
+            return Err(format!("`{}` topilmadi{more} (standart modullar: {})", places[0].display(), std.join(", ")));
+        };
+        let key = file.canonicalize().map_err(|e| format!("{}: {e}", file.display()))?;
         if let Some(&m) = self.seen.get(&key) {
             return if m == 0 && self.ide.is_none() { Err("asosiy faylni import qilib bo'lmaydi".into()) } else { Ok(m) };
         }

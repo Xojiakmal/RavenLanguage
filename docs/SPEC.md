@@ -155,9 +155,11 @@ match shape {
 import json                  // standart modul
 import lib/geo/shape         // shu fayl yonidagi lib/geo/shape.rv
 import other/shape as s2
+import astra/app             // vendor/astra/app.rv
 ```
 
 - `import` lar fayl boshida turadi. Har `.rv` fayl modul, nomi yo'lning oxirgi qismi. Yo'l import qilayotgan fayl papkasidan hisoblanadi.
+- Fayl u yerda topilmasa, loyiha ildizidan, keyin ildizdagi `vendor/` dan qidiriladi. Ildiz: asosiy fayl papkasidan yuqoriga qarab `vendor/` papkasi bor eng yaqin papka. Kutubxona `vendor/NOM/` ga qo'yiladi va `import NOM/modul` bilan olinadi.
 - Modul a'zosi doim nomi bilan yoziladi: `shape.area(r)`, `shape.Rect(w: 1, h: 2)`, tip `shape.Rect`. `match` da variant prefikssiz.
 - `_` bilan boshlangan nom, maydon va metod faqat o'z modulida ko'rinadi.
 - Modullar bir-birini aylanma import qila oladi. Asosiy faylni import qilib bo'lmaydi.

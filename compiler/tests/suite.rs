@@ -501,6 +501,8 @@ fn http_wire() {
 struct Site {
     srv: std::process::Child,
     port: u16,
+    /// Jurnal doim o'qib turiladi: quvur to'lsa, server yozishda qotib qoladi.
+    log: std::thread::JoinHandle<String>,
 }
 
 impl Site {
@@ -510,7 +512,13 @@ impl Site {
         let mut srv = c.spawn().unwrap();
         let mut url = String::new();
         BufReader::new(srv.stdout.take().unwrap()).read_line(&mut url).unwrap();
-        Site { srv, port: url.trim().rsplit(':').next().unwrap().parse().unwrap() }
+        let mut err = srv.stderr.take().unwrap();
+        let log = std::thread::spawn(move || {
+            let mut b = Vec::new();
+            err.read_to_end(&mut b).unwrap();
+            String::from_utf8_lossy(&b).into_owned()
+        });
+        Site { srv, port: url.trim().rsplit(':').next().unwrap().parse().unwrap(), log }
     }
 
     /// `head` ning birinchi qatori `GET /yo'l`, qolganlari sarlavhalar.
@@ -544,9 +552,9 @@ impl Site {
     fn stop(mut self) -> String {
         let pid = self.srv.id().to_string();
         assert!(Command::new("kill").args(["-TERM", &pid]).status().unwrap().success());
-        let mut err = String::new();
-        self.srv.stderr.take().unwrap().read_to_string(&mut err).unwrap();
-        assert_eq!(self.srv.wait().unwrap().code(), Some(0), "{err}");
+        let code = self.srv.wait().unwrap().code();
+        let err = self.log.join().unwrap();
+        assert_eq!(code, Some(0), "{err}");
         err
     }
 }
@@ -1618,6 +1626,64 @@ fn watch() {
     assert_eq!(o.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&o.stderr).contains("`--watch` faqat `raven run` bilan"));
     std::fs::remove_dir_all(&root).unwrap();
+}
+
+/// Import tartibi: fayl papkasi, loyiha ildizi, `vendor/`.
+#[test]
+fn vendor() {
+    let d = temp("vendor").canonicalize().unwrap();
+    for sub in ["app/deep", "vendor/lib"] {
+        std::fs::create_dir_all(d.join(sub)).unwrap();
+    }
+    let put = |f: &str, s: &str| std::fs::write(d.join(f), s).unwrap();
+    put("app/deep/main.rv", "import lib/a\nimport models/user\nfn main() { print(a.name(), user.name()) }\n");
+    // Kutubxona o'z papkasidagi qo'shnisini ham, ildizdagi to'liq yo'lni ham ko'radi.
+    put("vendor/lib/a.rv", "import b\nimport lib/b as same\nfn name() -> str { return b.name() + same.name() }\n");
+    put("vendor/lib/b.rv", "fn name() -> str { return \"b\" }\n");
+    std::fs::create_dir(d.join("models")).unwrap();
+    put("models/user.rv", "fn name() -> str { return \"ildiz\" }\n");
+    let run = |cwd: &str, file: &str| {
+        let o = Command::new(env!("CARGO_BIN_EXE_raven")).args(["run", file]).current_dir(d.join(cwd)).output().unwrap();
+        (o.status.code(), String::from_utf8(o.stdout).unwrap(), String::from_utf8(o.stderr).unwrap())
+    };
+    let want = |s: &str| (Some(0), s.to_string(), String::new());
+    for (cwd, file) in [("", "app/deep/main.rv"), ("app/deep", "main.rv"), ("app", "../app/deep/main.rv")] {
+        assert_eq!(run(cwd, file), want("bb ildiz\n"), "{cwd} {file}");
+    }
+
+    // Muharrir ham topadi va kutubxona fayliga o'tadi.
+    let main = d.join("app/deep/main.rv");
+    let uri = &format!("file://{}", main.display());
+    let mut s = Lsp::start(&d.join("cache"));
+    s.ask("initialize", map([("capabilities", map([]))]));
+    s.open(uri, &std::fs::read_to_string(&main).unwrap());
+    let to = s.ask("textDocument/definition", at(uri, 2, 20));
+    assert_eq!(to.get("uri").str(), Some(&*format!("file://{}/vendor/lib/a.rv", d.display())));
+    assert_eq!(s.diags[uri], []);
+    drop(s);
+
+    // Yaqinroqdagi fayl ustun: avval ildiz, keyin fayl papkasi.
+    std::fs::create_dir_all(d.join("lib")).unwrap();
+    put("lib/a.rv", "fn name() -> str { return \"ildiz/lib\" }\n");
+    assert_eq!(run("", "app/deep/main.rv"), want("ildiz/lib ildiz\n"));
+    std::fs::create_dir_all(d.join("app/deep/lib")).unwrap();
+    put("app/deep/lib/a.rv", "fn name() -> str { return \"yonida\" }\n");
+    assert_eq!(run("", "app/deep/main.rv"), want("yonida ildiz\n"));
+
+    std::fs::remove_file(d.join("models/user.rv")).unwrap();
+    let (code, _, err) = run("", "app/deep/main.rv");
+    assert!(code == Some(1) && err.contains("`app/deep/models/user.rv` topilmadi, loyiha ildizi va `vendor/` da ham yo'q"), "{err}");
+
+    // `--watch`: ustunroq joyda paydo bo'lgan fayl ham o'zgarish.
+    put("app/w.rv", "import os\nimport lib/b\nfn main() {\n    while true {\n        print(b.name())\n        os.sleep(0.02)\n    }\n}\n");
+    let mut w = Watched::start(&d, &["run", "--watch", "app/w.rv"]);
+    w.expect(ERR, "raven: kuzatilmoqda: app/w.rv va yana 1 fayl\n");
+    w.expect(OUT, "b\n");
+    put("lib/b.rv", "fn name() -> str { return \"yangi\" }\n");
+    w.expect(OUT, "yangi\n");
+    w.signal("-TERM");
+    w.end();
+    std::fs::remove_dir_all(&d).unwrap();
 }
 
 /// `docs/DARS.md`: har kod ishlaydi va ostidagi natija haqiqiy.
