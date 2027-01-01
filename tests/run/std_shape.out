@@ -13,3 +13,4 @@ Page[Address] object("Page[Address]", [Field(name: "items", type: list(object("A
 true 0 list(int)
 ["city", "zip"]
 "city","zip" true
+"id":int,"name":str,"score":float,"active":bool,"role":str,"tags":json,"home":json,"extra":json,"friends":json,"counts":json, true

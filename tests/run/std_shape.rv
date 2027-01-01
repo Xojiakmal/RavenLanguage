@@ -37,4 +37,6 @@ fn main() {
     print(columns(Address(city: "a", zip: none)))
     let a: Option[Address] = none
     print(json.names(a), json.names(some(1)) == "")
+    let u: Option[User] = none
+    print(json.kinds(u), json.kinds(some(1)) == "")
 }

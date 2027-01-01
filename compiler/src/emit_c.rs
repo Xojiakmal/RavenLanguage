@@ -1731,6 +1731,26 @@ impl<'a> Gen<'a> {
                 let c = self.lit(&names.join(","));
                 return self.konst(c, ty);
             }
+            "_kinds" => {
+                let Type::Enum(OPTION, a) = &recv else { unreachable!() };
+                let mut all = String::new();
+                if let Type::Struct(i, a) = &a[0] {
+                    for (name, t, ..) in &self.p.defs.structs[*i].fields {
+                        let t = match t.subst(a) {
+                            Type::Enum(OPTION, a) => a[0].clone(),
+                            t => t,
+                        };
+                        let kind = match &t {
+                            Type::Int | Type::Float | Type::Bool | Type::Str => self.p.defs.show(&t, &[]),
+                            Type::Enum(i, _) if *i != OPTION && Some(*i) != self.p.json => "str".into(),
+                            _ => "json".into(),
+                        };
+                        all += &format!("\"{name}\":{kind},");
+                    }
+                }
+                let c = self.lit(&all);
+                return self.konst(c, ty);
+            }
             "channel" => format!("new_{}({all}, {line})", self.mangle(&ty)),
             "is_null" => format!("{all} == NULL"),
             _ if matches!(recv, Type::Chan(_)) => {

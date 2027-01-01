@@ -209,6 +209,7 @@ fn main() {
 - `int` ga sig'magan son `float` bo'ladi. Ichma-ichlik chegarasi 512.
 - `let s: json.Shape[User] = json.shape()` tip tavsifini beradi: `s.name`, `s.fields` (har birida `name` va `type`) va `s.type`. `json.Type`: `json bool int float str choice(List[str]) list(Type) map(Type) option(Type) object(str, List[Field]) ref(str)`. O'zini ichida saqlagan struct ikkinchi marta `ref(nom)` bo'lib keladi. Struct bo'lmasa, `name` va `fields` bo'sh.
 - `json.names(of: Option[T]) -> str` struct maydonlarining nomlarini bitta satrda beradi: `"id","title"`. Kompilyatsiyada tayyorlanadi, ish vaqtida narxi yo'q; `of` faqat tipni bildiradi, `none` bo'lsa ham bo'ladi.
+- `json.kinds(of: Option[T]) -> str` xuddi shunday, turlari bilan: `"id":int,"role":str,"tags":json,`. Turlar `int float bool str json`: `Option` ichidagi turda, enum `str`, ro'yxat, lug'at, struct va `json.Json` `json` bo'ladi.
 
 ### 9.5. `fs`, `os`
 

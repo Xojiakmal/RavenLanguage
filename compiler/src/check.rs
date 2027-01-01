@@ -113,7 +113,7 @@ struct Checker {
 pub const BUILTIN_FNS: &[&str] = &[
     "print", "input", "args", "panic", "assert", "abs", "min", "max", "sqrt", "pow", "floor", "ceil", "sin", "cos",
     "wrap_add", "wrap_mul", "int", "float", "str", "some", "none", "ok", "err",
-    "channel", "_unjson", "_shape", "_names",
+    "channel", "_unjson", "_shape", "_names", "_kinds",
 ];
 pub const BUILTIN_TYPES: &[&str] = &["List", "Map", "Option", "Result", "Error", "Channel", "Ptr"];
 
@@ -1763,7 +1763,7 @@ impl Checker {
                 simple(self, &[Enum(j, vec![])], result(t))
             }
             // Argument faqat tipni beradi.
-            "_shape" | "_names" => {
+            "_shape" | "_names" | "_kinds" => {
                 let t = self.fresh(sp);
                 self.f.bounds.push((t.clone(), Bound::Json, sp));
                 simple(self, &[option(t)], Str)
