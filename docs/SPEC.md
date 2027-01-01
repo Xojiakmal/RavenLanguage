@@ -116,7 +116,7 @@ match shape {
 }
 ```
 
-- Shart faqat `bool`. `= += -= *= /= %=` gap, ifoda emas.
+- Shart faqat `bool`. `= += -= *= /= %=` gap, ifoda emas. `x += f(&x)` `x = x + f(&x)` bilan bir xil: `x` ning `f` dan oldingi qiymati olinadi.
 - `for` boshlanishdagi qiymatni aylanadi: ichida ro'yxat o'zgarsa ham aylanish o'zgarmaydi.
 - `match` shoxi: `namuna => ` dan keyin ifoda, bitta gap (`x += 1`, `return`, `break`, `continue`) yoki blok. Shoxlar yangi qator bilan ajraladi. Ifoda sifatidagi `match` da faqat ifoda.
 - `match` to'liq bo'lishi shart. Namuna: literal, `_`, nom (qiymatni bog'laydi), variant va ichma-ich namuna. Enum bo'yicha `match` ning yuqori darajasida yakka nom faqat variantni bildiradi, noma'lum nom xato. Ichma-ich namunada variant bo'lmagan nom qiymatni bog'laydi.

@@ -1,0 +1,12 @@
+fn main() {
+    let n = args().get(0).unwrap().to_int().unwrap()
+    var s = ""
+    var xs: List[int] = []
+    for i in 0..n {
+        s = s + "qator {i}; "
+        xs = xs + [i % 7]
+    }
+    var sum = 0
+    for x in xs { sum += x }
+    print(s.len, xs.len, sum)
+}

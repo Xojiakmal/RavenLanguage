@@ -1,0 +1,5 @@
+import modules_lib/shape
+
+fn main() {
+    print(shape.show(shape.make(0)), shape.show(shape.make(3)), shape.show(none))
+}

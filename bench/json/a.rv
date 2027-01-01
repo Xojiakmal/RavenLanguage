@@ -1,0 +1,27 @@
+import json
+
+struct Item {
+    id: int
+    name: str
+    price: float
+    tags: List[str]
+    note: Option[str]
+}
+
+fn main() -> Result[void] {
+    let n = args().get(0).unwrap().to_int().unwrap()
+    var items: List[Item] = []
+    for i in 0..200 {
+        items.push(Item(id: i, name: "nom \"{i}\"", price: float(i) * 0.5, tags: ["a", "b{i}"], note: none))
+    }
+    var size = 0
+    var sum = 0
+    for _i in 0..n {
+        let text = json.encode(items)
+        size += text.len
+        let back: List[Item] = json.decode(text)?
+        sum += back[back.len - 1].id
+    }
+    print(size > 0, sum)
+    return ok()
+}

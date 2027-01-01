@@ -48,6 +48,8 @@ fn main() -> Result[void] {
         ],
         "yes": true, "list": [1, 2], "id": "a b/../?&", "base": "https://a.uz",
     })?)
+    // `/` dan keyingi qiymat havolani begona saytga burmaydi.
+    for x in ["a.uz", "/a.uz", "//a.uz", "\\a.uz", ""] { print(web.render("root.html", {"x": x, "yes": true, "base": "/"})?) }
     print(web.render("yoq.html", {}))
     print(web.render("lang.html", [1]))
     let dir = "/tmp/raven-tpl-{os.time()}-{os.clock()}"

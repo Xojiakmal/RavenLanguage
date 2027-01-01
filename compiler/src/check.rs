@@ -5,6 +5,7 @@ use crate::diag::{Diag, Span, err};
 use crate::exhaust;
 use crate::tir::*;
 use crate::types::*;
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
 #[path = "ide.rs"]
@@ -104,6 +105,8 @@ struct Checker {
     diags: Vec<Diag>,
     /// `json.Json`, agar `json` moduli yuklangan bo'lsa.
     json: Option<usize>,
+    /// Tekshirilayotgan funksiyaning moduli: `nom.` yoki bo'sh.
+    prefix: String,
     f: FnState,
     /// Closure tanalari: `sigs` dan keyingi raqamlar.
     closures: Vec<TFn>,
@@ -136,6 +139,7 @@ fn run(decls: &[Decl], ide: Option<ide::Ide>) -> (Option<Program>, Vec<Diag>, Op
         consts: HashMap::new(),
         diags: vec![],
         json: None,
+        prefix: String::new(),
         f: FnState::default(),
         closures: vec![],
         ide,
@@ -707,6 +711,7 @@ impl Checker {
     // ---- Funksiyalar ----
 
     fn function(&mut self, id: usize, f: &FnDecl) -> TFn {
+        self.prefix.clone_from(&f.module);
         let s = &self.sigs[id];
         self.f = FnState { tparams: s.tparams.clone(), ret: Some(s.ret.clone()), params: f.params.len(), ..Default::default() };
         let mut scope = HashMap::new();
@@ -1393,6 +1398,7 @@ impl Checker {
     }
 
     fn name(&mut self, n: &str, sp: Span) -> TExpr {
+        let n = &*self.global(n);
         self.complete_name(n);
         if let Some(id) = self.f.find(n) {
             if self.f.captures.iter().any(|c| c.1 == id) && self.f.locals[id].ty.any(&|t| matches!(t, Type::Var(_))) {
@@ -1450,7 +1456,7 @@ impl Checker {
     /// `Shape.circle` dagi `Shape`, agar u o'zgaruvchi emas, enum bo'lsa.
     fn enum_name(&self, e: &Expr) -> Option<usize> {
         match &e.kind {
-            ExprKind::Name(n) if !self.f.has(n) => match self.types.get(n) {
+            ExprKind::Name(n) if !self.f.has(n) => match self.types.get(&*self.global(n)) {
                 Some(Head::Enum(i)) => Some(*i),
                 _ => None,
             },
@@ -1568,10 +1574,22 @@ impl Checker {
         }
     }
 
+    /// `some(dot)` dagi `dot` o'zgaruvchi emas, variant bo'lib chiqsa, `modules.rs` prefiks qo'ymagan nom modulniki.
+    fn global<'n>(&self, n: &'n str) -> Cow<'n, str> {
+        if !self.prefix.is_empty() && !self.f.has(n) {
+            let full = format!("{}{n}", self.prefix);
+            if self.fns.contains_key(&full) || self.consts.contains_key(&full) || self.types.contains_key(&full) {
+                return full.into();
+            }
+        }
+        n.into()
+    }
+
     fn call(&mut self, f: &Expr, args: &[Arg], sp: Span) -> TExpr {
         let line = sp.loc();
         match &f.kind {
             ExprKind::Name(n) if !self.f.has(n) => {
+                let n = &*self.global(n);
                 if let Some(&id) = self.fns.get(n) {
                     self.see_fn(sp, id);
                     return self.call_fn(id, None, args, sp);
@@ -1579,7 +1597,7 @@ impl Checker {
                 if let Some(Head::Struct(id)) = self.types.get(n).copied() {
                     return self.struct_lit(id, args, sp);
                 }
-                if BUILTIN_FNS.contains(&n.as_str()) {
+                if BUILTIN_FNS.contains(&n) {
                     self.see_builtin(sp, n);
                     return self.builtin_fn(n, args, sp);
                 }

@@ -173,6 +173,35 @@ fn has_ref(e: &TExpr) -> bool {
     e.any(&|e| matches!(e.kind, TKind::Ref(_)))
 }
 
+/// Ifoda `root` o'zgaruvchisini `&` orqali o'zgartirishi mumkin.
+fn changes(e: &TExpr, root: Option<usize>) -> bool {
+    e.any(&|e| matches!(&e.kind, TKind::Ref(x) if x.root() == root))
+}
+
+/// `x = x + a + b` dagi `[a, b]`. `x` o'zgaruvchi yoki uning maydoni; qo'shiluvchilar `x` ga tegmaydi.
+fn self_append<'a>(place: &TExpr, rhs: &'a TExpr) -> Option<Vec<&'a TExpr>> {
+    fn same(a: &TExpr, b: &TExpr) -> bool {
+        match (&a.kind, &b.kind) {
+            (TKind::Local(i), TKind::Local(j)) => i == j,
+            (TKind::Field(a, i), TKind::Field(b, j)) => i == j && same(a, b),
+            _ => false,
+        }
+    }
+    let mut adds = Vec::new();
+    let mut e = rhs;
+    while let TKind::Binary(BinOp::Add, a, b) = &e.kind {
+        adds.push(&**b);
+        e = a;
+    }
+    let root = place.root();
+    let free = |e: &&TExpr| !e.any(&|e| matches!(e.kind, TKind::Local(i) if Some(i) == root));
+    if adds.is_empty() || !same(place, e) || !adds.iter().all(free) {
+        return None;
+    }
+    adds.reverse();
+    Some(adds)
+}
+
 impl<'a> Gen<'a> {
     // ---- Tiplar ----
 
@@ -2134,9 +2163,39 @@ impl<'a> Gen<'a> {
     }
 
     fn assign(&mut self, place: &'a TExpr, op: Option<BinOp>, rhs: &'a TExpr, line: u32) {
-        let p = self.prep(place, has_ref(rhs));
-        let v = self.ex(rhs);
         let ty = self.ty(&place.ty);
+        if op.is_none()
+            && matches!(ty, Type::Str | Type::List(_))
+            && let Some(adds) = self_append(place, rhs)
+        {
+            // `x = x + a + b`: nusxasiz, `x += a; x += b` kabi. Qiymatlar avval hisoblanadi: ichida `?` bo'lishi mumkin.
+            let p = self.prep(place, false);
+            let vs = self.exs(&adds);
+            let f = if ty == Type::Str { "rv_str_append".into() } else { self.op("append", &ty) };
+            for v in vs {
+                let v = if v.owned || v.long { v } else { let t = v.ty.clone(); let c = self.take(v); self.temp(&c, t) };
+                let lv = self.lvalue(&p);
+                w!(self.out, "{f}(&{lv}, {});", v.c);
+            }
+            return;
+        }
+        let p = self.prep(place, has_ref(rhs));
+        // `x += f(&x)`: `x` ning eski qiymati olinadi, `x = x + f(&x)` dagidek.
+        let old = (op.is_some() && changes(rhs, place.root())).then(|| {
+            let lv = self.lvalue(&p);
+            self.stabilize(Val { c: lv, ty: ty.clone(), owned: false, stable: false, long: false })
+        });
+        let v = self.ex(rhs);
+        if let (Some(op), Some(old)) = (op, old) {
+            let v = self.stabilize(v);
+            let r = self.binary(op, old, v, ty.clone(), line);
+            let own = self.take(r);
+            let x = self.fresh();
+            w!(self.out, "{} {x} = {own};", self.cty(&ty));
+            let lv = self.lvalue(&p);
+            self.store(&lv, &x, &ty);
+            return;
+        }
         if let Some(op) = op {
             if matches!(ty, Type::Str | Type::List(_)) {
                 let v = if v.owned || v.long { v } else { let t = v.ty.clone(); let c = self.take(v); self.temp(&c, t) };
@@ -2162,10 +2221,15 @@ impl<'a> Gen<'a> {
             return;
         }
         let lv = self.lvalue(&p);
-        if self.rc(&ty) {
+        self.store(&lv, &x, &ty);
+    }
+
+    /// Joyga yangi qiymat qo'yib, eskisini ozod qiladi.
+    fn store(&mut self, lv: &str, x: &str, ty: &Type) {
+        if self.rc(ty) {
             let old = self.fresh();
-            w!(self.out, "{} {old} = {lv};\n{lv} = {x};", self.cty(&ty));
-            self.release(&old, &ty);
+            w!(self.out, "{} {old} = {lv};\n{lv} = {x};", self.cty(ty));
+            self.release(&old, ty);
         } else {
             w!(self.out, "{lv} = {x};");
         }

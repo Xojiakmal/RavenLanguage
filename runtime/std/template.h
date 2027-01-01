@@ -1026,6 +1026,7 @@ static void tp_walk(TpBuild* b, TpNode* d, TpAt* s) {
         b->file = d->file;
         b->line = d->line;
         if (d->type == TP_TEXT) {
+            if (s->st == TP_S_VAL && s->kind == TP_K_URL && d->n && (*d->s == '/' || *d->s == '\\')) d->esc = 1;
             for (size_t i = 0; i < d->n; i++) {
                 tp_step(b, s, d->s[i]);
                 b->line += d->s[i] == '\n';
@@ -1482,6 +1483,14 @@ static bool tp_url_ok(const char* s, int64_t n) {
     return true;
 }
 
+// Atributda hozircha faqat `/` yozilgan: yana bitta `/` havolani boshqa saytga buradi.
+static bool tp_at_root(const RvStr* o) {
+    int64_t i = o->len - 1;
+    if (i < 1 || o->data[i] != '/') return false;
+    while (--i > 0 && (uint8_t)o->data[i] <= ' ') {}
+    return o->data[i] == '"' || o->data[i] == '\'';
+}
+
 static void tp_put_value(RvStr** o, int esc, const char* s, int64_t n) {
     switch (esc) {
     case TP_E_TEXT:
@@ -1505,6 +1514,11 @@ static void tp_put_value(RvStr** o, int esc, const char* s, int64_t n) {
         else rv_putc(o, '#');
         break;
     case TP_E_PATH:
+        // `/` dan keyingi `/evil.uz` begona sayt havolasi bo'lib qolmasin.
+        if (n && *s == '/' && tp_at_root(*o)) {
+            rv_puts(o, "%2F");
+            s++, n--;
+        }
         tp_put_url(o, s, n, "/");
         break;
     case TP_E_QUERY:
@@ -1552,7 +1566,11 @@ static void tp_print(TpRun* r, @J v, int esc) {
 static void tp_render(TpRun* r, TpNode* d) {
     for (; d; d = d->next) {
         r->file = d->file;
-        if (d->type == TP_TEXT) rv_put(&r->out, d->s, (int64_t)d->n);
+        if (d->type == TP_TEXT) {
+            // `/{{ bo'sh }}/x` dan `//x` emas, `/./x` chiqadi: brauzer uni `/x` deb o'qiydi.
+            if (d->esc && tp_at_root(r->out)) rv_putc(&r->out, '.');
+            rv_put(&r->out, d->s, (int64_t)d->n);
+        }
         else if (d->type == TP_OUT) tp_print(r, tp_eval(r, d->e, true), d->esc);
         else if (d->type == TP_IF) {
             for (TpNode* b = d->body; b; b = b->next)

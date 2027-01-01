@@ -9,3 +9,4 @@
 *.db-wal
 /examples/notes/uploads/
 *.vsix
+__pycache__/

@@ -1,0 +1,22 @@
+fn main() {
+    let n = args().get(0).unwrap().to_int().unwrap()
+    var count: Map[str, int] = {}
+    var groups: Map[int, List[int]] = {}
+    for i in 0..n {
+        let k = "k{i * 7919 % 2000}"
+        count[k] = count.get_or(k, 0) + 1
+        let g = i * 31 % 500
+        if not groups.has(g) { groups[g] = [] }
+        groups[g].push(i)
+    }
+    // Nusxa olib o'zgartirish: lug'at ko'chirish tezligi.
+    var copies = 0
+    for i in 0..200 {
+        var c = count
+        c["yangi{i}"] = i
+        copies += c.len
+    }
+    var best = 0
+    for _k, v in groups { best = max(best, v.len) }
+    print(count.len, groups.len, best, copies)
+}

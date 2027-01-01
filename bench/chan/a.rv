@@ -1,0 +1,42 @@
+struct Job {
+    id: int
+    rows: List[str]
+}
+
+fn work(jobs: Channel[Job], out: Channel[int]) {
+    while true {
+        match jobs.recv() {
+            some(j) => {
+                var n = 0
+                for r in j.rows { n += r.len }
+                out.send(n + j.id % 3)
+            }
+            none => break
+        }
+    }
+    out.send(-1)
+}
+
+fn feed(jobs: Channel[Job], n: int) {
+    for i in 0..n {
+        var rows: List[str] = []
+        for k in 0..100 { rows.push("qator {k}") }
+        jobs.send(Job(id: i, rows: rows))
+    }
+    jobs.close()
+}
+
+fn main() {
+    let n = args().get(0).unwrap().to_int().unwrap()
+    let jobs: Channel[Job] = channel(64)
+    let out: Channel[int] = channel(64)
+    spawn feed(jobs, n)
+    for _i in 0..4 { spawn work(jobs, out) }
+    var sum = 0
+    var left = 4
+    while left > 0 {
+        let x = out.recv().unwrap()
+        if x < 0 { left -= 1 } else { sum += x }
+    }
+    print(sum)
+}

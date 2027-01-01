@@ -119,7 +119,7 @@ VS Code kengaytmasi va boshqa muharrirlar: [editors/vscode](editors/vscode). Til
 - [docs/SPEC.md](docs/SPEC.md): til qoidalari
 - [docs/RESEARCH.md](docs/RESEARCH.md): qarorlar asosidagi tadqiqot
 - [tests/README.md](tests/README.md): testlar qanday ishlaydi
-- [bench](bench): Raven, C va Python'dagi bir xil 6 dastur
+- [bench](bench): Raven, C va Python'dagi bir xil 6 dastur, yana 5 tasi Raven va Python'da (matn, CSV, guruhlash, JSON, kanal)
 - [tests/run](tests/run): namuna dasturlar (`.rv`) va kutilgan natijalar (`.out`)
 
 Litsenziya: MIT

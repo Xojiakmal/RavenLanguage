@@ -1,0 +1,66 @@
+// `x = x + ...` nusxasiz qo'shadi, lekin natija nusxa olgandagidek.
+struct P {
+    t: str
+    l: List[int]
+}
+
+fn ten(inout x: int) -> int {
+    x += 10
+    return 1
+}
+
+fn mark(inout s: str) -> str {
+    s += "B"
+    return "c"
+}
+
+fn nine(inout l: List[int]) -> List[int] {
+    l.push(9)
+    return [5]
+}
+
+fn bad() -> Result[str] { return err("x") }
+
+fn grow(inout x: str) -> Result[int] {
+    x = x + "a" + bad()?
+    return ok(1)
+}
+
+fn main() {
+    var p = P(t: "a", l: [1])
+    let q = p
+    for i in 0..3 {
+        p.t = p.t + "b" + str(i)
+        p.l = p.l + [i] + [i * 2]
+    }
+    print(p, q)
+    var s = "z"
+    print(grow(&s), s)
+    s = s + s + s
+    let y = s
+    s = s + y + y
+    print(s, y)
+
+    // O'ng tomon joyni o'zgartirsa ham eski qiymat olinadi.
+    var a = 1
+    a += ten(&a)
+    var b = 1
+    b = b + ten(&b)
+    print(a, b)
+    var t = "a"
+    t += mark(&t)
+    var u = "a"
+    u = u + mark(&u)
+    print(t, u)
+    var l = [1, 2]
+    l[0] += ten(&l[0])
+    l += nine(&l)
+    print(l)
+    var m = {"k": 5}
+    m["k"] *= ten(&m["k"])
+    print(m)
+    // Boshqa o'zgaruvchi o'zgarsa, ikkalasi ham ko'rinadi.
+    var w = "w"
+    for _i in 0..2 { w += mark(&t) }
+    print(w, t)
+}

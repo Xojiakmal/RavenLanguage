@@ -360,7 +360,7 @@ impl Parser {
         }
         let ret = if self.eat("->") { Some(self.type_expr()?) } else { None };
         let body = if ext.is_some() { Vec::new() } else { self.block()? };
-        Ok(FnDecl { name, owner, tparams, owner_tparams, params, ret, body, ext })
+        Ok(FnDecl { name, module: String::new(), owner, tparams, owner_tparams, params, ret, body, ext })
     }
 
     fn type_expr(&mut self) -> R<TypeExpr> {

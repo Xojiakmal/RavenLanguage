@@ -51,6 +51,8 @@ pub struct Param {
 #[derive(Debug)]
 pub struct FnDecl {
     pub name: Name,
+    /// Modulining prefiksi (`nom.`), asosiy faylda bo'sh.
+    pub module: String,
     pub owner: Option<Name>,
     /// Avval egasining, keyin metodning o'z parametrlari.
     pub tparams: Vec<TParam>,

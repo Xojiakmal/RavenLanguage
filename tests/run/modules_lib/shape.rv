@@ -1,0 +1,14 @@
+enum Shape { dot, box(int) }
+
+// `some(dot)` dagi `dot` variant: shox ichida `dot()` shu moduldagi funksiya bo'lib qoladi.
+fn dot() -> int { return 7 }
+
+fn make(n: int) -> Option[Shape] { return some(if n == 0 { Shape.dot } else { Shape.box(n) }) }
+
+fn show(a: Option[Shape]) -> int {
+    match a {
+        some(dot) => return dot()
+        some(box(dot)) => return dot * 10
+        none => return -1
+    }
+}

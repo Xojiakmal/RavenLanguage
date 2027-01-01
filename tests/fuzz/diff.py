@@ -6,6 +6,7 @@ Har dastur ASan/UBSan bilan ishga tushadi, shuning uchun xotira xatosi va oqishi
 16 yadroda 120 dastur bir daqiqadan kam vaqt oladi.
 """
 import os
+import re
 import random
 import subprocess
 import sys
@@ -315,10 +316,20 @@ class Gen:
             p = self.place(t, True)
             if p:
                 e = self.expr(t)
-                if t in (S, LS, LI) and r.random() < 0.4:
-                    self.refs = False
-                    e = self.expr(t)
-                    self.emit(f"{p[0]} += {e[0]}", f"{p[1]} = {p[1]} + {e[1]}")
+                if t in (S, LS, LI) and r.random() < 0.6:
+                    k = r.randint(0, 3)
+                    es = [e] if k < 3 else [e, self.expr(t)]
+                    # Siklda o'zini o'ziga qo'shish matnni ikki karra o'stiraveradi.
+                    root = re.match(r"\w+", p[0])[0]
+                    if self.ind > 1 and any(re.search(rf"\b{root}\b", x[0]) for x in es):
+                        return
+                    # Chap tomonning eski qiymati olinadi: o'ngdagi `&` uni o'zgartirishi mumkin.
+                    py = f"{p[1]} = {' + '.join([f'C({p[1]})', *(x[1] for x in es)])}"
+                    if k < 2:
+                        self.emit(f"{p[0]} += {e[0]}", py)
+                    else:
+                        # `x = x + a + b` joyida qo'shiladi, natija nusxadagidek bo'lishi kerak.
+                        self.emit(f"{p[0]} = {' + '.join([p[0], *(x[0] for x in es)])}", py)
                 else:
                     self.emit(f"{p[0]} = {e[0]}", f"{p[1]} = {e[1]}")
         elif k < 0.6:

@@ -300,6 +300,7 @@ impl Resolver<'_> {
                 self.own(n);
             }
             Decl::Fn(f) => {
+                f.module = self.prefix.to_string();
                 self.tparams = f.tparams.iter().map(|t| t.name.s.clone()).collect();
                 let params = f.params.iter().map(|p| p.name.s.clone()).collect();
                 f.params.iter_mut().filter_map(|p| p.ty.as_mut()).for_each(|t| self.ty(t));
