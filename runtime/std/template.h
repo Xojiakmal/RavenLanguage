@@ -1254,7 +1254,8 @@ static TpFile* tp_ref(TpSet* t, jmp_buf* at, TpFile* from, int line, RvStr* name
 
 static void tp_build(TpSet* t, jmp_buf* at) {
     tp_scan(t, at, t->dir, "", 0);
-    if (t->n) qsort(t->files, t->n, sizeof(TpFile), tp_by_name);
+    if (!t->n) return;
+    qsort(t->files, t->n, sizeof(TpFile), tp_by_name);
     TpFile* end = t->files + t->n;
     for (TpFile* f = t->files; f < end; f++) {
         tp_read(t, at, f);

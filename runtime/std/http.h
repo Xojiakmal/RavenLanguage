@@ -1460,7 +1460,7 @@ static bool http_stream_next(int64_t id, bool line) {
     HtStream* s = st_take(id);
     if (!s) return false;
     for (;;) {
-        char* p = s->out.p + s->at;
+        char* p = s->out.p ? s->out.p + s->at : NULL;
         size_t n = s->out.len - s->at, take = n, skip = 0;
         if (line && n) {
             char* q = memchr(s->out.p + s->scan, '\n', s->out.len - s->scan);

@@ -203,9 +203,9 @@ static void ws_fail(Ws* w, int code) {
 // O'qilgan baytlardan navbatdagi xabarni yig'adi. Baytlar yetmasa, false.
 static bool ws_parse(Ws* w) {
     while (!w->ready && !w->ended) {
-        uint8_t* p = (uint8_t*)w->in.p + w->at;
         size_t have = w->in.len - w->at;
         if (have < 2) return false;
+        uint8_t* p = (uint8_t*)w->in.p + w->at;
         int op = p[0] & 15;
         bool fin = p[0] & 0x80, control = op >= 8;
         uint64_t n = p[1] & 127;
