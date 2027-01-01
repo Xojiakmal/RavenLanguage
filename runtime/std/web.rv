@@ -61,6 +61,10 @@ extern "Raven" "raven/web.h" {
     fn _upload_text(id: int, i: int) -> str
     fn _upload_save(id: int, i: int, dir: str, ext: str) -> str
     fn _limit(key: str, n: int, secs: int) -> bool
+    fn _keep_note(key: str, value: str) -> void
+    fn _has_note(key: str) -> bool
+    fn _note(key: str) -> str
+    fn _drop_note(key: str) -> void
     fn _escape(s: str) -> str
     fn _token(s: str) -> bool
     fn _html(s: str) -> str
@@ -334,6 +338,13 @@ fn allow(key: str, times: int, seconds: int) -> Result[void] {
     if _limit(key, times, seconds) { return ok() }
     return fail(429, "Juda ko'p urinish. Birozdan keyin qayta urining")
 }
+
+// Joriy so'rov tugaguncha eslab turadi: middleware topganini handler qayta qidirmaydi. So'rovdan tashqarida ta'siri yo'q.
+fn keep(key: str, value: str) { _keep_note(key, value) }
+
+fn kept(key: str) -> Option[str] { return if _has_note(key) { some(_note(key)) } else { none } }
+
+fn drop(key: str) { _drop_note(key) }
 
 // ---- Ilova ----
 

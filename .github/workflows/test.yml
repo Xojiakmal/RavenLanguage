@@ -1,0 +1,21 @@
+# Har push va pull request: kompilyator testlari va `sql` moduli haqiqiy serverlarda.
+name: test
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - name: Kutubxonalar
+        run: sudo apt-get update -q && sudo apt-get install -qy clang libpq5 libmariadb3 libcurl4t64 libsqlite3-0
+      - run: cargo test --release
+        working-directory: compiler
+      - run: cargo build --release
+        working-directory: compiler
+      - run: sh tests/sql.sh

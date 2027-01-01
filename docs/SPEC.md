@@ -353,6 +353,7 @@ return app.run(8080)
 
 - `login(r, raqam, &rep)`, `logout(r, &rep)`, `logout_all(raqam)`: `Result[void]`. `user(r) -> Result[int]`, kirmagan bo'lsa 401. Sessiya 90 kun, 14 kun ishlatilmasa tugaydi.
 - `web.allow(kalit, marta, soniya) -> Result[void]`: oshsa 429. Hisob xotirada, qayta yoqilsa noldan. IPv6 da bitta odamda juda ko'p manzil bo'ladi, shuning uchun kalitga IP bilan birga login yoki emailni ham alohida cheklang.
+- `web.keep(kalit, matn)`, `web.kept(kalit) -> Option[str]`, `web.drop(kalit)`: joriy so'rov tugaguncha eslab turiladi, boshqa so'rovlarga ko'rinmaydi. So'rovdan tashqarida va WebSocket ichida ta'siri yo'q.
 
 **Himoya.** Boshqa saytdan kelgan o'zgartiruvchi so'rov 403 (`Sec-Fetch-Site`, `Origin` bo'yicha), `cors` dagilar bundan mustasno. `cors = ["*"]` hamma saytga ruxsat beradi, lekin cookie'siz. `X-Forwarded-For` va `X-Forwarded-Proto` ga faqat `proxies` dan kelsa ishoniladi (IP yoki CIDR, odatda shu kompyuter).
 

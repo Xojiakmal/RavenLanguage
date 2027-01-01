@@ -396,6 +396,11 @@ static _Thread_local struct {
     bool local, held;
     int status;
     RvStr *head, *body;
+    // Shu so'rov davomida eslab turiladigan qiymatlar.
+    struct WebNote {
+        RvStr *key, *value;
+    } * notes;
+    int nnotes;
 } web_cur;
 static int64_t web_serial;
 
@@ -649,7 +654,41 @@ static void web_find_route(void) {
     web_cur.kind = options ? WEB_OPTIONS : WEB_METHOD;
 }
 
+static int web_note_at(RvStr* key) {
+    for (int i = 0; web_cur.active && i < web_cur.nnotes; i++) {
+        RvStr* k = web_cur.notes[i].key;
+        if (k->len == key->len && !memcmp(k->data, key->data, (size_t)key->len)) return i;
+    }
+    return -1;
+}
+static void web_drop_note(RvStr* key) {
+    int i = web_note_at(key);
+    if (i < 0) return;
+    struct WebNote n = web_cur.notes[i];
+    web_cur.notes[i] = web_cur.notes[--web_cur.nnotes];
+    release_str(n.key);
+    release_str(n.value);
+}
+static void web_keep_note(RvStr* key, RvStr* value) {
+    if (!web_cur.active || web_cur.kind == WEB_SOCKET) return;
+    web_drop_note(key);
+    web_cur.notes = rv_realloc(web_cur.notes, (size_t)(web_cur.nnotes + 1) * sizeof *web_cur.notes);
+    web_cur.notes[web_cur.nnotes++] = (struct WebNote){retain_str(key), retain_str(value)};
+}
+static bool web_has_note(RvStr* key) { return web_note_at(key) >= 0; }
+static RvStr* web_note(RvStr* key) {
+    int i = web_note_at(key);
+    return retain_str(i < 0 ? RV_EMPTY : web_cur.notes[i].value);
+}
+
 static void web_forget(void) {
+    for (int i = 0; i < web_cur.nnotes; i++) {
+        release_str(web_cur.notes[i].key);
+        release_str(web_cur.notes[i].value);
+    }
+    free(web_cur.notes);
+    web_cur.notes = NULL;
+    web_cur.nnotes = 0;
     for (int i = 0; i < web_cur.nparts; i++) {
         release_str(web_cur.parts[i].name);
         if (web_cur.parts[i].file) release_str(web_cur.parts[i].file);

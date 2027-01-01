@@ -36,6 +36,18 @@ fn crash(r: web.Req, db: sql.Db) -> Result[web.Reply] {
     return web.text(200, "")
 }
 
+// Eslab turilgan qiymat faqat shu so'rovda ko'rinadi.
+fn notes(r: web.Req, db: sql.Db) -> Result[web.Reply] {
+    let old = web.kept("a")
+    web.keep("a", "1")
+    web.keep("b", "")
+    web.keep("a", "2{r.path}")
+    let now = "{web.kept("a")} {web.kept("b")} {web.kept("c")}"
+    web.drop("a")
+    web.drop("a")
+    return web.text(200, "{old} {now} {web.kept("a")} {web.kept("b")}")
+}
+
 fn count(db: sql.Db) -> Result[json.Json] { return ok(db.query("select count(*) as n from notes", [])?[0].get("n")) }
 
 fn requests(db: sql.Db, a: web.App[sql.Db]) -> Result[int] {
@@ -61,6 +73,7 @@ fn main() -> Result[void] {
     a.post("/notes", add)
     a.get("/notes/:id", show)
     a.get("/crash", crash)
+    a.get("/notes-kept", notes)
     a.ws("/ws", fn(r: web.Req, db: sql.Db, s: web.Socket) -> Result[void] { return ok() })
     let dir = "/tmp/raven-call-{os.time()}-{os.clock()}"
     fs.mkdir(dir)?
@@ -72,6 +85,8 @@ fn main() -> Result[void] {
     // Tranzaksiyasiz ham yopilmagani bekor bo'ladi.
     print(a.call("GET", "/crash", {}, "")?.status, count(db)?)
     for bad in [a.call("GET", "/a b", {}, ""), a.call("G T", "/", {}, ""), a.call("GET", "/", {"A": "1\r\nB: 2"}, "")] { print(bad) }
+    web.keep("a", "tashqarida")
+    for _ in 0..2 { print(a.call("GET", "/notes-kept", {}, "")?.body, web.kept("a"), web.kept("b")) }
     print("[{json.names(none_of(1))}]")
     fs.remove("{dir}/matn.txt")?
     return fs.remove(dir)
