@@ -102,8 +102,9 @@ static void ht_add(HtBuf* b, const char* p, size_t n) {
 }
 
 // READ: so'rov o'qilmoqda. WORK: dastur javob tayyorlamoqda. WRITE: javob yuborilmoqda.
+// SEND: javobni bitta oqim qulfsiz yuboryapti, u tugatmaguncha ulanishga boshqalar tegmaydi.
 // DRAIN: javob ketdi, mijoz uni o'qib olguncha qolgan baytlar tashlab yuboriladi.
-enum { HT_FREE, HT_READ, HT_WORK, HT_WRITE, HT_DRAIN };
+enum { HT_FREE, HT_READ, HT_WORK, HT_SEND, HT_WRITE, HT_DRAIN };
 
 typedef struct {
     int fd, state;
@@ -141,10 +142,11 @@ typedef struct {
 
 typedef struct {
     pthread_mutex_t mu;
-    pthread_cond_t cv;
+    pthread_cond_t cv, sent;
     int fd, ep, ev, port;
     bool closed, polling, paused, stopping;
-    int waiting, live;
+    // `sending`: hozir qulfsiz javob yuborayotgan oqimlar.
+    int waiting, live, sending;
     int64_t max_body, mem, stop_at;
     int64_t swept;
     HtConn** conns;
@@ -239,6 +241,7 @@ static int64_t http_listen(RvStr* host, int64_t port) {
     s->port = ntohs(sa.ss_family == AF_INET6 ? ((struct sockaddr_in6*)&sa)->sin6_port : ((struct sockaddr_in*)&sa)->sin_port);
     pthread_mutex_init(&s->mu, NULL);
     pthread_cond_init(&s->cv, NULL);
+    pthread_cond_init(&s->sent, NULL);
     rv_guard.hold++;
     pthread_mutex_lock(&ht_mu);
     ht_srvs = rv_realloc(ht_srvs, (size_t)(ht_nsrv + 1) * sizeof *ht_srvs);
@@ -404,17 +407,25 @@ static void ht_flush(HtSrv* s, int64_t i) {
     ht_sent(s, i);
 }
 
-// `file` berilsa (deskriptor + 1), tana shu faylning `off` dan boshlab `nbody` bayti. Deskriptor bu yerda yopiladi.
-static void ht_respond(HtSrv* s, int64_t i, int64_t status, const char* lines, size_t nlines, const char* body, size_t nbody,
-                       int file, off_t off) {
-    HtConn* c = s->conns[i];
-    if (s->stopping) c->close = true;
-    HtBuf h = c->out;
-    char b[200], date[64];
+// `Date` qiymati: har oqimda soniyasiga bir marta yoziladi.
+static const char* ht_date(void) {
+    static _Thread_local time_t at;
+    static _Thread_local char text[64];
     time_t t = time(NULL);
     struct tm tm;
-    strftime(date, sizeof date, "%a, %d %b %Y %H:%M:%S GMT", gmtime_r(&t, &tm));
-    ht_add(&h, b, (size_t)snprintf(b, sizeof b, "HTTP/1.1 %d %s\r\nDate: %s\r\n", (int)status, ht_reason(status), date));
+    if (t != at || !text[0]) strftime(text, sizeof text, "%a, %d %b %Y %H:%M:%S GMT", gmtime_r(&t, &tm));
+    at = t;
+    return text;
+}
+
+// Javobni yig'ib, birinchi bo'lagini yuboradi. Ulanish `c` faqat chaqiruvchiniki bo'lishi kerak: qulf ostida yoki HT_SEND da.
+// `file` berilsa (deskriptor + 1), tana shu faylning `off` dan boshlab `nbody` bayti. Deskriptor bu yerda yopiladi.
+// Yopish kerakmi: `*close`. Ulanish uzilgan bo'lsa, false.
+static bool ht_write(HtConn* c, bool* close, int64_t status, const char* lines, size_t nlines, const char* body, size_t nbody,
+                     int file, off_t off) {
+    HtBuf h = c->out;
+    char b[200];
+    ht_add(&h, b, (size_t)snprintf(b, sizeof b, "HTTP/1.1 %d %s\r\nDate: %s\r\n", (int)status, ht_reason(status), ht_date()));
     for (const char *p = lines, *end = lines + nlines, *q; p < end; p = q + 2) {
         q = memmem(p, (size_t)(end - p), "\r\n", 2);
         const char* colon = memchr(p, ':', (size_t)(q - p));
@@ -422,14 +433,14 @@ static void ht_respond(HtSrv* s, int64_t i, int64_t status, const char* lines, s
         // Bularni server o'zi yozadi.
         if (ht_is(p, n, "content-length") || ht_is(p, n, "transfer-encoding")) continue;
         if (ht_is(p, n, "connection")) {
-            if (memmem(p, (size_t)(q - p), "close", 5)) c->close = true;
+            if (memmem(p, (size_t)(q - p), "close", 5)) *close = true;
             continue;
         }
         if (ht_token(p, n)) ht_add(&h, p, (size_t)(q - p) + 2);
     }
     bool bare = status == 204 || status == 304;
     if (!bare) ht_add(&h, b, (size_t)snprintf(b, sizeof b, "Content-Length: %zu\r\n", nbody));
-    if (c->close) ht_add(&h, "Connection: close\r\n", 19);
+    if (*close) ht_add(&h, "Connection: close\r\n", 19);
     else if (c->http10) ht_add(&h, "Connection: keep-alive\r\n", 24);
     ht_add(&h, "\r\n", 2);
     if (bare || c->is_head) nbody = 0;
@@ -437,8 +448,6 @@ static void ht_respond(HtSrv* s, int64_t i, int64_t status, const char* lines, s
     c->off = off;
     c->file_left = (int64_t)nbody;
     if (file) nbody = 0;
-    c->state = HT_WRITE;
-    c->deadline = ht_now() + HT_STALL;
     c->sent = 0;
     // Tana odatda nusxasiz ketadi, faqat sig'magan qismi saqlanadi.
     struct iovec v[2] = {{h.p, h.len}, {(void*)body, nbody}};
@@ -447,10 +456,7 @@ static void ht_respond(HtSrv* s, int64_t i, int64_t status, const char* lines, s
     do n = sendmsg(c->fd, &m, MSG_NOSIGNAL | (file && c->file_left ? MSG_MORE : 0));
     while (n < 0 && errno == EINTR);
     c->out = h;
-    if (n < 0 && errno != EAGAIN) {
-        ht_drop(s, i);
-        return;
-    }
+    if (n < 0 && errno != EAGAIN) return false;
     size_t done = n < 0 ? 0 : (size_t)n;
     if (done < h.len + nbody) {
         size_t skip = done > h.len ? done - h.len : 0;
@@ -459,6 +465,18 @@ static void ht_respond(HtSrv* s, int64_t i, int64_t status, const char* lines, s
     } else {
         c->sent = c->out.len;
     }
+    return true;
+}
+
+// Yozilgan javobning qolgani va keyingi holat. Qulf ostida.
+static void ht_wrote(HtSrv* s, int64_t i, bool ok) {
+    HtConn* c = s->conns[i];
+    if (!ok) {
+        ht_drop(s, i);
+        return;
+    }
+    c->state = HT_WRITE;
+    c->deadline = ht_now() + HT_STALL;
     ht_flush(s, i);
 }
 
@@ -467,7 +485,8 @@ static void ht_bad(HtSrv* s, int64_t i, int status) {
     s->conns[i]->close = true;
     const char* why = ht_reason(status);
     static const char type[] = "Content-Type: text/plain\r\n";
-    ht_respond(s, i, status, type, sizeof type - 1, why, strlen(why), 0, 0);
+    bool close = true;
+    ht_wrote(s, i, ht_write(s->conns[i], &close, status, type, sizeof type - 1, why, strlen(why), 0, 0));
 }
 
 // Sarlavhani tekshiradi. 0: joyida, aks holda xato kodi.
@@ -660,7 +679,7 @@ static void ht_parse(HtSrv* s, int64_t i) {
 
 static void ht_read(HtSrv* s, int64_t i) {
     HtConn* c = s->conns[i];
-    if (c->state == HT_WORK) {
+    if (c->state == HT_WORK || c->state == HT_SEND) {
         // Keyingi so'rov erta keldi: javob ketguncha o'qilmaydi.
         ht_want(s, i, 0);
         return;
@@ -748,7 +767,7 @@ static void ht_sweep(HtSrv* s) {
     s->swept = now;
     for (int64_t i = 0; i < s->len; i++) {
         HtConn* c = s->conns[i];
-        if (c->state == HT_FREE || now < c->deadline) continue;
+        if (c->state == HT_FREE || c->state == HT_SEND || now < c->deadline) continue;
         if (c->state == HT_WORK) ht_bad(s, i, 504);
         else if (c->state == HT_READ && c->in.len) ht_bad(s, i, 408);
         else ht_drop(s, i);
@@ -785,6 +804,8 @@ static void ht_poll(HtSrv* s) {
         HtConn* c = s->conns[i];
         // Shu to'plam ichida yopilgan ulanish.
         if (c->state == HT_FREE || c->fd != (int)(u >> 32)) continue;
+        // Uzilgan bo'lsa, yuborayotgan oqim o'zi biladi yoki hodisa keyin yana keladi.
+        if (c->state == HT_SEND && es[k].events & (EPOLLERR | EPOLLHUP)) continue;
         if (es[k].events & EPOLLERR || (es[k].events & EPOLLHUP && c->state != HT_READ)) ht_drop(s, i);
         else if (es[k].events & EPOLLOUT && c->state == HT_WRITE) ht_flush(s, i);
         else if (es[k].events & (EPOLLIN | EPOLLHUP)) ht_read(s, i);
@@ -805,6 +826,7 @@ static void ht_free_fds(HtSrv* s) {
 static void ht_shut(HtSrv* s) {
     if (s->closed) return;
     s->closed = true;
+    while (s->sending) pthread_cond_wait(&s->sent, &s->mu);
     if (s->fd >= 0) close(s->fd);
     s->fd = -1;
     for (int64_t i = 0; i < s->len; i++) {
@@ -952,12 +974,30 @@ static HtConn* ht_waiting(HtSrv* s, int64_t id) {
 
 static void ht_reply(HtSrv* s, int64_t id, int64_t status, const char* lines, size_t nlines, const char* body, size_t nbody,
                      int file, off_t off) {
+    int64_t i = id & UINT32_MAX;
     ht_lock(s);
-    if (ht_waiting(s, id)) {
-        ht_respond(s, id & UINT32_MAX, status, lines, nlines, body, nbody, file, off);
+    HtConn* c = ht_waiting(s, id);
+    if (!c) {
+        ht_unlock(s);
+        if (file) close(file - 1);
+        return;
+    }
+    c->state = HT_SEND;
+    s->sending++;
+    bool close = c->close || s->stopping;
+    ht_unlock(s);
+    rv_guard.hold++;
+    bool ok = ht_write(c, &close, status, lines, nlines, body, nbody, file, off);
+    rv_guard.hold--;
+    ht_lock(s);
+    s->sending--;
+    if (s->closed) {
+        // `ht_shut` shu oqimni kutyapti, ulanishni o'zi yopadi.
+        if (!s->sending) pthread_cond_signal(&s->sent);
+    } else {
+        if (close) c->close = true;
+        ht_wrote(s, i, ok);
         if (s->ready.len) ht_wake(s);
-    } else if (file) {
-        close(file - 1);
     }
     ht_unlock(s);
 }
