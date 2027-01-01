@@ -31,7 +31,11 @@ fn main() -> Result[void] {
     show(http.safe("PUT", "http://127.0.0.1:{p}/", {}, "tana", 5.0, a))
     show(http.safe("GET", "http://127.0.0.1:{p}/go?to=/boshqa", {}, "", 5.0, a))
     show(http.safe("GET", "http://127.0.0.1:{p}/go?to=http://127.0.0.2:{p}/", {}, "", 5.0, a))
-    show(http.safe("DELETE", "http://127.0.0.1:{p}/go?to=http://127.0.0.2:{p}/", {}, "", 5.0, a))
+    // libcurl 8.13 dan eski bo'lsa, boshqa serverga umuman o'tmaydi va 302 qaytadi.
+    match http.safe("DELETE", "http://127.0.0.1:{p}/go?to=http://127.0.0.2:{p}/", {}, "", 5.0, a) {
+        ok(x) => { print("DELETE to'sildi:", x.status == 302) }
+        err(e) => { print("DELETE to'sildi:", e.message == "http: ichki manzilga ulanish taqiqlangan: 127.0.0.2") }
+    }
     closed(http.safe("GET", "http://127.0.0.1:{p}/go?to=file:///etc/passwd", {}, "", 5.0, a))
     show(http.safe("GET", "http://127.0.0.2:{p}/", {}, "", 5.0, ["10.0.0.0/8", "127.0.0.0/30"]))
     show(http.safe("GET", "http://127.0.0.2:{p}/", {}, "", 5.0, ["127.0.0.0/33"]))

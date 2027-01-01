@@ -16,7 +16,7 @@ xato: Error(message: "http: ichki manzilga ulanish taqiqlangan: 2002:7f00:1::")
 200 ichki PUT tana
 200 ichki GET 
 xato: Error(message: "http: ichki manzilga ulanish taqiqlangan: 127.0.0.2")
-xato: Error(message: "http: ichki manzilga ulanish taqiqlangan: 127.0.0.2")
+DELETE to'sildi: true
 file yopiq: true
 200 ichki GET 
 xato: Error(message: "http: istisno `10.0.0.1` yoki `10.0.0.0/8` ko'rinishida yoziladi")
