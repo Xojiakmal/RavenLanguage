@@ -1,0 +1,29 @@
+daraxt {"name":"a\"\\\n\t\u0001é","kids":[{"name":"b","kids":[],"at":{"x":1.0,"y":-0.0}},{"name":"","kids":[],"at":null}],"at":null}
+lug'at {"k":[1,2],"e":{},"l":[],"n":null,"s":"\u001f\"","f":null}
+{"a":{"name":"","kids":[],"at":null}}{"a":{"name":"","kids":[],"at":null}}
+[1.5,2.0]
+"matn" 5 true
+2 {"a":1,"b":{"x":1.0,"y":-0.0}}
+{"ichida":{"x":1.0,"y":-0.0}} {"ichida":{"c":1}}
+{"d":{"x":1.0,"y":-0.0}}
+{"oqim":{"name":"a\"\\\n\t\u0001é","kids":[{"name":"b","kids":[],"at":{"x":1.0,"y":-0.0}},{"name":"","kids":[],"at":null}],"at":null}}
+{} null [1,"a"]
+{"a":3,"b":[4,3]} [3, 2, 1]
+{"a":2}
+{"a":3}
+to'xtadi {"message":"to'xtadi"}
+{"name":"A","kids":[{"name":"x","kids":[],"at":null}],"at":null}
+-1 68
+{"x":3.0,"y":0.5}
+xato: x: maydon yo'q
+xato: x: float kutilgan, bu yerda satr
+xato: JSON 1:9: qo'shtirnoqli kalit kutilgan
+xato: JSON 1:10: qiymatdan keyin ortiqcha matn
+{"x":2.0,"y":0.5}
+{"x":4.0,"y":0.5}
+xato: JSON 1:1: matn kutilmaganda tugadi
+xato: obyekt kutilgan, bu yerda ro'yxat
+{"b":3,"a":2}
+512 true
+513 false
+[0.1,-0.0,1e+22,1e+23,123456789012345.6,9007199254740992.0,5e-324,1e-07,4.35,100.0,1.5]

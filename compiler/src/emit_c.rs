@@ -81,8 +81,10 @@ struct Gen<'a> {
     spawned: usize,
     /// Funksiya qiymatlari uchun chiqarilgan obyektlar (`o_`) va closure muhitlari (`cap_`).
     objects: HashSet<String>,
-    fns: HashMap<(usize, Vec<Type>), String>,
-    fn_queue: Vec<(usize, Vec<Type>)>,
+    /// Uchinchisi: qaysi `Json` parametrlar o'rniga tayyor matn beriladi (`jsontext`).
+    fns: HashMap<(usize, Vec<Type>, u64), String>,
+    fn_queue: Vec<(usize, Vec<Type>, u64)>,
+    text_params: Vec<u64>,
     too_deep: Option<u32>,
     /// Generik funksiya `Result[void]` ichidagi `void` ni qiymat qilib ishlatgan qator.
     void_value: Option<u32>,
@@ -91,6 +93,7 @@ struct Gen<'a> {
     // Joriy funksiya.
     f: &'a TFn,
     targs: Vec<Type>,
+    texts: u64,
     ret: Type,
     out: String,
     frames: Vec<Vec<(String, Type)>>,
@@ -125,12 +128,14 @@ pub fn emit(p: &Program, debug: bool, tests: bool) -> Result<String, Diag> {
         objects: HashSet::new(),
         fns: HashMap::new(),
         fn_queue: vec![],
+        text_params: crate::jsontext::text_params(p),
         too_deep: None,
         void_value: None,
         counted: HashMap::new(),
         f: &p.fns[0],
         tests,
         targs: vec![],
+        texts: 0,
         ret: Type::Void,
         out: String::new(),
         frames: vec![],
@@ -155,6 +160,29 @@ fn c_str(b: &[u8]) -> String {
     }
     s.push('"');
     s
+}
+
+/// `json_write_str` bilan bir xil yozuv.
+fn json_quote(out: &mut String, s: &str) {
+    out.push('"');
+    for c in s.chars() {
+        match c {
+            '"' | '\\' => out.extend(['\\', c]),
+            '\n' => out.push_str("\\n"),
+            '\t' => out.push_str("\\t"),
+            '\r' => out.push_str("\\r"),
+            '\0'..='\x1f' => {
+                let _ = write!(out, "\\u{:04x}", c as u32);
+            }
+            _ => out.push(c),
+        }
+    }
+    out.push('"');
+}
+
+/// C'dagi `JsonKey`: nom va uzunligi.
+fn json_key(name: &str) -> String {
+    format!("{{{}, {}}}", c_str(name.as_bytes()), name.len())
 }
 
 /// Shablondan bitta bo'lim: bog'liqliklar va matn.
@@ -417,8 +445,8 @@ impl<'a> Gen<'a> {
                 let msg = "generik funksiya `Result[void]` bilan chaqirilgan, lekin bu yerda ichidagi qiymatni ishlatadi: `void` qiymat emas";
                 return Err(err("E0211", Span::from_loc(line), msg));
             }
-            if let Some((id, targs)) = self.fn_queue.pop() {
-                bodies.push_str(&self.function(id, targs));
+            if let Some((id, targs, texts)) = self.fn_queue.pop() {
+                bodies.push_str(&self.function(id, targs, texts));
             } else if let Some((op, t)) = self.op_queue.pop() {
                 helpers.push_str(&self.helper(op, &t));
             } else {
@@ -589,8 +617,13 @@ impl<'a> Gen<'a> {
     fn helper(&mut self, op: &'static str, t: &Type) -> String {
         let m = self.mangle(t);
         let mut s = String::new();
-        if matches!(op, "json" | "unjson") {
-            self.json_helper(op, t, &m, &mut s);
+        match op {
+            "json" | "unjson" => self.json_helper(op, t, &m, &mut s),
+            "jsonw" => self.json_writer(t, &m, &mut s),
+            "read" => self.json_reader(t, &m, &mut s),
+            _ => {}
+        }
+        if !s.is_empty() {
             return s;
         }
         match t {
@@ -924,6 +957,127 @@ impl<'a> Gen<'a> {
         w!(s, "}}");
     }
 
+    /// Qiymatni oraliq `Json` siz matnga yozadi. Natija `json_write(json_T(x))` bilan bayt-bayt bir xil.
+    fn json_writer(&mut self, t: &Type, m: &str, s: &mut String) {
+        w!(s, "static void jsonw_{m}(RvStr** b, {} x) {{", self.cty(t));
+        match t {
+            Type::Enum(i, _) if Some(*i) == self.p.json => w!(s, "    json_write(b, x);"),
+            Type::List(e) => {
+                let f = self.op("jsonw", e);
+                w!(s, "    rv_putc(b, '[');\n    for (int64_t i = 0; i < x->len; i++) {{\n        if (i) rv_putc(b, ',');");
+                w!(s, "        {f}(b, x->data[i]);\n    }}\n    rv_putc(b, ']');");
+            }
+            Type::Map(_, v) => {
+                let f = self.op("jsonw", v);
+                w!(s, "    bool any = false;\n    rv_putc(b, '{{');\n    for (int64_t i = 0; i < x->used; i++) {{");
+                w!(s, "        if (!x->ents[i].h) continue;\n        if (any) rv_putc(b, ',');\n        any = true;");
+                w!(s, "        json_write_str(b, x->ents[i].k);\n        rv_putc(b, ':');\n        {f}(b, x->ents[i].v);\n    }}\n    rv_putc(b, '}}');");
+            }
+            Type::Enum(OPTION, a) => {
+                let (f, p) = (self.op("jsonw", &a[0]), self.payload_path("x", t, 0, 0));
+                w!(s, "    if (x.tag == 0) {f}(b, {p});\n    else rv_put(b, \"null\", 4);");
+            }
+            Type::Enum(i, _) => {
+                let names: Vec<String> = self.p.defs.enums[*i].variants.iter().map(|v| c_str(format!("\"{}\"", v.0).as_bytes())).collect();
+                w!(s, "    static const char* const names[] = {{{}}};\n    rv_puts(b, names[x.tag]);", names.join(", "));
+            }
+            Type::Struct(i, a) => {
+                let fields = self.p.defs.structs[*i].fields.clone();
+                let mut text = String::from("{");
+                for (k, (name, ft, ..)) in fields.iter().enumerate() {
+                    let f = self.op("jsonw", &ft.subst(a));
+                    let key = format!("{}\"{name}\":", if k > 0 { "," } else { "" });
+                    if (*i, k) == (ERROR, ERROR_CODE) {
+                        w!(s, "    rv_put(b, {}, {});", c_str(text.as_bytes()), text.len());
+                        text.clear();
+                        w!(s, "    if (x.f{k}) {{\n        rv_put(b, {}, {});\n        {f}(b, x.f{k});\n    }}", c_str(key.as_bytes()), key.len());
+                        continue;
+                    }
+                    text += &key;
+                    w!(s, "    rv_put(b, {}, {});\n    {f}(b, x.f{k});", c_str(text.as_bytes()), text.len());
+                    text.clear();
+                }
+                text.push('}');
+                w!(s, "    rv_put(b, {}, {});", c_str(text.as_bytes()), text.len());
+            }
+            _ => unreachable!("{t:?}"),
+        }
+        w!(s, "}}");
+    }
+
+    /// JSON matnidan to'g'ridan-to'g'ri `T` ga. Har qanday nomuvofiqlikda `false`: xato matnini `unjson_` yo'li tuzadi.
+    fn json_reader(&mut self, t: &Type, m: &str, s: &mut String) {
+        w!(s, "static bool read_{m}(JsonIn* in, {}* out) {{", self.cty(t));
+        match t {
+            Type::Enum(i, _) if Some(*i) == self.p.json => w!(s, "    return json_value(in, out);"),
+            Type::List(e) => {
+                let (f, ec) = (self.op("read", e), self.cty(e));
+                w!(s, "    if (!json_open(in, '[')) return false;\n    {m}* r = new_{m}(0);\n    int c = json_empty(in, ']');");
+                w!(s, "    while (c > 0) {{\n        {ec} v;\n        if (!{f}(in, &v)) break;\n        push_{m}(&r, v);\n        c = json_next(in, ']');\n    }}");
+                w!(s, "    if (c == 0) {{\n        in->depth--;\n        *out = r;\n        return true;\n    }}\n    release_{m}(r);\n    return false;");
+            }
+            Type::Map(_, v) => {
+                let (f, vc) = (self.op("read", v), self.cty(v));
+                w!(s, "    if (!json_open(in, '{{')) return false;\n    {m}* r = retain_{m}(&empty_{m});\n    int c = json_empty(in, '}}');");
+                w!(s, "    while (c > 0) {{\n        RvStr* k = json_map_key(in);\n        if (!k) break;\n        {vc} v;\n        bool ok = {f}(in, &v);");
+                w!(s, "        if (ok) set_{m}(&r, k, v);\n        release_str(k);\n        if (!ok) break;\n        c = json_next(in, '}}');\n    }}");
+                w!(s, "    if (c == 0) {{\n        in->depth--;\n        *out = r;\n        return true;\n    }}\n    release_{m}(r);\n    return false;");
+            }
+            Type::Enum(OPTION, a) => {
+                let (f, vc) = (self.op("read", &a[0]), self.cty(&a[0]));
+                w!(s, "    json_ws(in);\n    if (in->p < in->end && *in->p == 'n') {{\n        *out = mk_{m}_1();\n        return json_word(in, \"null\");\n    }}");
+                w!(s, "    {vc} v;\n    if (!{f}(in, &v)) return false;\n    *out = mk_{m}_0(v);\n    return true;");
+            }
+            Type::Enum(i, _) => {
+                let names: Vec<String> = self.p.defs.enums[*i].variants.iter().map(|v| json_key(&v.0)).collect();
+                w!(s, "    static const JsonKey names[] = {{{}}};\n    int k = json_name(in, names, {}, 0);", names.join(", "), names.len());
+                w!(s, "    if (k < 0) return false;\n    out->tag = k;\n    return true;");
+            }
+            Type::Struct(i, a) => {
+                let fields = self.p.defs.structs[*i].fields.clone();
+                let fs: Vec<Type> = fields.iter().map(|f| f.1.subst(a)).collect();
+                if fs.is_empty() || fs.len() > 64 {
+                    w!(s, "    return false;\n}}");
+                    return;
+                }
+                let j = self.mangle(&Type::Enum(self.p.json.unwrap(), vec![]));
+                let keys: Vec<String> = fields.iter().map(|f| json_key(&f.0)).collect();
+                w!(s, "    static const JsonKey keys[] = {{{}}};", keys.join(", "));
+                w!(s, "    if (!json_open(in, '{{')) return false;\n    uint64_t seen = 0;\n    int at = 0, c = json_empty(in, '}}');");
+                w!(s, "    while (c > 0) {{\n        int k = json_name(in, keys, {}, at);\n        if (k == -2 || !json_colon(in)) goto bad;", fs.len());
+                w!(s, "        if (k < 0) {{\n            {j} v;\n            if (!json_value(in, &v)) goto bad;\n            release_{j}(v);\n        }} else {{");
+                w!(s, "            if (seen >> k & 1) goto bad;\n            switch (k) {{");
+                for (k, f) in fs.iter().enumerate() {
+                    w!(s, "            case {k}:\n                if (!{}(in, &out->f{k})) goto bad;\n                break;", self.op("read", f));
+                }
+                w!(s, "            }}\n            seen |= (uint64_t)1 << k;\n            at = k + 1;\n        }}\n        c = json_next(in, '}}');\n    }}");
+                let (mut need, mut fill) = (0u64, String::new());
+                for (k, f) in fs.iter().enumerate() {
+                    let v = if let Some(&id) = self.p.defaults.get(&(*i, k)) {
+                        format!("{}()", self.fn_name(id, a.clone()))
+                    } else if let Type::Enum(OPTION, _) = f {
+                        format!("mk_{}_1()", self.mangle(f))
+                    } else if (*i, k) == (ERROR, ERROR_CODE) {
+                        "0".into()
+                    } else {
+                        need |= 1 << k;
+                        continue;
+                    };
+                    w!(fill, "    if (!(seen >> {k} & 1)) out->f{k} = {v};");
+                }
+                w!(s, "    if (c < 0 || (seen & {need}u) != {need}u) goto bad;\n{fill}    in->depth--;\n    return true;\nbad:;");
+                for (k, f) in fs.iter().enumerate() {
+                    if self.rc(f) {
+                        w!(s, "    if (seen >> {k} & 1) release_{}(out->f{k});", self.mangle(f));
+                    }
+                }
+                w!(s, "    return false;");
+            }
+            _ => unreachable!("{t:?}"),
+        }
+        w!(s, "}}");
+    }
+
     /// Tip tavsifi JSON matnida, `json.rv` dagi `_type` o'qiydi. O'z ichida takrorlangan struct faqat nomi bilan.
     fn shape(&self, t: &Type, open: &mut Vec<Type>) -> String {
         let defs = &self.p.defs;
@@ -958,10 +1112,14 @@ impl<'a> Gen<'a> {
     // ---- Funksiyalar ----
 
     fn fn_name(&mut self, id: usize, targs: Vec<Type>) -> String {
+        self.fn_variant(id, targs, 0)
+    }
+
+    fn fn_variant(&mut self, id: usize, targs: Vec<Type>, texts: u64) -> String {
         if targs.iter().any(|t| t.size() > MAX_SIZE) {
             self.too_deep.get_or_insert(self.line);
         }
-        let key = (id, targs);
+        let key = (id, targs, texts);
         if let Some(n) = self.fns.get(&key) {
             return n.clone();
         }
@@ -976,10 +1134,11 @@ impl<'a> Gen<'a> {
         n
     }
 
-    fn function(&mut self, id: usize, targs: Vec<Type>) -> String {
-        let name = self.fns[&(id, targs.clone())].clone();
+    fn function(&mut self, id: usize, targs: Vec<Type>, texts: u64) -> String {
+        let name = self.fns[&(id, targs.clone(), texts)].clone();
         self.f = &self.p.fns[id];
         self.targs = targs;
+        self.texts = texts;
         self.ret = self.ty(&self.f.ret);
         match self.f.ext {
             Some(Abi::C) => return self.c_wrapper(&name),
@@ -992,7 +1151,7 @@ impl<'a> Gen<'a> {
         self.tmp = 0;
         let (mut ps, mut calls) = (Vec::new(), String::new());
         for i in 0..self.f.params {
-            let t = self.ty(&self.f.locals[i].ty);
+            let t = if self.is_text(i) { Type::Str } else { self.ty(&self.f.locals[i].ty) };
             let star = if self.f.locals[i].inout { "*" } else { "" };
             let l = self.local(i);
             ps.push(format!("{}{star} {l}", self.cty(&t)));
@@ -1410,8 +1569,18 @@ impl<'a> Gen<'a> {
             }
             TKind::Call(id, targs, args) => {
                 let targs = targs.iter().map(|t| self.ty(t)).collect();
-                let f = self.fn_name(*id, targs);
-                let a = self.args(args);
+                let mut texts = 0;
+                for (k, a) in args.iter().enumerate().take(64) {
+                    let ready = matches!(a.kind, TKind::Local(i) if self.is_text(i)) || matches!(a.kind, TKind::Builtin("to_json", _) | TKind::Variant(..));
+                    if ready && self.text_params[*id] >> k & 1 == 1 {
+                        texts |= 1 << k;
+                    }
+                }
+                if texts != 0 && self.p.fns[*id].ext.is_some() {
+                    return self.json_text(&args[0]);
+                }
+                let f = self.fn_variant(*id, targs, texts);
+                let a = self.args(args, texts);
                 // Yadro metodidagi panic o'sha fayl emas, chaqirilgan qatorni ko'rsatadi. Faqat satr metodlari panic qiladi.
                 let inside = self.p.core.clone().any(|i| std::ptr::eq(self.f, &self.p.fns[i]));
                 if self.p.core.contains(id) && !inside && args.first().is_some_and(|a| a.ty == Type::Str) {
@@ -1426,7 +1595,7 @@ impl<'a> Gen<'a> {
                 };
                 let f = self.ex(f);
                 let f = if args.iter().any(has_ref) { self.stabilize(f) } else { f };
-                let a = self.args(args);
+                let a = self.args(args, 0);
                 let a: String = a.iter().map(|a| format!(", {a}")).collect();
                 let call = call.unwrap_or_else(|| format!("{}->call", f.c));
                 self.finish(format!("{call}({}{a})", f.c), ty)
@@ -1662,15 +1831,16 @@ impl<'a> Gen<'a> {
     }
 
     /// Chaqiruv argumentlari. `&joy` bor bo'lsa, qolganlari oldindan nusxalanadi.
-    fn args(&mut self, args: &'a [TExpr]) -> Vec<String> {
+    fn args(&mut self, args: &'a [TExpr], texts: u64) -> Vec<String> {
         enum A {
             V(Val),
             P(Place),
         }
         let any = args.iter().any(has_ref);
         let mut vs = Vec::new();
-        for a in args {
+        for (k, a) in args.iter().enumerate() {
             vs.push(match &a.kind {
+                _ if k < 64 && texts >> k & 1 == 1 => A::V(self.json_text(a)),
                 TKind::Ref(p) => A::P(self.prep(p, true)),
                 _ => {
                     let v = self.ex(a);
@@ -1684,6 +1854,74 @@ impl<'a> Gen<'a> {
                 A::P(p) => format!("&{}", self.lvalue(p)),
             })
             .collect()
+    }
+
+    /// Bu parametrda `Json` emas, uning tayyor matni turibdi.
+    fn is_text(&self, i: usize) -> bool {
+        i < 64 && self.texts >> i & 1 == 1
+    }
+
+    /// `Json` ga o'tadigan ifodaning matni: oraliq `Map` va `List` yasalmaydi.
+    fn json_text(&mut self, e: &'a TExpr) -> Val {
+        if let TKind::Local(i) = e.kind {
+            return self.konst(self.local(i), Type::Str);
+        }
+        let b = self.temp("rv_str_new(64)", Type::Str);
+        let mut text = String::new();
+        self.json_put(e, &b.c, &mut text);
+        self.json_flush(&b.c, &mut text);
+        b
+    }
+
+    fn json_flush(&mut self, b: &str, text: &mut String) {
+        if !text.is_empty() {
+            w!(self.out, "rv_put(&{b}, {}, {});", c_str(text.as_bytes()), text.len());
+            text.clear();
+        }
+    }
+
+    /// `text`: hali yozilmagan o'zgarmas bo'lak. Qiymatlar hisoblangan zahoti yoziladi, tartib saqlanadi.
+    fn json_put(&mut self, e: &'a TExpr, b: &str, text: &mut String) {
+        match &e.kind {
+            TKind::Builtin("to_json", x) => return self.json_put(&x[0], b, text),
+            // `Json.map({...})`, literalning o'zi ham shunday keladi.
+            TKind::Variant(_, x) if matches!(e.ty, Type::Enum(i, _) if Some(i) == self.p.json) => {
+                return match x.first() {
+                    Some(x) => self.json_put(x, b, text),
+                    None => text.push_str("null"),
+                };
+            }
+            TKind::Str(s) => return json_quote(text, s),
+            TKind::Int(n) => return text.push_str(&n.to_string()),
+            TKind::Bool(v) => return text.push_str(if *v { "true" } else { "false" }),
+            TKind::List(xs) if xs.len() <= 32 => {
+                text.push('[');
+                for (i, x) in xs.iter().enumerate() {
+                    text.push_str(if i > 0 { "," } else { "" });
+                    self.json_put(x, b, text);
+                }
+                return text.push(']');
+            }
+            TKind::Map(xs) if xs.len() <= 64 => {
+                let keys: HashSet<_> = xs.iter().filter_map(|(k, _)| if let TKind::Str(s) = &k.kind { Some(s) } else { None }).collect();
+                if keys.len() == xs.len() {
+                    text.push('{');
+                    for (i, (k, x)) in xs.iter().enumerate() {
+                        text.push_str(if i > 0 { "," } else { "" });
+                        self.json_put(k, b, text);
+                        text.push(':');
+                        self.json_put(x, b, text);
+                    }
+                    return text.push('}');
+                }
+            }
+            _ => {}
+        }
+        self.json_flush(b, text);
+        let v = self.ex(e);
+        self.no_void(&v.ty);
+        let f = self.op("jsonw", &v.ty);
+        w!(self.out, "{f}(&{b}, {});", v.c);
     }
 
     // ---- O'rnatilgan funksiyalar ----
@@ -1820,6 +2058,16 @@ impl<'a> Gen<'a> {
                 let f = self.op("unjson", &a[0]);
                 let (m, em) = (self.mangle(&ty), self.mangle(&Type::Struct(ERROR, vec![])));
                 format!("{f}({all}, &{t}, &{e}) ? mk_{m}_0({t}) : mk_{m}_1(({em}){{rv_json_err(&{e})}})")
+            }
+            "__read" => {
+                let Type::Enum(OPTION, a) = &ty else { unreachable!() };
+                let (t, ok, input) = (self.fresh(), self.fresh(), self.fresh());
+                let (f, tm) = (self.op("read", &a[0]), self.mangle(&a[0]));
+                w!(self.out, "{} {t};\nJsonIn {input} = json_in({all});\nbool {ok} = {f}(&{input}, &{t});", self.cty(&a[0]));
+                let free = if self.rc(&a[0]) { format!("release_{tm}({t});") } else { String::new() };
+                w!(self.out, "if ({ok} && !json_end(&{input})) {{ {ok} = false; {free} }}");
+                let m = self.mangle(&ty);
+                format!("{ok} ? mk_{m}_0({t}) : mk_{m}_1()")
             }
             "__shape" => {
                 let Type::Enum(OPTION, a) = &recv else { unreachable!() };

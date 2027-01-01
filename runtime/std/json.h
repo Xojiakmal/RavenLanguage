@@ -132,10 +132,23 @@ static bool unjson_str(@J j, RvStr** out, RvJsonErr* e) {
 
 // ---- Yozish ----
 
+// Satrni qochirmasdan olish mumkin bo'lgan boshlang'ich qismi, 8 baytdan. Oxiridagi 7 baytgacha qism tekshirilmaydi.
+static inline int64_t json_plain(const char* p, int64_t n) {
+    const uint64_t one = 0x0101010101010101, top = 0x8080808080808080;
+    int64_t i = 0;
+    for (; i + 8 <= n; i += 8) {
+        uint64_t w;
+        memcpy(&w, p + i, 8);
+        uint64_t q = w ^ one * '"', s = w ^ one * '\\';
+        if (((w - one * 0x20) | (q - one) | (s - one)) & ~w & top) break;
+    }
+    return i;
+}
+
 static void json_write_str(RvStr** b, RvStr* s) {
     rv_putc(b, '"');
     int64_t from = 0;
-    for (int64_t i = 0; i < s->len; i++) {
+    for (int64_t i = json_plain(s->data, s->len); i < s->len; i++) {
         uint8_t c = (uint8_t)s->data[i];
         if (c >= 0x20 && c != '"' && c != '\\') continue;
         rv_put(b, s->data + from, i - from);
@@ -194,6 +207,13 @@ static void json_write(RvStr** b, @J j) {
     }
     }
 }
+static inline void jsonw_int(RvStr** b, int64_t v) { show_int(b, v, false); }
+static inline void jsonw_bool(RvStr** b, bool v) { rv_puts(b, v ? "true" : "false"); }
+static inline void jsonw_str(RvStr** b, RvStr* s) { json_write_str(b, s); }
+static inline void jsonw_float(RvStr** b, double v) {
+    if (isfinite(v)) show_float(b, v, false);
+    else rv_put(b, "null", 4);
+}
 static RvStr* json_encode(@J j) {
     RvStr* b = rv_str_new(64);
     json_write(&b, j);
@@ -201,12 +221,6 @@ static RvStr* json_encode(@J j) {
 }
 
 // ---- O'qish ----
-
-typedef struct {
-    const char *start, *p, *end;
-    const char* msg;
-    int depth;
-} JsonIn;
 
 static bool json_bad(JsonIn* in, const char* msg) {
     if (!in->msg) in->msg = msg;
@@ -251,6 +265,7 @@ static RvStr* json_read_str(JsonIn* in) {
     RvStr* r = NULL;
     for (;;) {
         const char* from = in->p;
+        in->p += json_plain(in->p, in->end - in->p);
         while (in->p < in->end && *in->p != '"' && *in->p != '\\' && (uint8_t)*in->p >= 0x20) in->p++;
         bool last = in->p < in->end && *in->p == '"';
         if (!r && last) return rv_str_of(from, in->p++ - from);
@@ -318,22 +333,34 @@ static bool json_read_num(JsonIn* in, @J* out) {
     // Manfiy tomonda yig'iladi: eng kichik son ham sig'adi.
     for (; p < e && *p >= '0' && *p <= '9'; p++)
         if (fits && (__builtin_mul_overflow(v, 10, &v) || __builtin_sub_overflow(v, *p - '0', &v))) fits = false;
+    int64_t ten = 0;
     if (p < e && *p == '.') {
         whole = false;
         const char* d = ++p;
-        while (p < e && *p >= '0' && *p <= '9') p++;
+        for (; p < e && *p >= '0' && *p <= '9'; p++)
+            if (fits && (__builtin_mul_overflow(v, 10, &v) || __builtin_sub_overflow(v, *p - '0', &v))) fits = false;
         if (p == d) return json_bad(in, "nuqtadan keyin raqam kerak");
+        ten = d - p;
     }
     if (p < e && (*p == 'e' || *p == 'E')) {
         whole = false;
         p++;
+        bool down = p < e && *p == '-';
         if (p < e && (*p == '+' || *p == '-')) p++;
         const char* d = p;
-        while (p < e && *p >= '0' && *p <= '9') p++;
+        int64_t x = 0;
+        for (; p < e && *p >= '0' && *p <= '9'; p++)
+            if (x < 10000) x = x * 10 + (*p - '0');
         if (p == d) return json_bad(in, "daraja raqami kerak");
+        ten += down ? -x : x;
     }
     if (whole && fits && (neg || v != INT64_MIN)) *out = mk_@J_2(neg ? v : -v);
-    else *out = mk_@J_3(strtod(in->p, NULL)); // Matn oxirida doim nol bayt bor.
+    else if (!whole && fits && v >= -((int64_t)1 << 53) && ten >= -22 && ten <= 22) {
+        // Ikkala son ham aniq, shuning uchun bitta amal `strtod` bilan bir xil yaxlitlaydi.
+        double x = (double)-v;
+        x = ten < 0 ? x / rv_tens[-ten] : x * rv_tens[ten];
+        *out = mk_@J_3(neg ? -x : x);
+    } else *out = mk_@J_3(strtod(in->p, NULL)); // Matn oxirida doim nol bayt bor.
     in->p = p;
     return true;
 }
@@ -444,6 +471,93 @@ static bool json_value(JsonIn* in, @J* out) {
     default:
         return json_read_num(in, out);
     }
+}
+
+// ---- To'g'ridan-to'g'ri tipga o'qish (`read_T`) ----
+// Xato matni kerak emas: `false` qaytsa, `json.decode` matnni odatiy yo'l bilan qayta o'qiydi.
+
+typedef struct { const char* s; int64_t n; } JsonKey;
+
+static inline JsonIn json_in(RvStr* text) { return (JsonIn){text->data, text->data, text->data + text->len, NULL, 0}; }
+static bool json_end(JsonIn* in) {
+    json_ws(in);
+    return in->p == in->end;
+}
+static bool json_open(JsonIn* in, char c) {
+    json_ws(in);
+    if (in->p == in->end || *in->p != c || in->depth == JSON_DEPTH) return false;
+    in->p++;
+    in->depth++;
+    return true;
+}
+// 0: yopildi, 1: element bor, -1: xato.
+static inline int json_empty(JsonIn* in, char close) {
+    json_ws(in);
+    if (in->p == in->end || *in->p != close) return 1;
+    in->p++;
+    return 0;
+}
+static inline int json_next(JsonIn* in, char close) {
+    json_ws(in);
+    char c = in->p < in->end ? *in->p++ : 0;
+    return c == ',' ? 1 : c == close ? 0 : -1;
+}
+static inline bool json_colon(JsonIn* in) {
+    json_ws(in);
+    return in->p < in->end && *in->p++ == ':';
+}
+static RvStr* json_map_key(JsonIn* in) {
+    json_ws(in);
+    if (in->p == in->end || *in->p++ != '"') return NULL;
+    RvStr* k = json_read_str(in);
+    if (k && !json_colon(in)) {
+        release_str(k);
+        return NULL;
+    }
+    return k;
+}
+// Qo'shtirnoqli nomning raqami, qidiruv `at` dan boshlanadi. -1: bunday nom yo'q, -2: nom emas yoki ichida qochirish bor.
+static int json_name(JsonIn* in, const JsonKey* names, int count, int at) {
+    json_ws(in);
+    if (in->p == in->end || *in->p != '"') return -2;
+    const char* s = ++in->p;
+    while (in->p < in->end && *in->p != '"') {
+        if (*in->p == '\\' || (uint8_t)*in->p < 0x20) return -2;
+        in->p++;
+    }
+    if (in->p == in->end) return -2;
+    int64_t n = in->p++ - s;
+    for (int i = 0; i < count; i++, at++) {
+        if (at >= count) at = 0;
+        if (names[at].n == n && !memcmp(names[at].s, s, (size_t)n)) return at;
+    }
+    return -1;
+}
+
+static bool read_int(JsonIn* in, int64_t* out) {
+    @J j;
+    json_ws(in);
+    if (in->p == in->end || !json_read_num(in, &j) || j.tag != 2) return false;
+    *out = j.u.v2.f0;
+    return true;
+}
+static bool read_float(JsonIn* in, double* out) {
+    @J j;
+    json_ws(in);
+    if (in->p == in->end || !json_read_num(in, &j)) return false;
+    *out = j.tag == 2 ? (double)j.u.v2.f0 : j.u.v3.f0;
+    return true;
+}
+static bool read_bool(JsonIn* in, bool* out) {
+    json_ws(in);
+    *out = in->p < in->end && *in->p == 't';
+    return json_word(in, *out ? "true" : "false");
+}
+static bool read_str(JsonIn* in, RvStr** out) {
+    json_ws(in);
+    if (in->p == in->end || *in->p != '"') return false;
+    in->p++;
+    return (*out = json_read_str(in)) != NULL;
 }
 
 static @J json_parse(RvStr* text) {

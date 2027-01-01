@@ -10,6 +10,7 @@ mod fmt;
 mod hints;
 mod hoist;
 mod json;
+mod jsontext;
 mod lexer;
 mod lsp;
 mod modules;

@@ -1,0 +1,159 @@
+// Oraliq `Json` siz yozish va o'qish: natija odatiy yo'l bilan bir xil bo'lishi kerak.
+import json
+
+struct Empty {}
+struct Point { x: float, y: float = 0.5 }
+struct Node { name: str, kids: List[Node] = [], at: Option[Point] }
+struct Big {
+    f0: int = 0
+    f1: int = 1
+    f2: int = 2
+    f3: int = 3
+    f4: int = 4
+    f5: int = 5
+    f6: int = 6
+    f7: int = 7
+    f8: int = 8
+    f9: int = 9
+    f10: int = 10
+    f11: int = 11
+    f12: int = 12
+    f13: int = 13
+    f14: int = 14
+    f15: int = 15
+    f16: int = 16
+    f17: int = 17
+    f18: int = 18
+    f19: int = 19
+    f20: int = 20
+    f21: int = 21
+    f22: int = 22
+    f23: int = 23
+    f24: int = 24
+    f25: int = 25
+    f26: int = 26
+    f27: int = 27
+    f28: int = 28
+    f29: int = 29
+    f30: int = 30
+    f31: int = 31
+    f32: int = 32
+    f33: int = 33
+    f34: int = 34
+    f35: int = 35
+    f36: int = 36
+    f37: int = 37
+    f38: int = 38
+    f39: int = 39
+    f40: int = 40
+    f41: int = 41
+    f42: int = 42
+    f43: int = 43
+    f44: int = 44
+    f45: int = 45
+    f46: int = 46
+    f47: int = 47
+    f48: int = 48
+    f49: int = 49
+    f50: int = 50
+    f51: int = 51
+    f52: int = 52
+    f53: int = 53
+    f54: int = 54
+    f55: int = 55
+    f56: int = 56
+    f57: int = 57
+    f58: int = 58
+    f59: int = 59
+    f60: int = 60
+    f61: int = 61
+    f62: int = 62
+    f63: int = 63
+    f64: int = 64
+    f65: int = 65
+    f66: int = 66
+    f67: int = 67
+    f68: int = 68
+    f69: int = 69
+}
+
+// `j` faqat matnga aylantiriladi, shuning uchun tayyor matn keladi.
+fn send(head: str, j: json.Json) { print(head, json.encode(j)) }
+fn twice(j: json.Json) -> str { return json.encode(j) + json.encode(j) }
+fn pass(n: int, j: json.Json) -> str { return if n == 0 { json.encode(j) } else { pass(n - 1, j) } }
+
+// Bularga qiymatning o'zi kerak.
+fn look(j: json.Json) -> str {
+    match j {
+        map(m) => return "{m.len} " + json.encode(j)
+        _ => return json.encode(j)
+    }
+}
+fn nest(j: json.Json) -> str { return json.encode({"ichida": j}) }
+fn late(j: json.Json) -> fn() -> str { return fn() => json.encode(j) }
+fn work(j: json.Json, out: Channel[str]) { out.send(json.encode(j)) }
+
+fn step(inout log: List[int], n: int) -> int {
+    log.push(n)
+    return n * log.len
+}
+
+fn fails() -> Result[int] { return err("to'xtadi") }
+fn early() -> Result[str] { return ok(json.encode({"a": "bo'shatiladi", "b": fails()?})) }
+
+fn show[T: Json](r: Result[T]) {
+    match r {
+        ok(v) => print(json.encode(v))
+        err(e) => print("xato:", e.message)
+    }
+}
+
+fn deep(n: int) -> str { return "[".repeat(n) + "]".repeat(n) }
+
+fn main() -> Result[void] {
+    let p = Point(x: 1.0, y: -0.0)
+    let tree = Node(name: "a\"\\\n\t\u{1}é", kids: [Node(name: "b", at: some(p)), Node(name: "", at: none)], at: none)
+    send("daraxt", tree)
+    send("lug'at", {"k": [1, 2], "e": {}, "l": [], "n": none, "s": "\u{1f}\"", "f": 1e300 * 1e10})
+    print(twice({"a": tree.kids[1]}))
+    print(pass(3, [1.5, 2.0]))
+    print(pass(2, "matn"), pass(0, 5), pass(1, true))
+    print(look({"a": 1, "b": p}))
+    print(nest(p), nest({"c": 1}))
+    print(late({"d": p})())
+    let out: Channel[str] = channel(1)
+    spawn work({"oqim": tree}, out)
+    print(out.recv().or_else(""))
+    print(json.encode(Empty()), json.encode(json.Json.null), json.encode(json.Json.list([1, "a"])))
+
+    // Chapdan o'ngga, har biri bir marta. Takror kalitda oxirgisi qoladi.
+    var log: List[int] = []
+    print(json.encode({"a": step(&log, 3), "b": [step(&log, 2), step(&log, 1)]}), log)
+    print(json.encode({"a": 1, "a": 2}))
+    let key = "a"
+    print(json.encode({key: 1, "a": 3}))
+    match early() {
+        ok(s) => print(s)
+        err(e) => print(e.message, json.encode(e))
+    }
+
+    let n: Result[Node] = json.decode(" \{\"kids\" : [ \{\"name\":\"x\"\} ] , \"begona\":[\{\}], \"name\":\"\\u0041\"\} ")
+    show(n)
+    let b: Result[Big] = json.decode("\{\"f69\": -1\}")
+    print((b?).f69, (b?).f68)
+    let pt: Result[Point] = json.decode("\{\"x\": 3\}")
+    show(pt)
+    for t in ["\{\"y\": 1\}", "\{\"x\": \"1\"\}", "\{\"x\": 1,\}", "\{\"x\": 1\} 2", "\{\"x\": 1, \"x\": 2\}", "\{\"\\u0078\": 4\}", "", "[1]"] {
+        let r: Result[Point] = json.decode(t)
+        show(r)
+    }
+    let m: Result[Map[str, int]] = json.decode("\{\"b\": 1, \"a\": 2, \"b\": 3\}")
+    show(m)
+    for i in [512, 513] {
+        let d: Result[json.Json] = json.decode(deep(i))
+        print(i, d.is_ok())
+    }
+    let fs: Result[List[float]] = json.decode("[0.1, -0.0, 1e22, 1e23, 123456789012345.6, 9007199254740993.0, 5e-324, 1e-7, 4.35, 100, 1.50]")
+    show(fs)
+    return ok()
+}

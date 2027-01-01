@@ -23,5 +23,6 @@
 - `fuzz/loops.py [nechta] [urug']`: xuddi shunday, lekin ro'yxatli sikllar uchun: umumiy nusxalar, chegaradan chiqish, `inout`. `SAN=0` sanitizersiz `-O2` da ishlatadi. `hoist.rs` yoki sikl kodi o'zgarganda ishga tushiring.
 - `fuzz/typed.py [nechta] [urug']`: har dasturda tasodifiy struct, enum va generiklar; `match`, `?`, kanal, `spawn`, float, Unicode, hisoblash tartibi va panic matni ichki interpretator bilan solishtiriladi. `nechta` 0 bo'lsa, dasturni chop etadi. `emit_c.rs` yoki runtime o'zgarganda ishga tushiring.
 - `fuzz/regex.py [nechta] [urug']`: tasodifiy naqsh va matnlar Python `re` bilan solishtiriladi. `regex.h` o'zgarganda ishga tushiring.
+- `fuzz/jsontext.py [nechta] [urug']`: struct'ni to'g'ridan-to'g'ri JSON'ga yozish va o'qish oraliq `Json` li yo'l va Python bilan solishtiriladi. `json.h`, `jsontext.rs` yoki `show_float` o'zgarganda ishga tushiring.
 
 `run/*.out` fayllari har dasturning Python'dagi alohida nusxasi bilan hisoblangan; `semantics.out` va `loop_*.out` qo'lda tekshirilgan.

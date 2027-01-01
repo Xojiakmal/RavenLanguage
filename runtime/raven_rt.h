@@ -543,6 +543,9 @@ static void show_int(RvStr** b, int64_t v, bool quoted) {
 
 static void show_bool(RvStr** b, bool v, bool quoted) { rv_puts(b, v ? "true" : "false"); }
 
+// Aniq ifodalanadigan 10 ning darajalari.
+static const double rv_tens[] = {1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15, 1e16, 1e17, 1e18, 1e19, 1e20, 1e21, 1e22};
+
 // Eng qisqa, qayta o'qilganda aynan shu qiymatni beradigan yozuv (Python `repr` kabi).
 static void show_float(RvStr** b, double v, bool quoted) {
     if (isnan(v)) {
@@ -563,6 +566,20 @@ static void show_float(RvStr** b, double v, bool quoted) {
         return;
     }
     char t[64], digits[32];
+    int ex, n = 0;
+    // Ko'p uchraydigan qisqa o'nlik son: m / 10^k aynan `v` bo'lsa, 15 xonadan oshmagan yagona yozuv shu.
+    for (int k = 1; k <= 18; k++) {
+        double m = nearbyint(fabs(v) * rv_tens[k]);
+        if (m >= 1e15) break;
+        if (m / rv_tens[k] != fabs(v)) continue;
+        int64_t u = (int64_t)m;
+        char* q = t + 24;
+        for (; u; u /= 10) *--q = (char)('0' + u % 10);
+        n = (int)(t + 24 - q);
+        memcpy(digits, q, (size_t)n);
+        ex = n - 1 - k;
+        goto layout;
+    }
     // Juda kichik (denormal) sonlarda 15 raqam ortiqcha bo'lishi mumkin.
     int p = fabs(v) < 1e-300 ? 1 : 15;
     for (; p <= 17; p++) {
@@ -589,9 +606,10 @@ static void show_float(RvStr** b, double v, bool quoted) {
         }
     }
     char* e = strchr(t, 'e');
-    int ex = atoi(e + 1), n = 0;
+    ex = atoi(e + 1);
     for (char* q = t; q < e; q++)
         if (*q >= '0' && *q <= '9') digits[n++] = *q;
+layout:
     while (n > 1 && digits[n - 1] == '0') n--;
     if (v < 0) rv_putc(b, '-');
     if (ex < -4 || ex >= 16) {
@@ -745,6 +763,12 @@ static RvStr* rv_error(void) {
 typedef struct {
     RvStr *path, *msg;
 } RvJsonErr;
+// O'qilayotgan JSON matni.
+typedef struct {
+    const char *start, *p, *end;
+    const char* msg;
+    int depth;
+} JsonIn;
 
 // ---- Ishga tushirish ----
 

@@ -29,7 +29,12 @@ fn encode(j: Json) -> str { return _encode(j) }
 
 // Matndan to'g'ridan-to'g'ri kerakli tipga: `let u: User = json.decode(text)?`.
 fn decode[T: Json](text: str) -> Result[T] {
-    return __unjson(parse(text)?)
+    // Tez yo'l oraliq `Json` yasamaydi. Biror narsa mos kelmasa, xatoni aniq aytadigan odatiy yo'l ishlaydi.
+    let fast: Option[T] = __read(text)
+    match fast {
+        some(v) => return ok(v)
+        none => return __unjson(parse(text)?)
+    }
 }
 
 // Qiymatni kerakli tipga aylantiradi: `let u: User = j.to()?`.
