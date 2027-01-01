@@ -7,6 +7,7 @@ id=$$
 trap 'docker rm -f raven-pg-$id raven-my-$id raven-maria-$id >/dev/null 2>&1; rm -rf "$tmp"' EXIT
 trap 'exit 1' INT TERM
 compiler/target/release/raven build tests/run/std_sql.rv -o "$tmp/sinov" || exit 1
+compiler/target/release/raven build tests/listen.rv -o "$tmp/listen" || exit 1
 
 # nom, obraz, ichki port, manzil (PORT almashtiriladi), docker sozlamalari
 one() {
@@ -22,6 +23,10 @@ one() {
         SQL_URL=$(echo "$url" | sed "s/PORT/$host/") "$tmp/sinov" >"$tmp/$name" 2>&1
         if [ "$(tail -n 1 "$tmp/$name")" = tamom ]; then good=$((good + 1)); else good=0; fi
     done
+    if [ "$name" = pg ]; then
+        SQL_URL=$(echo "$url" | sed "s/PORT/$host/") "$tmp/listen" >"$tmp/heard" 2>&1
+        diff tests/listen.out "$tmp/heard" || { echo "listen: FARQ BOR"; return 1; }
+    fi
     if diff tests/run/std_sql.out "$tmp/$name"; then echo "$name: o'tdi"; else echo "$name: FARQ BOR" && return 1; fi
 }
 

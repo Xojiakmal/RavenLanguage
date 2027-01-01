@@ -1,0 +1,7 @@
+some("some(\"salom\") true;some(\"\") true;some(\"ў'x\") true; err(Error(message: \"sql: tinglovchi yopilgan\"))")
+true true
+ok(none) true
+ok(none)
+true
+err(Error(message: "postgres: tinglovchi ulanishi uzildi")) true
+err(Error(message: "sql: baza yopilgan"))

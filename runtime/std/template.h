@@ -18,7 +18,7 @@ typedef struct TpFile TpFile;
 typedef struct TpNode TpNode;
 typedef struct TpExpr TpExpr;
 
-enum { TP_LIT, TP_NAME, TP_FIELD, TP_NOT, TP_AND, TP_OR, TP_EQ, TP_NE, TP_LT, TP_LE, TP_GT, TP_GE };
+enum { TP_LIT, TP_NAME, TP_FIELD, TP_NOT, TP_AND, TP_OR, TP_EQ, TP_NE, TP_LT, TP_LE, TP_GT, TP_GE, TP_ASSET };
 struct TpExpr {
     uint8_t op;
     int line;
@@ -68,6 +68,8 @@ typedef struct TpSet {
 } TpSet;
 
 static TpSet* tp_set;
+// Statik fayl manzili, `web.h` beradi. Topilmasa NULL, sababi `*why` da. Qiymat oqimlarga umumiy: hisoblagichiga tegilmaydi.
+static RvStr* (*tp_asset)(RvStr* path, const char** why);
 static bool tp_watch;
 static pthread_rwlock_t tp_lock = PTHREAD_RWLOCK_INITIALIZER;
 
@@ -346,6 +348,12 @@ static TpExpr* tp_unary(TpIn* in) {
     if (tp_word(in, "false")) return tp_lit(in, mk_@J_1(false));
     if (tp_word(in, "null")) return tp_lit(in, mk_@J_0());
     RvStr* k = tp_name(in, "nom, satr yoki son");
+    if (tp_eq_word(k->data, (size_t)k->len, "asset") && tp_is(in, "(")) {
+        TpExpr* e = tp_op(in, TP_ASSET, NULL, NULL);
+        e->a = tp_expr(in);
+        if (!tp_is(in, ")")) tp_want(in, "`)`");
+        return e;
+    }
     TpExpr* e = tp_op(in, TP_NAME, NULL, NULL);
     e->key = k;
     while (tp_is(in, ".")) {
@@ -1408,6 +1416,15 @@ static @J tp_eval(TpRun* r, TpExpr* e, bool strict) {
         if (v) return *v;
         if (strict) tp_missing(r, e, in);
         return mk_@J_0();
+    }
+    case TP_ASSET: {
+        @J p = tp_eval(r, e->a, true);
+        if (p.tag != 4) tp_err(&r->at, r->file, e->line, "`asset` ga fayl manzili (satr) beriladi, %s emas", tp_types[p.tag]);
+        const char* why = "statik papka yo'q: avval `app.static` ni chaqiring";
+        RvStr* (*find)(RvStr*, const char**) = __atomic_load_n(&tp_asset, __ATOMIC_RELAXED);
+        RvStr* url = find ? find(p.u.v4.f0, &why) : NULL;
+        if (!url) tp_err(&r->at, r->file, e->line, "`asset(\"%.60s\")`: %s", p.u.v4.f0->data, why);
+        return mk_@J_4(url);
     }
     case TP_NOT: return mk_@J_1(!tp_truth(tp_eval(r, e->a, false)));
     case TP_AND:

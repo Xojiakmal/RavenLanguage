@@ -169,3 +169,9 @@ f()
 <svg><title><b title="{{ x }}"></title></svg>
 ----
 <svg>{% if x %}</svg>{% end %}<script type="application/json"><!-- {{ x }}</script>
+----
+{{ asset("a" }}
+----
+{{ asset() }}
+----
+{{ asset("a").b }}

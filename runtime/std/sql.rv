@@ -23,6 +23,10 @@ extern "Raven" "raven/sql.h" {
     fn _seen_error(i: int) -> str
     fn _seen_ms(i: int) -> float
     fn _total(what: int) -> float
+    fn _listen(id: int, name: str) -> int
+    fn _unlisten(id: int) -> void
+    fn _hear(id: int, seconds: float) -> bool
+    fn _heard() -> str
 }
 
 // `Error.code` uchala bazada bir xil.
@@ -117,3 +121,19 @@ fn seen() -> List[Seen] {
 struct Stats { queries: int, errors: int, ms: float }
 
 fn stats() -> Stats { return Stats(queries: int(_total(0)), errors: int(_total(1)), ms: _total(2) / 1000000.0) }
+
+// ---- Xabarnoma ----
+
+// PostgreSQL `listen` ulanishi. Bitta oqimda ishlatiladi.
+struct Listener { _id: int }
+
+// Kanalni tinglaydi, xabar `select pg_notify('kanal', 'matn')` bilan yuboriladi va `commit` dan keyin keladi. Faqat PostgreSQL.
+fn Db.listen(self, channel: str) -> Result[Listener] { return _check(Listener(_id: _listen(self._id, channel))) }
+
+// Navbatdagi xabar. `seconds` ichida kelmasa `none`. Xato ulanish uzilganini bildiradi: yopib, qayta `listen` qiling.
+fn Listener.next(self, seconds: float) -> Result[Option[str]] {
+    let got = _check(_hear(self._id, seconds))?
+    return ok(if got { some(_heard()) } else { none })
+}
+
+fn Listener.close(self) { _unlisten(self._id) }

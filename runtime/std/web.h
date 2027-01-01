@@ -268,6 +268,7 @@ static bool web_options(int64_t id, bool log_json, bool metrics, bool gzip, RvSt
     return true;
 }
 
+static RvStr* web_asset_find(RvStr* path, const char** why);
 static int64_t web_dir(int64_t id, RvStr* path) {
     WebApp* a = web_app_of(id);
     if (web_running(a)) return -1;
@@ -278,6 +279,7 @@ static int64_t web_dir(int64_t id, RvStr* path) {
     }
     a->dirs = rv_realloc(a->dirs, (size_t)(a->ndirs + 1) * sizeof(int));
     a->dirs[a->ndirs] = fd;
+    __atomic_store_n(&tp_asset, web_asset_find, __ATOMIC_RELAXED);
     return a->ndirs++;
 }
 
@@ -1436,6 +1438,154 @@ static int64_t web_static_file(void) {
     return web_cur.open = web_hold_file(f, name);
 }
 
+// ---- Statik fayl manzili ----
+// `/app.css?v=xesh`: mazmun o'zgarsa manzil ham o'zgaradi, shuning uchun brauzer faylni qayta so'ramaydi.
+
+#define WEB_HASHES 1024
+#define WEB_ASSET_MAX (64 << 20)
+typedef struct {
+    dev_t dev;
+    ino_t ino;
+    off_t size;
+    struct timespec at;
+    char hex[17];
+} WebHash;
+typedef struct WebAsset {
+    struct WebAsset* next;
+    WebApp* app;
+    RvStr *path, *url;
+    time_t seen;
+} WebAsset;
+static WebHash web_hashes[WEB_HASHES];
+static WebAsset* web_assets[256];
+static pthread_mutex_t web_asset_mu = PTHREAD_MUTEX_INITIALIZER;
+
+// Ochiq fayl mazmunining xeshi. Fayl o'zgarmagan bo'lsa, qayta o'qilmaydi.
+static bool web_hash(int fd, struct stat* s, char hex[17]) {
+    WebHash* f = &web_hashes[(uint64_t)s->st_ino % WEB_HASHES];
+    rv_guard.hold++;
+    pthread_mutex_lock(&web_asset_mu);
+    bool same = f->hex[0] && f->dev == s->st_dev && f->ino == s->st_ino && f->size == s->st_size && f->at.tv_sec == s->st_mtim.tv_sec && f->at.tv_nsec == s->st_mtim.tv_nsec;
+    if (same) memcpy(hex, f->hex, 17);
+    pthread_mutex_unlock(&web_asset_mu);
+    rv_guard.hold--;
+    if (same) return true;
+    if (s->st_size > WEB_ASSET_MAX) return false;
+    CrSha c;
+    cr_sha_init(&c);
+    char b[16384];
+    off_t at = 0;
+    for (ssize_t k; at < s->st_size && (k = pread(fd, b, sizeof b, at)) > 0; at += k) cr_sha_add(&c, b, (size_t)k);
+    if (at != s->st_size) return false;
+    uint8_t h[32];
+    cr_sha_end(&c, h);
+    for (int i = 0; i < 8; i++) snprintf(hex + 2 * i, 3, "%02x", h[i]);
+    rv_guard.hold++;
+    pthread_mutex_lock(&web_asset_mu);
+    *f = (WebHash){.dev = s->st_dev, .ino = s->st_ino, .size = s->st_size, .at = s->st_mtim};
+    memcpy(f->hex, hex, 17);
+    pthread_mutex_unlock(&web_asset_mu);
+    rv_guard.hold--;
+    return true;
+}
+
+// Manzil qaysi statik papkaga tushsa, o'shandagi faylni ochadi: eng uzun `prefix` ustun.
+static int web_asset_open(WebApp* a, RvStr* path) {
+    size_t most = 0;
+    int dir = -1;
+    for (int i = 0; i < a->nroutes; i++) {
+        WebRoute* r = a->routes[i];
+        if (r->kind != WEB_STATIC) continue;
+        size_t n = (size_t)(strrchr(r->text, '*') - r->text);
+        if (n > most && (size_t)path->len > n && !memcmp(path->data, r->text, n)) most = n, dir = a->dirs[r->at];
+    }
+    if (dir < 0 || memchr(path->data, 0, (size_t)path->len)) return -1;
+    int fd = dir;
+    for (const char *p = path->data + most, *q; p; p = q) {
+        q = strchr(p, '/');
+        size_t n = q ? (size_t)(q - p) : strlen(p);
+        char name[256];
+        if (!n || n >= sizeof name) n = 0;
+        memcpy(name, p, n);
+        name[n] = 0;
+        int next = n && (name[0] != '.' || !strcmp(name, ".well-known")) && !strchr(name, '\\') ? web_step(fd, name, !q) : -1;
+        if (fd != dir) close(fd);
+        if (next < 0) return -1;
+        fd = next;
+        if (q) q++;
+    }
+    return fd;
+}
+
+static RvStr* web_escape(RvStr* s);
+// Qaytgan satr hech qachon o'chmaydi va oqimlarga umumiy. Eskisi fayl o'zgargandagina qoladi.
+static RvStr* web_asset_find(RvStr* path, const char** why) {
+    WebApp* a = web_cur.app;
+    if (!a) {
+        web_lock();
+        for (int64_t i = web_napps; i-- > 0 && !a;)
+            if (web_apps[i]->ndirs) a = web_apps[i];
+        web_unlock();
+    }
+    if (!a || !a->ndirs) return NULL;
+    *why = "bunday fayl yo'q";
+    uint64_t h = 1469598103934665603u;
+    for (int64_t i = 0; i < path->len; i++) h = (h ^ (uint8_t)path->data[i]) * 1099511628211u;
+    WebAsset** box = &web_assets[(h ^ h >> 32) % 256];
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC_COARSE, &now);
+    RvStr* url = NULL;
+    rv_guard.hold++;
+    pthread_mutex_lock(&web_asset_mu);
+    WebAsset* e = *box;
+    while (e && (e->app != a || !eq_str(e->path, path))) e = e->next;
+    // Ishlab chiqishda har safar, serverda soniyasiga bir marta tekshiriladi.
+    if (e && !a->dev && e->seen == now.tv_sec) url = e->url;
+    pthread_mutex_unlock(&web_asset_mu);
+    rv_guard.hold--;
+    if (url) return url;
+    int fd = web_asset_open(a, path);
+    struct stat s;
+    char hex[17];
+    if (fd < 0) return NULL;
+    bool ok = fstat(fd, &s) == 0 && S_ISREG(s.st_mode);
+    if (ok && !web_hash(fd, &s, hex)) ok = false, *why = s.st_size > WEB_ASSET_MAX ? "fayl 64 MB dan katta" : "fayl o'qilmadi";
+    close(fd);
+    if (!ok) return NULL;
+    RvStr* to = web_escape(path);
+    rv_puts(&to, "?v=");
+    rv_puts(&to, hex);
+    rv_guard.hold++;
+    pthread_mutex_lock(&web_asset_mu);
+    // Shu orada boshqa oqim qo'shgan bo'lishi mumkin. Eski yozuv ro'yxatda qoladi, yangisi oldida turadi.
+    for (e = *box; e && (e->app != a || !eq_str(e->path, path));) e = e->next;
+    if (e && eq_str(e->url, to)) release_str(to);
+    else {
+        e = rv_alloc(sizeof *e);
+        *e = (WebAsset){.next = *box, .app = a, .path = rv_str_of(path->data, path->len), .url = to};
+        *box = e;
+    }
+    e->seen = now.tv_sec;
+    url = e->url;
+    pthread_mutex_unlock(&web_asset_mu);
+    rv_guard.hold--;
+    return url;
+}
+static RvStr* web_asset(RvStr* path) {
+    const char* why = "statik papka yo'q: avval `app.static` ni chaqiring";
+    RvStr* url = web_asset_find(path, &why);
+    if (url) return rv_str_of(url->data, url->len);
+    rv_fail(path->len ? path->data : "asset", why);
+    return RV_EMPTY;
+}
+
+// So'rovdagi `?v=` ochilgan faylning hozirgi mazmuniga mosmi.
+static bool web_asset_fresh(void) {
+    char hex[17];
+    RvStr* q = web_cur.query;
+    return web_cur.open && q->len == 18 && !memcmp(q->data, "v=", 2) && web_hash(web_cur.file - 1, &web_cur.st, hex) && !memcmp(q->data + 2, hex, 16);
+}
+
 // `web.file` yo'li: `..` bilan papkadan chiqib bo'lmaydi.
 static bool web_safe_path(RvStr* path) {
     if (path->len == 0 || memchr(path->data, 0, (size_t)path->len)) return false;
@@ -1767,6 +1917,10 @@ static void web_send_file(int64_t status) {
                 gz_type(web_cur.mime);
     GzData* z = pack && !web_find("range") && web_gzip_ok() ? gz_file(web_cur.file - 1, &web_cur.st) : NULL;
     if (pack) web_puts("Vary: Accept-Encoding\r\n");
+    if (status == 200 && !(web_cur.set & WEB_S_CACHE) && web_asset_fresh()) {
+        web_puts("Cache-Control: public, max-age=31536000, immutable\r\n");
+        web_cur.set |= WEB_S_CACHE;
+    }
     size_t nt = (size_t)snprintf(tag, sizeof tag, "\"%llx%09lx-%llx%s\"", (unsigned long long)web_cur.st.st_mtim.tv_sec, web_cur.st.st_mtim.tv_nsec, (unsigned long long)size, z ? "-gz" : "");
     bool get = !strcmp(web_cur.method->data, "GET");
     bool plain = status == 200 && !(web_cur.set & WEB_S_ETAG) && (get || !strcmp(web_cur.method->data, "HEAD"));

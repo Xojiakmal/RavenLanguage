@@ -42,11 +42,13 @@ static struct {
     char* (*cmdTuples)(void*);
     char* (*cmdStatus)(void*);
     void (*(*setNoticeReceiver)(void*, void (*)(void*, const void*), void*))(void*, const void*);
+    void* (*notifies)(void*);
+    void (*freemem)(void*);
 } pg;
 static const char* const pg_names[] = {
     "connectdbParams", "finish", "status", "transactionStatus", "socket", "consumeInput", "errorMessage", "exec", "prepare",
     "execPrepared", "resultStatus", "resultErrorField", "clear", "ntuples", "nfields", "fname", "ftype", "getvalue",
-    "getlength", "getisnull", "cmdTuples", "cmdStatus", "setNoticeReceiver",
+    "getlength", "getisnull", "cmdTuples", "cmdStatus", "setNoticeReceiver", "notifies", "freemem",
 };
 
 // libmariadb tuzilmalari (mariadb_stmt.h, mysql.h). Bu joylashuv `libmariadb.so.3` da o'zgarmaydi.
@@ -1441,3 +1443,104 @@ static void sql_end(int64_t id, bool inner, bool keep) {
     sql_give(p, c, m);
 }
 static void sql_rows(bool on) { json_row = on; }
+
+// ---- Xabarnoma ----
+// PostgreSQL `listen`: puldan tashqari alohida ulanish, chunki u band turadi.
+
+typedef struct {
+    char* relname;
+    int be_pid;
+    char* extra;
+} PgNote;
+static void** sql_ears;
+static int64_t sql_nears;
+
+static int64_t sql_listen(int64_t id, RvStr* name) {
+    SqlPool* p = sql_pool(id);
+    SqlPool own = {.kind = SQL_PG};
+    if (p) {
+        rv_guard.hold++;
+        pthread_mutex_lock(&p->mu);
+        own.kind = p->kind;
+        if (p->open && p->gen == id >> 20) own.url = strdup(p->url);
+        pthread_mutex_unlock(&p->mu);
+        rv_guard.hold--;
+    }
+    bool ok = name->len > 0 && name->len < 64;
+    for (int64_t i = 0; i < name->len; i++) ok &= name->data[i] == '_' || (isascii(name->data[i]) && isalnum((uint8_t)name->data[i]));
+    const char* why = !own.url ? "baza yopilgan" : own.kind != SQL_PG ? "`listen` faqat PostgreSQL'da bor" : !ok ? "kanal nomi harf, son va `_` dan, 63 belgigacha" : NULL;
+    if (why) {
+        rv_fail("sql", why);
+        free(own.url);
+        return 0;
+    }
+    void* h = pg_connect(&own);
+    free(own.url);
+    if (!h) return 0;
+    char q[80];
+    snprintf(q, sizeof q, "listen \"%s\"", name->data);
+    void* r = pg.exec(h, q);
+    ok = r && pg.resultStatus(r) == 1;
+    if (!ok) rv_fail("postgres", "kanalga ulanib bo'lmadi");
+    if (r) pg.clear(r);
+    if (!ok) {
+        pg.finish(h);
+        return 0;
+    }
+    rv_guard.hold++;
+    pthread_mutex_lock(&sql_mu);
+    int64_t i = 0;
+    while (i < sql_nears && sql_ears[i]) i++;
+    if (i == sql_nears) sql_ears = rv_realloc(sql_ears, (size_t)++sql_nears * sizeof *sql_ears);
+    sql_ears[i] = h;
+    pthread_mutex_unlock(&sql_mu);
+    rv_guard.hold--;
+    return i + 1;
+}
+// Yopilsa, ulanish ro'yxatdan olinadi.
+static void* sql_ear(int64_t id, bool take) {
+    pthread_mutex_lock(&sql_mu);
+    void* h = id > 0 && id <= sql_nears ? sql_ears[id - 1] : NULL;
+    if (h && take) sql_ears[id - 1] = NULL;
+    pthread_mutex_unlock(&sql_mu);
+    return h;
+}
+static void sql_unlisten(int64_t id) {
+    void* h = sql_ear(id, true);
+    if (h) pg.finish(h);
+}
+static _Thread_local RvStr* sql_ear_text;
+// Xabar kelsa `true`, matni `sql_heard` da. Vaqt tugasa yoki dasturga signal kelsa `false`.
+static bool sql_hear(int64_t id, double seconds) {
+    void* h = sql_ear(id, false);
+    if (!h) {
+        rv_fail("sql", "tinglovchi yopilgan");
+        return false;
+    }
+    struct timespec a, b;
+    clock_gettime(CLOCK_MONOTONIC, &a);
+    double ms = seconds > 0 ? (seconds < 86400 ? seconds : 86400) * 1000 : 0;
+    for (;;) {
+        bool live = pg.consumeInput(h) && pg.status(h) == 0;
+        PgNote* n = pg.notifies(h);
+        if (n) {
+            sql_ear_text = rv_from_bytes(n->extra, (int64_t)strlen(n->extra));
+            pg.freemem(n);
+            return true;
+        }
+        if (!live) {
+            rv_fail("postgres", "tinglovchi ulanishi uzildi");
+            return false;
+        }
+        clock_gettime(CLOCK_MONOTONIC, &b);
+        double left = ms - ((double)(b.tv_sec - a.tv_sec) * 1e3 + (double)(b.tv_nsec - a.tv_nsec) / 1e6);
+        if (left <= 0) return false;
+        struct pollfd f = {.fd = pg.socket(h), .events = POLLIN};
+        if (poll(&f, 1, (int)left + 1) < 0) return false;
+    }
+}
+static RvStr* sql_heard(void) {
+    RvStr* s = sql_ear_text;
+    sql_ear_text = NULL;
+    return s ? s : RV_EMPTY;
+}

@@ -24,3 +24,9 @@
 {% if yoq < 1 %}{% end %}
 ----
 {% for k, v in note %}{{ m }}{% end %}
+----
+{{ asset("/s/a.css") }}
+----
+{{ asset(note) }}
+----
+{{ asset(yoq) }}

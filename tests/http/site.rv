@@ -10,6 +10,13 @@ struct NewNote { text: str, done: bool, tags: List[str], n: Option[int] }
 
 fn page(r: web.Req, s: St) -> Result[web.Reply] { return web.page(200, "p.html", {"x": "<b>"}) }
 
+struct Which { x: str }
+
+fn asset(r: web.Req, s: St) -> Result[web.Reply] {
+    let w: Which = r.args()?
+    return web.page(200, "asset.html", {"x": w.x})
+}
+
 struct Page { page: int, q: Option[str] }
 
 fn home(r: web.Req, s: St) -> Result[web.Reply] { return web.html(200, "<h1>salom</h1>") }
@@ -157,6 +164,7 @@ fn main() -> Result[void] {
     app.post("/logout", logout)
     app.get("/me", me)
     app.static("/s", "public")?
+    app.get("/asset", asset)
     app.max_sockets = 40
     app.ws("/live/:room", live)
     app.ws("/admin/live/:room", live)

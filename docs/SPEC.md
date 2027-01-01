@@ -306,6 +306,7 @@ let users: List[User] = db.select("select id, name from users where id > ?", [0]
 - Ulanishlar UTF-8 va UTC vaqtda. SQLite'da `foreign_keys` yoqilgan, o'qish parallel, yozish navbat bilan; `:memory:` bitta ulanishda ishlaydi.
 - Ochiq tranzaksiya uni boshlagan oqimniki, oqim uni yopmay tugasa, bekor bo'ladi. MySQL'da `create table` kabi gaplar tranzaksiyani o'zi saqlab yopadi, bunday `tx` xato qaytaradi.
 - Kuzatuv: `sql.watch(ms)` shu oqimdagi so'rovlarni yoza boshlaydi (`ms` dan sekinlari va xatolari, 1000 tagacha), `sql.seen() -> List[Seen]` ularni qaytarib, yozishni to'xtatadi. `Seen`: `sql ms error`, qiymatlar yozilmaydi. `sql.stats() -> Stats`: butun dasturdagi `queries errors ms`.
+- PostgreSQL xabarnomasi: `db.listen("kanal") -> Result[Listener]` puldan tashqari alohida ulanish ochadi. `l.next(soniya) -> Result[Option[str]]` `pg_notify('kanal', 'matn')` xabarini kutadi: kelmasa `none`, ulanish uzilsa xato, unda `l.close()` qilib qayta ulaning.
 - `"nom"` uchala bazada ham jadval yoki ustun nomi, satr esa `'...'` bilan yoziladi (MySQL ulanishlarida `ANSI_QUOTES` yoqiladi).
 
 ### 9.9. `crypto`
@@ -402,7 +403,8 @@ fn report(r: web.Req, s: State) -> Result[web.Reply] {
 
 - Qiymat joyiga qarab ekranlanadi: matn, atribut, manzil (`javascript:` va `data:` o'rniga `#`, SVG `<animate>` va `<set>` ning `to`, `from`, `by` atributlari ham), CSS, `application/json`. `{{ x | raw }}` ekranlamaydi, faqat tayyor HTML uchun.
 - Boshqa `<script>` va `<style>` ichida, `on*` atributlarda va qo'shtirnoqsiz atributda `{{ }}` xato.
-- Ifoda: nom, `.maydon`, satr, son, `true false null`, `not and or`, solishtirish. Arifmetika yo'q. Yolg'on: `0`, `""`, bo'sh ro'yxat va lug'at, `null`, yo'q nom. `{{ }}` da yo'q nom xato.
+- `{{ asset("/static/app.css") }}`: statik faylning mazmuniga bog'langan manzili, `/static/app.css?v=1f0c...`. Kodda `web.asset(manzil) -> Result[str]`. Shu `v` bilan so'ralsa, brauzer faylni bir yil qayta so'ramaydi; fayl o'zgarsa, manzil ham o'zgaradi.
+- Ifoda: nom, `.maydon`, `asset(...)`, satr, son, `true false null`, `not and or`, solishtirish. Arifmetika yo'q. Yolg'on: `0`, `""`, bo'sh ro'yxat va lug'at, `null`, yo'q nom. `{{ }}` da yo'q nom xato.
 
 **WebSocket.** `app.ws(yo'l, f)`, `f: fn(web.Req, S, web.Socket) -> Result[void]`. Middleware ulanishdan oldin ishlaydi va `next.run` ga bergan so'rovi bilan holati `f` ga yetadi, `Origin` shu sayt yoki `cors` dan bo'lishi kerak.
 

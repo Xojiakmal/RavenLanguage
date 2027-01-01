@@ -238,6 +238,9 @@ views/x.html:1: `href="` qo'shtirnog'i ochiq, lekin havola har yo'lda boshqacha 
 views/x.html:1: havolada `{{ }}` dan keyingi `&...;` belgisi `:` bo'lishi mumkin: belgining o'zini yoki `&amp;` yozing
 views/x.html:1: `<svg>` yoki `<math>` ichidagi `<title>` da `<` teg ochadi: `&lt;` yozing yoki `<title>` ni tashqariga chiqaring
 views/x.html:1: `<svg>` yoki `<math>` ichidagi `<script>` da `<` teg ochadi: `&lt;` yozing yoki `<script>` ni tashqariga chiqaring
+views/x.html:1: teg tugab qoldi: `)` kerak
+views/x.html:1: `)` tushunarsiz: nom, satr yoki son kerak
+views/x.html:1: `.b` tushunarsiz: shu yerda `}}` kerak
 render views/x.html:1: `titel` nomi yo'q, bor: note
 render views/x.html:2: `note` da `titel` yo'q, bor: id, text
 render views/x.html:1: `yoq` nomi yo'q, bor: note
@@ -251,6 +254,9 @@ render views/x.html:1: kichik-kattalikka faqat ikki son yoki ikki satr solishtir
 render views/x.html:1: kichik-kattalikka faqat ikki son yoki ikki satr solishtiriladi, bu yerda obyekt va obyekt
 render views/x.html:1: `yoq` nomi yo'q, bor: note
 render views/x.html:1: `m` nomi yo'q, bor: v, k, note
+render views/x.html:1: `asset("/s/a.css")`: statik papka yo'q: avval `app.static` ni chaqiring
+render views/x.html:1: `asset` ga fayl manzili (satr) beriladi, obyekt emas
+render views/x.html:1: `yoq` nomi yo'q, bor: note
 true eski
 
 ok

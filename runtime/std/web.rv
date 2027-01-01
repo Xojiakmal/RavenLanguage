@@ -51,6 +51,7 @@ extern "Raven" "raven/web.h" {
     fn _fields(id: int) -> js.Json
     fn _soft(on: bool) -> void
     fn _static_file() -> int
+    fn _asset(path: str) -> str
     fn _file_ok(path: str) -> bool
     fn _open(path: str) -> bool
     fn _header(name: str, value: str) -> void
@@ -518,6 +519,10 @@ fn App[S].static(inout self, prefix: str, dir: str) -> Result[void] {
     self._note(_route(self._id, "GET", "{base}*fayl", 1, at))
     return ok()
 }
+
+// Statik faylning mazmuniga bog'langan manzili: `web.asset("/static/app.css")?` -> "/static/app.css?v=1f0c...".
+// Brauzer uni bir yil qayta so'ramaydi, fayl o'zgarsa manzil ham o'zgaradi. Shablonda `{{ asset("/static/app.css") }}`.
+fn asset(path: str) -> Result[str] { return _check(_asset(path)) }
 
 // Sahifalar shablonlari turgan papka, `web.page` shulardan foydalanadi.
 fn App[S].templates(self, dir: str) -> Result[void] { return templates(dir) }

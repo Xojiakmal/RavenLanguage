@@ -1,0 +1,47 @@
+import os
+import sql
+
+fn hear(db: sql.Db, ready: Channel[bool], done: Channel[str]) {
+    match db.listen("Xabar_1") {
+        ok(l) => {
+            ready.send(true)
+            var got = ""
+            for _ in 0..3 {
+                let from = os.clock()
+                match l.next(5.0) {
+                    ok(x) => got += "{x} {os.clock() - from < 1.0};"
+                    err(e) => got += e.message
+                }
+            }
+            l.close()
+            done.send("{got} {l.next(0.0)}")
+        }
+        err(e) => done.send(e.message)
+    }
+}
+// PostgreSQL xabarnomasi, tests/sql.sh ishlatadi.
+fn main() -> Result[void] {
+    let db = sql.open(os.env("SQL_URL").or_else(""))?
+    let ready: Channel[bool] = channel(1)
+    let done: Channel[str] = channel(1)
+    spawn hear(db, ready, done)
+    let _ = ready.recv()
+    for t in ["salom", "", "ў'x"] { db.exec("select pg_notify('Xabar_1', ?)", [t])? }
+    print(done.recv())
+    print(db.listen("a b").is_err(), db.listen("").is_err())
+    let l = db.listen("x")?
+    let from = os.clock()
+    print(l.next(0.2), os.clock() - from >= 0.19)
+    let _ = db.tx(fn(d: sql.Db, n: int) -> Result[void] {
+        d.exec("select pg_notify('x', 'yoq')", [])?
+        return err("bekor")
+    }, 0)
+    print(l.next(0.2))
+    print(db.exec("select pg_terminate_backend(pid) from pg_stat_activity where query like 'listen%'", []).is_ok())
+    print(l.next(1.0), l.next(1.0).is_err())
+    l.close()
+    l.close()
+    db.close()
+    print(db.listen("x"))
+    return ok()
+}

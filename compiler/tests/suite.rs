@@ -1137,7 +1137,7 @@ fn web_wire() {
     std::fs::create_dir_all(d.join("public/docs")).unwrap();
     std::fs::create_dir(d.join("views")).unwrap();
     for (name, text) in [("public/a.css", "body{}\n"), ("public/index.html", "bosh"), ("public/docs/index.html", "ichki"),
-        ("views/p.html", "<p title=\"{{ x }}\">{{ x }}</p>"), ("public/.secret", "sir"), ("tashqi.txt", "sir")] {
+        ("views/p.html", "<p title=\"{{ x }}\">{{ x }}</p>"), ("views/asset.html", "{{ asset(x) }} <link href=\"{{ asset(\"/s/a.css\") }}\">"), ("public/.secret", "sir"), ("tashqi.txt", "sir")] {
         std::fs::write(d.join(name), text).unwrap();
     }
     std::os::unix::fs::symlink("/etc/passwd", d.join("public/link")).unwrap();
@@ -1194,6 +1194,23 @@ fn web_wire() {
     s.expect("GET /s/a.css\nRange: bytes=99-", "", 416, &["Content-Range: bytes */7"]);
     s.expect(&format!("GET /s/a.css\nRange: bytes=1-3\nIf-Range: {tag}"), "", 206, &[]);
     s.expect("GET /s/a.css\nRange: bytes=1-3\nIf-Range: \"eski\"", "", 200, &[]);
+
+    // `asset`: manzil mazmunga bog'langan, `v` mos kelsagina uzoq saqlanadi.
+    let url = |s: &Site| s.expect("GET /asset?x=/s/docs/index.html", "", 200, &["/s/docs/index.html?v="]).split('"').nth(1).unwrap().to_string();
+    let old = url(&s);
+    assert!(old.starts_with("/s/a.css?v=") && old.len() == 27, "{old}");
+    let forever = "Cache-Control: public, max-age=31536000, immutable";
+    assert!(!s.expect(&format!("GET {old}"), "", 200, &[forever, "body{}"]).contains("no-cache"));
+    s.expect("GET /s/a.css?v=0123456789abcdef", "", 200, &["Cache-Control: no-cache"]);
+    for bad in ["/s/yoq.css", "/s/.secret", "/s/link", "/s/docs", "/s/docs/../a.css", "/boshqa/a.css", ""] {
+        s.expect(&format!("GET /asset?x={bad}"), "", 500, &[]);
+    }
+    std::fs::write(d.join("public/a.css"), "p{}\n").unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    let new = url(&s);
+    assert_ne!(new, old);
+    s.expect(&format!("GET {old}"), "", 200, &["Cache-Control: no-cache", "p{}"]);
+    s.expect(&format!("GET {new}"), "", 200, &[forever]);
 
     // Begona saytlar, CORS va proksi.
     s.expect(&format!("POST /form\nOrigin: https://yomon.uz{form}"), "text=a", 403, &[]);
