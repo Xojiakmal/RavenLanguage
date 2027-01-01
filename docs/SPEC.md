@@ -274,7 +274,7 @@ let users: List[User] = db.select("select id, name from users where id > ?", [0]
 - `open_with(manzil, n)` puldagi ulanishlar sonini cheklaydi. `open` protsessorga qarab 4 dan 32 gacha tanlaydi. Hammasi band bo'lsa, navbat 5 soniya siljimaganda `sql.RETRY` kodli xato qaytadi. Uzilgan ulanish navbatdagi so'rovdan oldin almashtiriladi, bajarilayotgan so'rov esa takrorlanmaydi: xatosi qaytadi.
 - `exec query select tx last_id close` `sqlite` dagidek, `kind()` baza turi: `"sqlite"`, `"postgres"`, `"mysql"`. `insert(sql, qiymatlar) -> Result[int]` bitta qator qo'shib, uning `id` ustunini qaytaradi.
 - Parametr uchala bazada `?`. Uning o'zi kerak bo'lsa (PostgreSQL `jsonb` amali), `??` yoziladi. So'rovlar tayyorlab qo'yiladi, har ulanish oxirgi 256 tasini eslab qoladi.
-- Xato kodlari ham bir xil: `sql.DUPLICATE` (takror), `sql.REFERENCE` (`foreign key`), `sql.RETRY` (boshqa tranzaksiya bilan to'qnashuv, butun `tx` ni qayta boshlash kerak).
+- Xato kodlari ham bir xil: `sql.DUPLICATE` (takror), `sql.REFERENCE` (`foreign key`), `sql.RETRY` (boshqa tranzaksiya bilan to'qnashuv, eng tashqi `tx` ni qayta boshlash kerak). `in_tx() -> bool`: shu oqimda ochiq tranzaksiya bormi.
 - `select` bazada yo'q tiplarni ochadi: `List`, `Map` va struct maydonlari JSON matndan, `bool` 0 va 1 dan, `float` va `int` aniq o'nlik sondan (`numeric`). `query` da `numeric` va sana matn bo'lib qoladi. `BLOB` o'qilmaydi.
 - Ulanishlar UTF-8 va UTC vaqtda. SQLite'da `foreign_keys` yoqilgan, o'qish parallel, yozish navbat bilan; `:memory:` bitta ulanishda ishlaydi.
 - Ochiq tranzaksiya uni boshlagan oqimniki, oqim uni yopmay tugasa, bekor bo'ladi. MySQL'da `create table` kabi gaplar tranzaksiyani o'zi saqlab yopadi, bunday `tx` xato qaytaradi.

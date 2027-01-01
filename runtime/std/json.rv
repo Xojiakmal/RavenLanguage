@@ -29,11 +29,11 @@ fn encode(j: Json) -> str { return _encode(j) }
 
 // Matndan to'g'ridan-to'g'ri kerakli tipga: `let u: User = json.decode(text)?`.
 fn decode[T: Json](text: str) -> Result[T] {
-    return _unjson(parse(text)?)
+    return __unjson(parse(text)?)
 }
 
 // Qiymatni kerakli tipga aylantiradi: `let u: User = j.to()?`.
-fn Json.to[T: Json](self) -> Result[T] { return _unjson(self) }
+fn Json.to[T: Json](self) -> Result[T] { return __unjson(self) }
 
 // Tipning tavsifi. `object` ichida o'zi yana uchrasa, `ref` faqat nomini beradi.
 enum Type {
@@ -65,7 +65,7 @@ struct Shape[T] {
 // Tip tavsifi: `let s: json.Shape[User] = json.shape()`.
 fn shape[T: Json]() -> Shape[T] {
     let of: Option[T] = none
-    let t = _type(parse(_shape(of)).unwrap())
+    let t = _type(parse(__shape(of)).unwrap())
     match t {
         object(name, fields) => return Shape(name: name, fields: fields, type: t)
         _ => return Shape(name: "", fields: [], type: t)
@@ -73,11 +73,11 @@ fn shape[T: Json]() -> Shape[T] {
 }
 
 // Struct maydonlarining nomlari bitta satrda: `"id","title"`. Kompilyatsiyada tayyorlanadi, `of` faqat tipni beradi.
-fn names[T: Json](of: Option[T]) -> str { return _names(of) }
+fn names[T: Json](of: Option[T]) -> str { return __names(of) }
 
 // Maydonlar va ularning bazadagi turi: `"id":int,"role":str,"tags":json,`. Turlar: int float bool str json.
 // `Option` o'z ichidagi turda, enum `str`, qolgani `json`. Bu ham kompilyatsiyada tayyorlanadi.
-fn kinds[T: Json](of: Option[T]) -> str { return _kinds(of) }
+fn kinds[T: Json](of: Option[T]) -> str { return __kinds(of) }
 
 fn _type(j: Json) -> Type {
     let x = j.at(1)

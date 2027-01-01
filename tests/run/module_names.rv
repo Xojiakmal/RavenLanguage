@@ -13,7 +13,13 @@ enum Door { open }
 
 fn open() -> str { return "asosiy" }
 
+// Kompilyatorning ichki nomlari bilan to'qnashmaydi.
+fn _shape(a: int) -> int { return a }
+
+fn _names() -> int { return 2 }
+
 fn main() {
+    print(_shape(1), _names())
     let b: names.Box[T] = names.box(T(a: 1))
     print(b.get(), names.all(), open(), Door.open)
     // Bir xil nomli ikki modul.

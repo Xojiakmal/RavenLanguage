@@ -1318,6 +1318,7 @@ static int64_t sql_last_id(int64_t id) {
 }
 
 // `tx`: ichma-ich chaqirilsa, ichkisi `savepoint` bo'ladi. Qiymati: ichki ekani.
+static bool sql_in_tx_now(int64_t id) { return sql_own(id)->id == id && sql_own(id)->tx != NULL; }
 static bool sql_begin(int64_t id) {
     SqlPool* p;
     SqlConn* c = sql_take(id, &p);

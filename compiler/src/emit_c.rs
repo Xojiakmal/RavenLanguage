@@ -1708,7 +1708,7 @@ impl<'a> Gen<'a> {
                 self.mangle(&ty);
                 format!("{}({all})", self.op("json", &recv))
             }
-            "_unjson" => {
+            "__unjson" => {
                 let Type::Enum(RESULT, a) = &ty else { unreachable!() };
                 let (t, e) = (self.fresh(), self.fresh());
                 w!(self.out, "{} {t};\nRvJsonErr {e} = {{0}};", self.cty(&a[0]));
@@ -1716,13 +1716,13 @@ impl<'a> Gen<'a> {
                 let (m, em) = (self.mangle(&ty), self.mangle(&Type::Struct(ERROR, vec![])));
                 format!("{f}({all}, &{t}, &{e}) ? mk_{m}_0({t}) : mk_{m}_1(({em}){{rv_json_err(&{e})}})")
             }
-            "_shape" => {
+            "__shape" => {
                 let Type::Enum(OPTION, a) = &recv else { unreachable!() };
                 let s = self.shape(&a[0], &mut vec![]);
                 let c = self.lit(&s);
                 return self.konst(c, ty);
             }
-            "_names" => {
+            "__names" => {
                 let Type::Enum(OPTION, a) = &recv else { unreachable!() };
                 let names: Vec<_> = match &a[0] {
                     Type::Struct(i, _) => self.p.defs.structs[*i].fields.iter().map(|f| format!("\"{}\"", f.0)).collect(),
@@ -1731,7 +1731,7 @@ impl<'a> Gen<'a> {
                 let c = self.lit(&names.join(","));
                 return self.konst(c, ty);
             }
-            "_kinds" => {
+            "__kinds" => {
                 let Type::Enum(OPTION, a) = &recv else { unreachable!() };
                 let mut all = String::new();
                 if let Type::Struct(i, a) = &a[0] {

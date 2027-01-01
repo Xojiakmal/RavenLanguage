@@ -9,6 +9,7 @@ err(Error(message: "sql: manzil noto'g'ri: login, parol va sozlamadagi `@ / ? %`
 1
 2
 2
+false ok(true) false
 Item(id: 1, title: "O'zbek «matn» 🙂", price: 4.5, active: true, tags: ["a", "b'\"\\"], info: {"k": 1}, main: some(Tag(name: "x", weight: 3)), note: some("?"))
 Item(id: 2, title: "ikki", price: 2.0, active: false, tags: [], info: {}, main: none, note: none)
 {"id":1,"title":"O'zbek «matn» 🙂","price":4.5,"active":true,"note":"?","q":"?"}

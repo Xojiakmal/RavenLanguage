@@ -760,8 +760,17 @@ static bool web_call(int64_t id, RvStr* method, RvStr* url, RvStr* lines, RvStr*
     web_begin();
     return true;
 }
+// Chaqiruvchi oqim tugab ketishi mumkin: buferlar unda qolmaydi.
+static void web_free_buffers(void) {
+    free(web_cur.out.p);
+    free(web_cur.heads);
+    web_cur.out = (HtBuf){0};
+    web_cur.heads = NULL;
+    web_cur.cap_heads = web_cur.nheads = 0;
+}
 static int64_t web_call_end(void) {
     web_done();
+    web_free_buffers();
     web_cur.local = false;
     web_cur.held = false;
     return web_cur.status;
@@ -771,14 +780,6 @@ static RvStr* web_call_part(bool body) {
     RvStr* r = *s ? *s : retain_str(RV_EMPTY);
     *s = NULL;
     return r;
-}
-
-static void web_free_buffers(void) {
-    free(web_cur.out.p);
-    free(web_cur.heads);
-    web_cur.out = (HtBuf){0};
-    web_cur.heads = NULL;
-    web_cur.cap_heads = web_cur.nheads = 0;
 }
 
 static int64_t web_id(void) { return web_cur.serial; }

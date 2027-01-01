@@ -113,7 +113,7 @@ struct Checker {
 pub const BUILTIN_FNS: &[&str] = &[
     "print", "input", "args", "panic", "assert", "abs", "min", "max", "sqrt", "pow", "floor", "ceil", "sin", "cos",
     "wrap_add", "wrap_mul", "int", "float", "str", "some", "none", "ok", "err",
-    "channel", "_unjson", "_shape", "_names", "_kinds",
+    "channel", "__unjson", "__shape", "__names", "__kinds",
 ];
 pub const BUILTIN_TYPES: &[&str] = &["List", "Map", "Option", "Result", "Error", "Channel", "Ptr"];
 
@@ -1756,14 +1756,14 @@ impl Checker {
                 let t = self.fresh(sp);
                 simple(self, &[Int], Chan(Box::new(t)))
             }
-            "_unjson" => {
-                let Some(j) = self.json else { return self.fail("E0212", sp, "`_unjson` topilmadi") };
+            "__unjson" => {
+                let Some(j) = self.json else { return self.fail("E0212", sp, "`__unjson` topilmadi") };
                 let t = self.fresh(sp);
                 self.f.bounds.push((t.clone(), Bound::Json, sp));
                 simple(self, &[Enum(j, vec![])], result(t))
             }
             // Argument faqat tipni beradi.
-            "_shape" | "_names" | "_kinds" => {
+            "__shape" | "__names" | "__kinds" => {
                 let t = self.fresh(sp);
                 self.f.bounds.push((t.clone(), Bound::Json, sp));
                 simple(self, &[option(t)], Str)

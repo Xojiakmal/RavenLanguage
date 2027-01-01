@@ -846,6 +846,9 @@ int main(int argc, char** argv) {
 #if defined(RV_THREADS) && !defined(RV_SAN)
     // Boshqa oqimlar hali ishlayotgan bo'lishi mumkin.
     _exit(0);
+#elif defined(RV_THREADS)
+    // Ishini tugatgan oqim hali yopilayotgan bo'lsa, sanitizer uning xotirasini oqish deb hisoblaydi.
+    for (int i = 0; i < 200 && __atomic_load_n(&rv_live, __ATOMIC_RELAXED) > 1; i++) usleep(1000);
 #endif
     return 0;
 }

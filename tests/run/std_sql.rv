@@ -83,6 +83,8 @@ fn run(url: str) -> Result[int] {
     print(db.insert(put, ["O'zbek «matn» 🙂", 4.5, true, tags, {"k": 1}, {"name": "x", "weight": 3}, "?"])?)
     print(db.insert(put, ["ikki", 2, false, [], {}, json.Json.null, json.Json.null])?)
     print(db.last_id())
+    let inside: Result[bool] = db.tx(fn(d: sql.Db, x: int) -> Result[bool] { return ok(d.in_tx()) }, 0)
+    print(db.in_tx(), inside, db.in_tx())
 
     let items: List[Item] = db.select("select * from item where id > ? order by id", [0])?
     for i in items { print(i) }
