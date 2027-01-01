@@ -39,5 +39,9 @@ ok(42)
 45150
 true
 [{"id":2}]
+[{"v":5}]
+[{"v":"olma"}]
+[{"v":"2026-02-03"}]
+[{"v":"2026-02-31"}]
 err(Error(message: "sql: baza yopilgan"))
 tamom

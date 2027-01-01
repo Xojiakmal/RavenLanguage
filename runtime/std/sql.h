@@ -743,7 +743,9 @@ static int64_t pg_run(SqlPool* p, SqlConn* c, RvStr* sql, @JL* params, @JL** row
         } else {
             // Jadval o'zgargan yoki server so'rovni unutgan: bajarilmagan, qayta tayyorlanadi.
             const char* state = r ? pg.resultErrorField(r, 'C') : NULL;
-            if (state && (!strcmp(state, "0A000") || !strcmp(state, "26000"))) {
+            // Parametr turi birinchi tayyorlashda qotadi: ustun turi o'zgarsa, tur (42804, 42883) yoki qiymat (22-sinf) xatosi chiqadi.
+            bool old = state && (!strncmp(state, "22", 2) || !strcmp(state, "0A000") || !strcmp(state, "26000") || !strcmp(state, "42804") || !strcmp(state, "42883"));
+            if (old) {
                 again = !fresh && pg.transactionStatus(c->h) == 0;
                 sql_drop_stmt(p, c, s);
                 if (again) rv_err[0] = 0, sql_codev = 0;

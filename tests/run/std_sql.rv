@@ -141,6 +141,18 @@ fn run(url: str) -> Result[int] {
     // `"nom"` uchala bazada ham ustun nomi.
     print(db.query("select \"id\" from \"item\" where \"id\" = ?", [2])?)
 
+    // Ustun turi o'zgarsa, eski turga tayyorlangan so'rovlar qayta tayyorlanadi.
+    for pair in ["bigint 5", "varchar(20) olma", "date 2026-02-03", "varchar(20) 2026-02-31"] {
+        let kind = pair.split(" ")[0]
+        let value = pair.split(" ")[1]
+        db.exec("drop table if exists kind", [])?
+        db.exec("create table kind(v {kind})", [])?
+        let v: json.Json = if kind == "bigint" { 5 } else { value }
+        db.exec("insert into kind(v) values(?)", [v])?
+        print(db.query("select v from kind where v >= ?", [v])?)
+    }
+    db.exec("drop table kind", [])?
+
     db.exec("drop table part", [])?
     db.exec("drop table item", [])?
     db.exec("drop table acc", [])?
