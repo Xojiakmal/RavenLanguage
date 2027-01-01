@@ -1,6 +1,7 @@
 //! Nomlar, tiplar, o'zgaruvchanlik va oqimni tekshiradi, natijada tipli IR beradi.
 
 use crate::ast::*;
+use crate::hints;
 use crate::diag::{Diag, Span, err};
 use crate::exhaust;
 use crate::modules::CORE_PREFIX;
@@ -132,6 +133,10 @@ pub fn check(decls: &[Decl]) -> Result<Program, Vec<Diag>> {
     p.ok_or(ds)
 }
 
+pub fn no_main() -> Diag {
+    err("E0201", Span { file: 0, line: 1, col: 1, len: 1 }, "`fn main()` topilmadi")
+}
+
 fn run(decls: &[Decl], ide: Option<ide::Ide>) -> (Option<Program>, Vec<Diag>, Option<ide::Ide>) {
     let mut c = Checker {
         defs: Defs::new(),
@@ -163,9 +168,15 @@ fn run(decls: &[Decl], ide: Option<ide::Ide>) -> (Option<Program>, Vec<Diag>, Op
         }
     }
     let main = c.fns.get("main").copied();
+    let tests: Vec<(usize, String)> = bodies
+        .iter()
+        .enumerate()
+        .filter(|(_, f)| f.test && f.name.span.file == 0)
+        .map(|(i, f)| (i, f.name.s["test ".len()..].to_string()))
+        .collect();
     match main {
-        None if c.diags.is_empty() && c.ide.is_none() => {
-            c.diags.push(err("E0201", Span { file: 0, line: 1, col: 1, len: 1 }, "`fn main()` topilmadi"))
+        None if tests.is_empty() && c.diags.is_empty() && c.ide.is_none() => {
+            c.diags.push(no_main())
         }
         Some(m) => {
             let s = &c.sigs[m];
@@ -176,7 +187,7 @@ fn run(decls: &[Decl], ide: Option<ide::Ide>) -> (Option<Program>, Vec<Diag>, Op
         }
         _ => {}
     }
-    if let (Some(main), true) = (main, c.diags.is_empty()) {
+    if (main.is_some() || !tests.is_empty()) && c.diags.is_empty() {
         let mut links = Vec::new();
         let mut k = 0;
         for d in decls {
@@ -194,7 +205,7 @@ fn run(decls: &[Decl], ide: Option<ide::Ide>) -> (Option<Program>, Vec<Diag>, Op
             }
         }
         fns.append(&mut c.closures);
-        (Some(Program { defs: c.defs, defaults: c.defaults, core: c.core, fns, main, links, json: c.json, files: vec![] }), vec![], c.ide)
+        (Some(Program { defs: c.defs, defaults: c.defaults, core: c.core, fns, main, tests, links, json: c.json, files: vec![] }), vec![], c.ide)
     } else {
         c.diags.sort_by_key(|d| (d.span.file, d.span.line, d.span.col));
         (None, c.diags, c.ide)
@@ -581,7 +592,10 @@ impl Checker {
                     Some(Head::Struct(i)) => self.defs.structs[*i].tparams.len(),
                     Some(Head::Enum(i)) => self.defs.enums[*i].tparams.len(),
                     _ => {
-                        self.error("E0210", t.span, format!("`{name}` tipi topilmadi"));
+                        let mut known: Vec<&str> = BUILTIN_TYPES.to_vec();
+                        known.extend(self.types.keys().filter_map(|k| k.strip_prefix(&self.prefix)));
+                        let h = hints::ty(name, &known);
+                        self.diags.push(err("E0210", t.span, format!("`{name}` tipi topilmadi")).hint(t.span, h));
                         return Type::Err;
                     }
                 }
@@ -816,7 +830,12 @@ impl Checker {
         for (i, p) in f.params.iter().enumerate() {
             self.see_local(p.name.span, i);
         }
-        let body = self.block(&f.body);
+        let mut body = self.block(&f.body);
+        if f.test {
+            let (ty, line) = (result(Type::Void), f.name.span.loc());
+            let ok = TExpr { kind: TKind::Variant(0, vec![]), ty, line };
+            body.push(TStmt { kind: TStmtKind::Return(Some(ok)), line });
+        }
         self.settle();
         let (name, ret) = (self.sigs[id].name.clone(), self.sigs[id].ret.clone());
         if f.ext.is_none() && ret != Type::Void && ret != Type::Err && !diverges(&body) {
@@ -1251,7 +1270,14 @@ impl Checker {
         self.see_variant(p.span, id, i);
         let tys = self.defs.payload(id, args, i);
         if tys.len() != ps.len() {
-            self.error("E0507", p.span, format!("`{n}` varianti {} ta qiymat oladi, {} ta yozilgan", tys.len(), ps.len()));
+            // `ok()` faqat `Result[void]` da qiymatsiz, boshqa bo'sh variant qavssiz yoziladi.
+            let tail = match tys.len() {
+                0 if n == "ok" => "()".to_string(),
+                0 => String::new(),
+                k => format!("({})", vec!["_"; k].join(", ")),
+            };
+            let msg = format!("`{n}` varianti {} ta qiymat oladi, {} ta yozilgan", tys.len(), ps.len());
+            self.diags.push(err("E0507", p.span, msg).hint(p.span, Some((format!("`{n}{tail}` yozing"), None))));
             for q in ps {
                 self.pattern(q, &Type::Err, false);
             }
@@ -1291,12 +1317,18 @@ impl Checker {
         matches!(self.resolve(t), Type::Enum(i, _) if Some(i) == self.json)
     }
 
-    /// `Json` yoki funksiya kutilgan joy: kutilgan tip ifodaning ichigacha yetkaziladi.
+    /// `Json`, funksiya yoki `Nom[T]` kutilgan joy: kutilgan tip ifodaning ichigacha yetkaziladi.
     /// `Json` da elementlar har xil tipda bo'lishi mumkin, closure esa parametr tiplarini shundan oladi.
     fn expected(&mut self, e: &Expr, ty: &Type) -> Option<TExpr> {
-        let json = Type::Enum(self.json?, vec![]);
         let ty = self.zonk(ty);
-        if !ty.any(&|t| *t == json || matches!(t, Type::Fn(..))) {
+        let json = self.json.map_or(Type::Err, |i| Type::Enum(i, vec![]));
+        let deep = |t: &Type| match t {
+            Type::Fn(..) => true,
+            Type::Struct(_, a) => !a.is_empty(),
+            Type::Enum(i, _) => Some(*i) == self.json,
+            _ => false,
+        };
+        if !ty.any(&deep) {
             return None;
         }
         let line = e.span.loc();
@@ -1328,6 +1360,14 @@ impl Checker {
                 let arms = self.arms(&t.ty.clone(), arms, e.span, |c, b| c.want(b, &ty));
                 Some(TExpr { kind: TKind::Match(Box::new(t), arms), ty, line })
             }
+            (ExprKind::Call(f, args), Type::Struct(id, a)) => match &f.kind {
+                ExprKind::Name(n) if !self.f.has(n) => {
+                    let n = self.global(n);
+                    let same = matches!(self.types.get(&*n), Some(Head::Struct(i)) if i == id) && !self.fns.contains_key(&*n);
+                    same.then(|| self.struct_lit(*id, args, e.span, Some(a)))
+                }
+                _ => None,
+            },
             (ExprKind::Call(f, args), Type::Enum(id @ (OPTION | RESULT), a)) => {
                 let name = if *id == OPTION { "some" } else { "ok" };
                 match (&f.kind, &args[..]) {
@@ -1611,7 +1651,39 @@ impl Checker {
         if self.types.contains_key(n) || BUILTIN_TYPES.contains(&n) {
             return self.fail("E0212", sp, format!("`{n}` tip, qiymat emas"));
         }
-        self.fail("E0212", sp, format!("`{n}` topilmadi"))
+        let mut known: Vec<&str> = BUILTIN_FNS.to_vec();
+        let mut f = Some(&self.f);
+        while let Some(s) = f {
+            known.extend(s.scopes.iter().flat_map(|s| s.keys()).map(|k| k.as_str()));
+            f = s.outer.as_deref();
+        }
+        known.extend(self.fns.keys().chain(self.consts.keys()).filter_map(|k| k.strip_prefix(&self.prefix)));
+        let h = hints::value(n, &known);
+        self.diags.push(err("E0212", sp, format!("`{n}` topilmadi")).hint(sp, h));
+        self.bad(sp)
+    }
+
+    /// Shu tipdagi qiymatda bor maydon va metodlar.
+    fn members(&self, ty: &Type, fields: bool) -> Vec<&str> {
+        let mut out: Vec<&str> = Vec::new();
+        let head = match ty {
+            Type::Struct(i, _) => {
+                if fields {
+                    out.extend(self.defs.structs[*i].fields.iter().map(|f| f.0.as_str()));
+                }
+                Some(Head::Struct(*i))
+            }
+            Type::Enum(i, _) => Some(Head::Enum(*i)),
+            Type::List(_) => Some(Head::List),
+            Type::Str => Some(Head::Str),
+            _ => None,
+        };
+        if matches!(ty, Type::Str | Type::List(_) | Type::Map(..)) {
+            out.push("len");
+        }
+        out.extend(self.methods.keys().filter(|(h, _)| Some(*h) == head).map(|(_, n)| n.as_str()));
+        out.extend(ide::METHODS.iter().filter(|n| builtin_method(ty, n).is_some()));
+        out
     }
 
     fn instantiate(&mut self, id: usize, sp: Span) -> Vec<Type> {
@@ -1667,15 +1739,24 @@ impl Checker {
             Type::Var(_) => return self.fail("E0303", n.span, "bu yerda tip hali ma'lum emas: uni yozib ko'rsating"),
             _ => {}
         }
-        let t = self.show(&b.ty);
-        self.fail("E0213", n.span, format!("`{t}` da `{}` maydoni yo'q", n.s))
+        let (t, ty) = (self.show(&b.ty), self.resolve(&b.ty));
+        let known = self.members(&ty, true);
+        let h = match n.s.as_str() {
+            "length" | "size" | "count" if known.contains(&"len") => Some(("`len` demoqchimisiz?".into(), Some("len".into()))),
+            w if self.members(&ty, false).contains(&w) => Some((format!("bu metod, `{w}()` deb chaqiriladi"), None)),
+            w => hints::member(w, &known),
+        };
+        self.diags.push(err("E0213", n.span, format!("`{t}` da `{}` maydoni yo'q", n.s)).hint(n.span, h));
+        self.bad(n.span)
     }
 
     fn variant(&mut self, id: usize, n: &Name, args: &[Arg], called: bool) -> TExpr {
         let Some(i) = self.defs.enums[id].variants.iter().position(|v| v.0 == n.s) else {
             let msg = format!("`{}` da `{}` varianti yo'q", self.defs.enums[id].name, n.s);
+            let h = hints::nearest(&n.s, &self.defs.enums[id].variants.iter().map(|v| v.0.as_str()).collect::<Vec<_>>());
             self.complete_variant(&n.s, id, ide::Place::Member);
-            return self.fail("E0506", n.span, msg);
+            self.diags.push(err("E0506", n.span, msg).hint(n.span, h));
+            return self.bad(n.span);
         };
         self.see_variant(n.span, id, i);
         let bounds: Vec<Bound> = self.defs.enums[id].tparams.iter().map(|p| p.bound).collect();
@@ -1773,7 +1854,7 @@ impl Checker {
                     return self.call_fn(id, None, args, sp);
                 }
                 if let Some(Head::Struct(id)) = self.types.get(n).copied() {
-                    return self.struct_lit(id, args, sp);
+                    return self.struct_lit(id, args, sp, None);
                 }
                 if BUILTIN_FNS.contains(&n) {
                     self.see_builtin(sp, n);
@@ -1830,7 +1911,7 @@ impl Checker {
         TExpr { kind: TKind::Call(id, targs, all), ty: ret, line: sp.loc() }
     }
 
-    fn struct_lit(&mut self, id: usize, args: &[Arg], sp: Span) -> TExpr {
+    fn struct_lit(&mut self, id: usize, args: &[Arg], sp: Span, want: Option<&[Type]>) -> TExpr {
         let s = self.defs.structs[id].clone();
         self.see_head(sp, Head::Struct(id));
         self.complete_fields(args, id);
@@ -1841,6 +1922,9 @@ impl Checker {
             self.f.values.push((v.clone(), sp));
             targs.push(v);
         }
+        for (v, t) in targs.iter().zip(want.unwrap_or_default()) {
+            self.unify(v, t);
+        }
         let mut out: Vec<(usize, TExpr)> = Vec::new();
         for a in args {
             let Some(n) = &a.name else {
@@ -1850,7 +1934,8 @@ impl Checker {
             };
             let Some(k) = s.fields.iter().position(|f| f.0 == n.s) else {
                 self.value(&a.expr);
-                self.error("E0213", n.span, format!("`{}` da `{}` maydoni yo'q", s.name, n.s));
+                let h = hints::nearest(&n.s, &s.fields.iter().map(|f| f.0.as_str()).collect::<Vec<_>>());
+                self.diags.push(err("E0213", n.span, format!("`{}` da `{}` maydoni yo'q", s.name, n.s)).hint(n.span, h));
                 continue;
             };
             if out.iter().any(|o| o.0 == k) {
@@ -1925,9 +2010,9 @@ impl Checker {
             }
         }
         let Some((name, sig)) = builtin_method(&ty, &n.s) else {
-            let hint = if n.s == "len" { ": `len` maydon, qavssiz yoziladi" } else { "" };
-            let t = self.show(&ty);
-            return self.fail("E0214", n.span, format!("`{t}` da `{}` metodi yo'q{hint}", n.s));
+            let (t, h) = (self.show(&ty), hints::member(&n.s, &self.members(&ty, true)));
+            self.diags.push(err("E0214", n.span, format!("`{t}` da `{}` metodi yo'q", n.s)).hint(n.span, h));
+            return self.bad(n.span);
         };
         self.see_method(n.span, &ty, &n.s, &sig);
         for (t, b) in &sig.bounds {
@@ -1995,6 +2080,7 @@ impl Checker {
             "input" => simple(self, &[], option(Str)),
             "args" => simple(self, &[], list(Str)),
             "panic" => simple(self, &[Str], Never),
+            "assert" if args.len() == 1 => simple(self, &[Bool], Void),
             "assert" => simple(self, &[Bool, Str], Void),
             "sqrt" | "floor" | "ceil" | "sin" | "cos" => simple(self, &[Float], Float),
             "pow" => simple(self, &[Float, Float], Float),
@@ -2059,7 +2145,7 @@ impl Checker {
     }
 }
 
-fn op_text(op: BinOp) -> &'static str {
+pub fn op_text(op: BinOp) -> &'static str {
     match op {
         BinOp::Add => "+",
         BinOp::Sub => "-",
@@ -2071,7 +2157,14 @@ fn op_text(op: BinOp) -> &'static str {
         BinOp::BitXor => "^",
         BinOp::Shl => "<<",
         BinOp::Shr => ">>",
-        _ => "?",
+        BinOp::Eq => "==",
+        BinOp::Ne => "!=",
+        BinOp::Lt => "<",
+        BinOp::Le => "<=",
+        BinOp::Gt => ">",
+        BinOp::Ge => ">=",
+        BinOp::And => "and",
+        BinOp::Or => "or",
     }
 }
 

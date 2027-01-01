@@ -1,0 +1,8 @@
+struct G[T] { x: T, f: fn(T) -> T }
+
+fn main() {
+    let a: G[int] = G(x: "a", f: fn(x) => x) // xato: E0301
+    let b: G[str] = G(x: "a", f: fn(x) => 1) // xato: E0301
+    let c = G(f: fn(x) => x, x: 1) // xato: E0303
+    let d: List[fn(int) -> int] = [fn(x) => "a"] // xato: E0301
+}

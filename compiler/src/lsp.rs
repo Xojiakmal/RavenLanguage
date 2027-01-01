@@ -282,7 +282,7 @@ impl Server {
             let mut diags = if loaded.diags.is_empty() { found } else { loaded.diags.clone() };
             if let Some(mut p) = program.filter(|_| diags.is_empty()) {
                 p.files = loaded.sources.iter().map(|s| s.name.clone()).collect();
-                diags.extend(emit_c::emit(&p, false).err());
+                diags.extend(emit_c::check(&p));
             }
             Analysis { loaded, ide, diags }
         }))

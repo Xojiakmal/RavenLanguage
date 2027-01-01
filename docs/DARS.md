@@ -70,6 +70,8 @@ Kerakli buyruqlar:
 | `raven run --watch dars.rv` | fayl saqlanganda o'zi qayta ishga tushirish |
 | `raven check dars.rv` | ishga tushirmasdan xatolarni tekshirish |
 | `raven fmt dars.rv` | kodni chiroyli formatlash |
+| `raven test` | papkadagi testlarni ishga tushirish (22-bo'lim) |
+| `raven docs` | butun til bitta qisqa matnda: AI yordamchiga bersangiz, u Raven'da yoza oladi |
 | `raven build dars.rv -o dars` | alohida dastur yasash, keyin `./dars` |
 
 **Mashq.** Ismingiz va shahringizni ikki qatorda chiqaring.
@@ -2140,6 +2142,41 @@ fn main() {
 - `close()` dan keyin qolganlar olib bo'lingach, `recv` `none` beradi. Ishchi shunda tugaydi.
 - Qiymatlar nusxalanadi, oqimlar bir-birining o'zgaruvchisini buza olmaydi.
 - `main` tugasa, hamma oqim to'xtaydi. Natijani kutib oling.
+
+### Testlar
+
+Kod to'g'ri ishlashini har safar qo'lda tekshirmaslik uchun yoniga `test` bloki yoziladi:
+
+```raven test
+fn discount(price: int, percent: int) -> Result[int] {
+    if percent < 0 or percent > 100 { return err("chegirma 0..100 bo'ladi") }
+    return ok(price - price * percent / 100)
+}
+
+test "chegirma ayriladi" {
+    assert(discount(200, 10)? == 180)
+    assert(discount(200, 100)? == 0)
+}
+
+test "noto'g'ri foiz xato beradi" {
+    assert(discount(200, 101).is_err())
+}
+
+fn main() { print(discount(50, 20)) }
+```
+
+`raven test` hammasini ishga tushiradi, `raven test dars.rv` faqat shu fayldagini. Shart bajarilmasa, ikkala qiymat ko'rinadi:
+
+```
+  XATO  chegirma ayriladi
+        panic: assert: chap == o'ng bajarilmadi
+          chap: 180
+          o'ng: 190
+```
+
+- Har test alohida jarayonda ishlaydi: biri yiqilsa yoki qotib qolsa, qolganlari davom etadi.
+- `?` xato qaytarsa, test yiqiladi.
+- `raven dars.rv` va `raven build` da testlar dasturga kirmaydi.
 
 ---
 

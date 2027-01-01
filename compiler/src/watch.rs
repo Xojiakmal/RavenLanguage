@@ -22,14 +22,14 @@ const SIGHUP: i32 = 1;
 const SIGINT: i32 = 2;
 const SIGTERM: i32 = 15;
 const SIGNALS: [i32; 3] = [SIGHUP, SIGINT, SIGTERM];
-const PR_SET_PDEATHSIG: i32 = 1;
+pub const PR_SET_PDEATHSIG: i32 = 1;
 
 unsafe extern "C" {
     /// `None`: odatdagi holat (`SIG_DFL`).
     fn signal(sig: i32, handler: Option<extern "C" fn(i32)>) -> usize;
-    fn kill(pid: i32, sig: i32) -> i32;
-    fn getppid() -> i32;
-    fn prctl(option: i32, ...) -> i32;
+    pub fn kill(pid: i32, sig: i32) -> i32;
+    pub fn getppid() -> i32;
+    pub fn prctl(option: i32, ...) -> i32;
 }
 
 /// Birinchi kelgan signal, 0: hali kelmagan.
@@ -43,8 +43,20 @@ extern "C" fn on_signal(sig: i32) {
     }
 }
 
-fn stopping() -> bool {
+pub fn stopping() -> bool {
     STOP.load(SeqCst) != 0
+}
+
+pub fn stop_signal() -> i32 {
+    STOP.load(SeqCst)
+}
+
+/// Bundan keyin Ctrl+C jarayonni o'ldirmaydi, `stopping` ni yoqadi.
+pub fn catch_signals() {
+    for s in SIGNALS {
+        // SAFETY: `on_signal` faqat atomik bayroqlarni o'zgartiradi.
+        unsafe { signal(s, Some(on_signal)) };
+    }
 }
 
 /// `eprintln!` dan farqi: terminal yopilgan bo'lsa ham panic qilmaydi.
@@ -222,7 +234,7 @@ impl Watch<'_> {
             let more = if more > 0 { format!(" va yana {more} fayl") } else { String::new() };
             say(&format!("kuzatilmoqda: {}{more}", self.file));
         }
-        let (code, links) = translate(&loaded, true).ok_or(None)?;
+        let (code, links, _) = translate(&loaded, true, false).ok_or(None)?;
         if self.running.is_some() && code == self.code {
             return Ok(None);
         }
@@ -255,10 +267,7 @@ pub fn run(file: &str, args: &[String], sanitize: bool) -> i32 {
         return fail(e);
     }
     // Papkadan oldin: aks holda erta kelgan Ctrl+C uni o'chirmay ketadi.
-    for s in SIGNALS {
-        // SAFETY: `on_signal` faqat atomik bayroqlarni o'zgartiradi.
-        unsafe { signal(s, Some(on_signal)) };
-    }
+    catch_signals();
     let tmp = match temp_dir() {
         Ok(t) => t,
         Err(e) => return fail(format!("vaqtinchalik papka ochilmadi: {e}")),

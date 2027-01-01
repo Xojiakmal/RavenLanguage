@@ -210,11 +210,14 @@ impl Lexer {
             let Some(p) = PUNCT.iter().find(|p| p.chars().enumerate().all(|(k, ch)| self.peek(k) == ch)) else {
                 let hint = match c {
                     ';' => " (Raven'da nuqta-vergul kerak emas)",
+                    '#' => " (izoh `//` bilan yoziladi)",
+                    '`' => " (satr `\"` bilan, ko'p qatorlisi `\"\"\"` bilan yoziladi)",
                     '!' => " (inkor uchun `not` yoziladi)",
                     '\'' => " (satr uchun `\"` ishlatiladi)",
                     _ => "",
                 };
-                return Err(err("E0101", start, format!("kutilmagan belgi `{}`{hint}", c.escape_debug())));
+                let shown = if c.is_control() { c.escape_debug().to_string() } else { c.to_string() };
+                return Err(err("E0101", start, format!("kutilmagan belgi `{shown}`{hint}")));
             };
             if inner && *p == "}" && open.is_empty() {
                 return Ok(out);

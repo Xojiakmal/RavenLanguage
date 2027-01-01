@@ -1,6 +1,7 @@
 //! Recursive descent parser, ifodalar uchun Pratt usuli.
 
 use crate::ast::*;
+use crate::hints;
 use crate::diag::{Diag, Span, err};
 use crate::lexer::{Part, Tok, Token};
 
@@ -119,7 +120,47 @@ impl Parser {
     }
 
     fn unexpected<T>(&self, want: &str) -> R<T> {
-        Err(err("E0107", self.span(), format!("{want} kutilgan edi, {} topildi", show(self.peek()))))
+        let d = err("E0107", self.span(), format!("{want} kutilgan edi, {} topildi", show(self.peek())));
+        let (at, h) = self.habit(want).map_or((d.span, None), |(at, h)| (at, Some(h)));
+        Err(d.hint(at, h))
+    }
+
+    /// Boshqa til sintaksisi bo'lsa, Raven'da qanday yozilishi.
+    fn habit(&self, want: &str) -> Option<(Span, hints::Hint)> {
+        let back = |n: usize| self.i.checked_sub(n).map(|i| &self.toks[i]);
+        for t in [Some(&self.toks[self.i]), back(1)].into_iter().flatten() {
+            if let Tok::Ident(w) = &t.tok
+                && let Some(h) = hints::word(w)
+            {
+                return Some((t.span, h));
+            }
+        }
+        let prev = back(1).map_or(&Tok::Newline, |t| &t.tok);
+        let text = match (self.peek(), prev) {
+            (Tok::P("+"), Tok::P("+")) => "`x += 1` yozing",
+            (Tok::P("-"), Tok::P("-")) => "`x -= 1` yozing",
+            (Tok::P("="), Tok::P("==" | "!=")) => "`==` va `!=` yetarli",
+            (Tok::P("*"), Tok::P("*")) => "daraja uchun `pow(x, 2.0)`",
+            (Tok::P("=>"), _) | (Tok::P("|"), Tok::P("=" | "(" | ",")) => "nomsiz funksiya `fn(x) => x + 1` deb yoziladi",
+            (Tok::P(":"), Tok::P(")")) => "natija tipi `->` bilan yoziladi: `fn f() -> int`",
+            (Tok::P(":"), Tok::Ident(_)) if want == "gap oxiri" => "yangi o'zgaruvchi `let x = 1` yoki `var x = 1` bilan ochiladi",
+            (Tok::P(":"), _) if want == "`]`" => "bo'lak `xs.slice(0, 2)` bilan olinadi",
+            (Tok::P("<"), Tok::Ident(w)) if w.starts_with(|c: char| c.is_ascii_uppercase()) => "tip parametri kvadrat qavsda: `List[int]`",
+            (Tok::Str(_), Tok::Ident(w)) if w == "f" => "`f` kerak emas: `\"{x}\"` ning o'zi yetarli",
+            (_, Tok::P("?")) if want == "gap oxiri" || want == "`)`" => "`if shart { a } else { b }` yoki `x.or_else(qiymat)` yozing",
+            (Tok::P("("), Tok::P("for")) => "qavs kerak emas: `for i in 0..10 { ... }`",
+            (Tok::Str(_), _) if want == "modul nomi" => "qo'shtirnoq kerak emas: `import os`",
+            (Tok::Ident(_) | Tok::P("if" | "for" | "while" | "match"), _) if want.starts_with("`import`") => {
+                "buyruqlar `fn main() { ... }` ichida yoziladi"
+            }
+            (Tok::P("&"), _) if want == "parametr nomi" => "o'zgartiriladigan parametr `inout x: int` yoki `inout self` deb yoziladi",
+            (Tok::P("return" | "break" | "continue" | "let" | "var" | "for" | "while"), _) if want == "ifoda" => {
+                "qiymat beradigan `if` va `match` shoxi bitta ifoda bo'ladi, `return` kabi gapni undan oldin alohida yozing"
+            }
+            _ if want == "`{`" => "tana doim `{ ... }` ichida yoziladi",
+            _ => return None,
+        };
+        Some((self.span(), (text.into(), None)))
     }
 
     fn expect(&mut self, p: &str) -> R<Span> {
@@ -134,7 +175,26 @@ impl Parser {
     }
 
     fn at_decl(&self) -> bool {
-        ["fn", "struct", "enum", "let", "import", "extern"].iter().any(|k| self.is(k))
+        ["fn", "struct", "enum", "let", "import", "extern"].iter().any(|k| self.is(k)) || self.at_test()
+    }
+
+    fn at_test(&self) -> bool {
+        *self.peek() == Tok::Ident("test".into()) && matches!(self.peek_at(1), Tok::Str(_))
+    }
+
+    /// `test "nom" { ... }`: `Result[void]` qaytaradigan funksiya, `return ok()` ni `check` qo'shadi.
+    fn test(&mut self) -> R<FnDecl> {
+        self.next();
+        let mut name = self.plain_str("test nomi")?;
+        if name.s.trim().is_empty() || name.s.contains(|c: char| c.is_control()) {
+            return Err(err("E0107", name.span, "test nomi bo'sh bo'lmaydi va bitta qatorda yoziladi"));
+        }
+        name.s.insert_str(0, "test ");
+        let span = name.span;
+        let ty = |n: &str, args| TypeExpr { kind: TypeKind::Name(n.into(), args), span };
+        let ret = Some(ty("Result", vec![ty("void", vec![])]));
+        let body = self.block()?;
+        Ok(FnDecl { name, module: String::new(), owner: None, tparams: vec![], owner_tparams: 0, params: vec![], ret, body, ext: None, test: true })
     }
 
     fn ident(&mut self, what: &str) -> R<Name> {
@@ -267,7 +327,10 @@ impl Parser {
         if self.eat("fn") {
             return Ok(Decl::Fn(self.fn_decl(None)?));
         }
-        self.unexpected("`import`, `extern`, `fn`, `struct`, `enum` yoki `let`")
+        if self.at_test() {
+            return Ok(Decl::Fn(self.test()?));
+        }
+        self.unexpected("`import`, `extern`, `fn`, `struct`, `enum`, `let` yoki `test \"nom\"`")
     }
 
     fn type_name(&mut self) -> R<Name> {
@@ -362,7 +425,7 @@ impl Parser {
         }
         let ret = if self.eat("->") { Some(self.type_expr()?) } else { None };
         let body = if ext.is_some() { Vec::new() } else { self.block()? };
-        Ok(FnDecl { name, module: String::new(), owner, tparams, owner_tparams, params, ret, body, ext })
+        Ok(FnDecl { name, module: String::new(), owner, tparams, owner_tparams, params, ret, body, ext, test: false })
     }
 
     fn type_expr(&mut self) -> R<TypeExpr> {

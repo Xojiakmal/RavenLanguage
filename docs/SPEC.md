@@ -101,7 +101,7 @@ Ustuvorlik, balanddan pastga:
 - `{` ifoda o'rnida `Map` literali: `{"a": 1}`. Bo'sh `[]` va `{}` uchun tip kontekstdan ma'lum bo'lishi shart.
 - `if` va `match` ifoda bo'la oladi, bunda har shox bitta ifoda: `let m = if a > b { a } else { b }`.
 - `x?`: `Result` da xatoni, `Option` da `none` ni joriy funksiyadan qaytaradi. Funksiya mos ravishda `Result` yoki `Option` qaytarishi kerak.
-- Closure (nomsiz funksiya): `fn(a: int) -> int { return a + n }` yoki bitta ifoda uchun `fn(a) => a + n`. `=>` dan keyin blok kelmaydi. Parametr tipi yozilmasa, kutilayotgan tipdan olinadi (`xs.map(fn(x) => x + 1)`), u yerda ham bo'lmasa xato. Yozilmagan natija tipi kutilayotgan tipdan, u yo'q bo'lsa ifodadan yoki birinchi `return` dan olinadi. `=>` li closure'da `?` uchun natija tipi ma'lum bo'lishi kerak: `fn(s) -> Option[int] => some(s.to_int()? + 1)`. `inout` parametr bo'lmaydi. Tashqi o'zgaruvchilarning **yaratilgan paytdagi nusxasini** ushlaydi: keyingi o'zgarishlar ko'rinmaydi, ichida ularni o'zgartirib bo'lmaydi. `return` va `?` closure'ning o'zidan qaytadi. Maydondagi funksiya to'g'ridan-to'g'ri chaqiriladi: `s.run(x)`; shu nomli metod bo'lsa, metod ustun. `spawn` va kanalda ushlangan qiymatlar ham to'liq nusxalanadi.
+- Closure (nomsiz funksiya): `fn(a: int) -> int { return a + n }` yoki bitta ifoda uchun `fn(a) => a + n`. `=>` dan keyin blok kelmaydi. Parametr tipi yozilmasa, kutilayotgan tipdan olinadi (`xs.map(fn(x) => x + 1)`, `let h: Heap[Task] = Heap(before: fn(a, b) => a.level > b.level)`; ro'yxat, lug'at, `if` va `match` ichida ham), u yerda ham bo'lmasa xato. Yozilmagan natija tipi kutilayotgan tipdan, u yo'q bo'lsa ifodadan yoki birinchi `return` dan olinadi. `=>` li closure'da `?` uchun natija tipi ma'lum bo'lishi kerak: `fn(s) -> Option[int] => some(s.to_int()? + 1)`. `inout` parametr bo'lmaydi. Tashqi o'zgaruvchilarning **yaratilgan paytdagi nusxasini** ushlaydi: keyingi o'zgarishlar ko'rinmaydi, ichida ularni o'zgartirib bo'lmaydi. `return` va `?` closure'ning o'zidan qaytadi. Maydondagi funksiya to'g'ridan-to'g'ri chaqiriladi: `s.run(x)`; shu nomli metod bo'lsa, metod ustun. `spawn` va kanalda ushlangan qiymatlar ham to'liq nusxalanadi.
 
 ## 6. Gaplar
 
@@ -130,7 +130,7 @@ match shape {
 
 ## 7. O'rnatilgan imkoniyatlar
 
-**Funksiyalar:** `print(x, ...)` (probel bilan ajratadi, yangi qator qo'shadi), `input() -> Option[str]`, `args() -> List[str]`, `panic(msg)`, `assert(shart, msg)`, `abs min max` (`int` yoki `float`), `sqrt pow floor ceil sin cos` (`float`).
+**Funksiyalar:** `print(x, ...)` (probel bilan ajratadi, yangi qator qo'shadi), `input() -> Option[str]`, `args() -> List[str]`, `panic(msg)`, `assert(shart)` yoki `assert(shart, msg)`, `abs min max` (`int` yoki `float`), `sqrt pow floor ceil sin cos` (`float`).
 
 **str:** `len` (bayt soni, maydon), `upper() lower()` (ASCII), `trim() split(sep) contains(s) starts_with(s) ends_with(s) replace(a, b) repeat(n)`, `find(s) -> Option[int]`, `slice(a, b)` (bayt chegaralari, belgi o'rtasidan kesilsa panic), `chars() -> List[str]`, `byte(i) -> int`, `strip_prefix(s) strip_suffix(s) -> Option[str]`, `split_once(sep) -> Option[List[str]]` (birinchi `sep` ning ikki tomoni), `pad_left(n, s) pad_right(n, s)` (`n` belgigacha to'ldiradi, `s` bitta belgi), `to_int() -> Option[int]`, `to_float() -> Option[float]`. `s[i]` yo'q. `split` va `replace` da qidirilayotgan bo'sh satr panic beradi. `input` va `args` dagi noto'g'ri UTF-8 baytlar U+FFFD bo'ladi.
 
@@ -384,13 +384,17 @@ s.send("men@sayt.uz", ["ali@x.uz"], "Subject: Salom\n\nXat matni")?
 ## 10. Asboblar
 
 - `raven FAYL.rv [argumentlar]` dasturni ishga tushiradi, `raven run FAYL.rv` ham shu. Tanlovlar (`--debug`, `--sanitize`, `--native`) fayl nomidan oldin, undan keyingi hamma narsa dasturga beriladi.
-- Yig'ilgan dastur `$XDG_CACHE_HOME/raven` yoki `~/.cache/raven` da saqlanadi (256 MB gacha), keyingi safar C kompilyatori ishlamaydi. Kod, modul, tanlov, `raven` yoki C kompilyatori o'zgarsa, qaytadan yig'iladi. `extern "C"` li dastur, `--debug`, `--sanitize` va `RAVEN_CFLAGS` bilan yig'ilgani saqlanmaydi. Papkani istalgan payt o'chirsa bo'ladi.
+- Yig'ilgan dastur `$XDG_CACHE_HOME/raven` yoki `~/.cache/raven` da saqlanadi (256 MB gacha), keyingi safar C kompilyatori ishlamaydi. Kod, modul, tanlov, `raven` yoki C kompilyatori o'zgarsa, qaytadan yig'iladi. `extern "C"` li dastur, `--sanitize` va `RAVEN_CFLAGS` bilan yig'ilgani saqlanmaydi. Papkani istalgan payt o'chirsa bo'ladi.
 - `--native`: shu kompyuter protsessorining hamma buyruqlari ishlatiladi (`-march=native`). Sonli sikllar tezlashishi mumkin, dastur boshqa kompyuterda ishlamasligi mumkin. `float` natijasi o'zgarmaydi: `a * b + c` doim ikki marta yaxlitlanadi.
 - Dastur xotirani ichiga joylangan mimalloc'dan oladi. `--debug`, `--sanitize` va `-static` da tizimning `malloc` i qoladi.
 - `raven run --watch FAYL.rv [argumentlar]`: shu fayl yoki u import qilgan `.rv` o'zgarsa, dastur qayta quriladi va qayta yonadi. Yig'ish `--debug` dagidek. Kodda xato bo'lsa, eski dastur ishlayveradi. Dasturga `SIGTERM` beriladi, 5 soniyada tugamasa, majburan to'xtatiladi. Xotiradagi holat yo'qoladi. Boshqa fayllar (baza, `.h`) kuzatilmaydi, lekin `web` bu rejimda shablonlarni har safar yangi o'qiydi va 500 sahifasida asl xatoni ko'rsatadi.
 - Fayl `#!/usr/bin/env raven` qatori bilan boshlanishi mumkin. Unda fayl `chmod +x` dan keyin o'zi ishga tushadi, nomi `.rv` bilan tugashi shart emas.
 - `raven fmt FAYL|PAPKA..` fayllarni joyida formatlaydi, `raven fmt -` stdin'dan stdout'ga. `--check` hech narsa yozmaydi: farqli fayllar nomini chiqaradi, kod 1.
 - Formatter chekinish (4 bo'shliq), bo'shliqlar va bo'sh qatorlarni tartiblaydi. Qator bo'linishi va izohlar o'zgarmaydi. Natija qayta o'qilib, tokenlari solishtiriladi; farq chiqsa E0115 beriladi va fayl o'zgarmaydi.
+- `raven test [FAYL|PAPKA..]`: fayllardagi `test "nom" { ... }` bloklarini ishga tushiradi (papkadagi hamma `.rv`, hech narsa berilmasa joriy papka). Blok yuqori darajada yoziladi va `Result[void]` qaytaradigan funksiya kabi: ichida `?` ishlaydi, xato qaytsa test yiqiladi. Har test alohida jarayonda, bir nechtasi parallel: panic, `os.exit` yoki qotish faqat o'sha testni yiqitadi. `--only MATN` nomida shu matn borlarini, `--timeout SONIYA` (odatda 30) bitta testning vaqtini belgilaydi, `--sanitize` ham bo'ladi. Kod: 0 hammasi o'tdi, 1 yiqilgani bor, 2 test topilmadi. Boshqa buyruqlarda test bloklari tekshiriladi, lekin dasturga kirmaydi.
+- Xabarsiz `assert(a == b)` (`!= < <= > >=` ham) bajarilmasa, ikkala qiymat ko'rsatiladi.
+- `raven check --json FAYL.rv`: xatolar stdout'ga JSON ro'yxat bo'lib chiqadi: `code message file line col len` va bor bo'lsa `fix` (`line col len text`: shu joydagi matnni `text` ga almashtirish taklifi). Xato bo'lmasa `[]`, kod 0.
+- `raven docs`: butun til va kutubxona bitta qisqa matnda (`docs/QISQA.md`).
 - `raven lsp`: stdio orqali til serveri (LSP). Xatolar, hover, ta'rifga o'tish, tugallash, fayl tarkibi va formatlash. Dasturni ishga tushirmaydi.
 
 ## 11. v1 da yo'q

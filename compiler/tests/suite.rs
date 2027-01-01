@@ -384,15 +384,16 @@ fn program_cache() {
     assert_eq!(go(&[], &env), "2 5 []\n");
     assert_eq!(go(&["--native"], &env), "2 5 []\n");
     assert_eq!((built(), saved().len()), (4, 4));
+    // Oxirgi ikkitasi saqlanmaydi.
     for (args, extra) in [(&["--debug"][..], None), (&["--sanitize"], None), (&[], Some(("RAVEN_CFLAGS", "-O1")))] {
         let env: Vec<_> = env.into_iter().chain(extra).collect();
         assert_eq!(go(args, &env), "2 5 []\n");
     }
-    assert_eq!((built(), saved().len()), (7, 4));
+    assert_eq!((built(), saved().len()), (7, 5));
     // Kompilyatorning o'zi yangilansa.
     std::fs::write(cc, std::fs::read_to_string(cc).unwrap() + "# yangi\n").unwrap();
     assert_eq!(go(&[], &env), "2 5 []\n");
-    assert_eq!((built(), saved().len()), (8, 5));
+    assert_eq!((built(), saved().len()), (8, 6));
 
     // Buzilgan, qisqargan va bo'sh fayl ishga tushmaydi, qaytadan yoziladi.
     for (i, f) in [|b: &mut Vec<u8>| b[5000] ^= 1, |b: &mut Vec<u8>| b.truncate(3000), |b: &mut Vec<u8>| b.clear()].into_iter().enumerate() {
@@ -409,7 +410,7 @@ fn program_cache() {
     // Bir vaqtda ishga tushganlar bir-biriga xalaqit bermaydi.
     std::fs::write(&src, main(3)).unwrap();
     parallel(&[(); 16], |_| (go(&[], &env) == "3 5 []\n").then_some(()).ok_or("farq".to_string()));
-    assert_eq!(saved().len(), 6);
+    assert_eq!(saved().len(), 7);
     assert!(saved().iter().all(|p| p.extension().is_none()));
 
     // Yozib bo'lmaydigan yoki boshqalar yoza oladigan papka.
@@ -1918,6 +1919,7 @@ fn lesson() {
             Some(("arg", v)) => go(&[&[file], &v.split('|').collect::<Vec<_>>()[..]].concat(), ""),
             _ if opt == "yig" => go(&["build", file, "-o", "x"], ""),
             _ if opt == "xato" => go(&["check", file], ""),
+            _ if opt == "test" => go(&["test", file], ""),
             _ => go(&[file], ""),
         };
         match want {
@@ -1928,4 +1930,168 @@ fn lesson() {
         }
     });
     std::fs::remove_dir_all(&root).unwrap();
+}
+
+/// Har namuna maslahat oladi, taklif qilingan tuzatish bo'lsa, u qo'llangach kod xatosiz bo'ladi.
+#[test]
+fn hints() {
+    // (main ichi, xabardagi matn, tuzatish bormi)
+    let body: &[(&str, &str, bool)] = &[
+        ("var xs = [1]\nxs.append(2)", "`push` demoqchimisiz?", true),
+        ("let s = \"a\"\nprint(s.toUpperCase())", "`upper` demoqchimisiz?", true),
+        ("let s = \"a\"\nprint(s.uper())", "`upper` demoqchimisiz?", true),
+        ("let m = {\"a\": 1}\nprint(m.contains_key(\"a\"))", "`has` demoqchimisiz?", true),
+        ("print(some(1).unwrap_or(2))", "`or_else` demoqchimisiz?", true),
+        ("let xs = [1]\nprint(xs.length)", "`len` demoqchimisiz?", true),
+        ("let xs = [1]\nprint(len(xs))", "`xs.len`", false),
+        ("let xs = [1]\nprint(xs.is_empty())", "`xs.len == 0`", false),
+        ("let s = \"a\"\nprint(s.upper)", "bu metod, `upper()`", false),
+        ("let x: Option[int] = null\nprint(x)", "`none` demoqchimisiz?", true),
+        ("print(True)", "`true` demoqchimisiz?", true),
+        ("let name = 1\nprint(nmae)", "`name` demoqchimisiz?", true),
+        ("let name = 1\nlet f = fn() -> int => nam\nprint(f())", "`name` demoqchimisiz?", true),
+        ("println(1)", "`print` demoqchimisiz?", true),
+        ("let x: string = \"a\"\nprint(x)", "`str` demoqchimisiz?", true),
+        ("let x = 1\nif x == 1 { print(1) } elif x == 2 { print(2) }", "`else if` demoqchimisiz?", true),
+        ("const x = 1\nprint(x)", "`let` demoqchimisiz?", true),
+        ("i := 1", "`let x = 1`", false),
+        ("var i = 1\ni++", "`x += 1`", false),
+        ("let x = await 1", "`spawn f()`", false),
+        ("try { print(1) }", "`f()?`", false),
+        ("for (i in 0..3) { print(i) }", "qavs kerak emas", false),
+        ("if 1 == 1 print(1)", "`{ ... }` ichida", false),
+        ("let f = (x) => x + 1", "`fn(x) => x + 1`", false),
+        ("print(fs.exists(\"a\"))", "`import fs`", false),
+        ("# izoh", "`//`", false),
+        ("let f = fn(&x: int) => x", "`inout x: int`", false),
+        ("let x = match 1 {\n1 => 2\n_ => return\n}", "shoxi bitta ifoda", false),
+        ("let r: Result[void] = ok()\nmatch r {\nok(_) => print(1)\nerr(e) => print(e)\n}", "`ok()` yozing", false),
+        ("match some(1) {\nsome => print(1)\nnone => print(2)\n}", "`some(_)` yozing", false),
+    ];
+    let top: &[(&str, &str, bool)] = &[
+        ("def main() {}", "`fn` demoqchimisiz?", true),
+        ("class A {}", "`struct Nom", false),
+        ("print(1)", "`fn main()", false),
+        ("fn main(): int {}", "`fn f() -> int`", false),
+        ("import fs\nfn main() { print(fs.exist(\"a\")) }", "`exists` demoqchimisiz?", true),
+        ("enum Color { red, green }\nfn main() { print(Color.gren) }", "`green` demoqchimisiz?", true),
+        ("struct P { count: int = 0 }\nfn main() { print(P(cuont: 1)) }", "`count` demoqchimisiz?", true),
+    ];
+    let mut jobs: Vec<(String, &str, bool)> = body.iter().map(|b| (format!("fn main() {{\n{}\n}}\n", b.0), b.1, b.2)).collect();
+    jobs.extend(top.iter().map(|t| (format!("{}\n", t.0), t.1, t.2)));
+    let jobs: Vec<_> = jobs.into_iter().enumerate().collect();
+    let d = temp("hints");
+    parallel(&jobs, |(i, (src, want, fixed))| {
+        let f = d.join(format!("h{i}.rv"));
+        let check = |src: &str| {
+            std::fs::write(&f, src).unwrap();
+            let o = raven(&["check", "--json"], &f, b"", &[]);
+            (o.status.code(), Json::parse(&String::from_utf8(o.stdout).unwrap()).expect("JSON emas"))
+        };
+        let (code, out) = check(src);
+        let Some(e) = out.list().first() else { return Err(format!("xato kutilgan edi:\n{src}")) };
+        let msg = e.get("message").str().unwrap();
+        if code != Some(1) || !msg.contains(want) {
+            return Err(format!("{msg}\nkerak: {want}\n{src}"));
+        }
+        let fix = e.get("fix");
+        let Some(text) = fix.get("text").str() else {
+            return if *fixed { Err(format!("tuzatish yo'q: {msg}\n{src}")) } else { Ok(()) };
+        };
+        let num = |k: &str| fix.get(k).num().unwrap();
+        let start: usize = src.split_inclusive('\n').take(num("line") - 1).map(|l| l.len()).sum::<usize>() + num("col") - 1;
+        let new = format!("{}{text}{}", &src[..start], &src[start + num("len")..]);
+        match check(&new) {
+            (Some(0), out) if out.list().is_empty() && *fixed => Ok(()),
+            _ => Err(format!("tuzatilgach ham xato:\n{new}")),
+        }
+    });
+    std::fs::remove_dir_all(&d).unwrap();
+}
+
+/// `raven docs`: qisqa qoladi, kodlari ishlaydi.
+#[test]
+fn docs() {
+    let d = temp("docs");
+    let md = String::from_utf8(raven(&["docs"], Path::new("."), b"", &[]).stdout).unwrap();
+    assert!((7000..10_000).contains(&md.len()), "{} bayt", md.len());
+    let blocks: Vec<(&str, &str)> = md.split("\n```").skip(1).step_by(2).map(|b| b.split_once('\n').unwrap()).collect();
+    let [("raven", all), ("text", want), ("raven check", site)] = blocks[..] else { panic!("bloklar boshqacha") };
+    for (name, src) in [("a.rv", all), ("b.rv", site)] {
+        let f = d.join(name);
+        std::fs::write(&f, format!("{src}\n")).unwrap();
+        let o = raven(&["check"], &f, b"", &[]);
+        assert_eq!(o.status.code(), Some(0), "{}", String::from_utf8_lossy(&o.stderr));
+        assert_eq!(raven(&["fmt", "--check"], &f, b"", &[]).status.code(), Some(0), "{name} formatlanmagan");
+    }
+    let f = d.join("a.rv");
+    assert_eq!(String::from_utf8(raven(&["run"], &f, b"", &[]).stdout).unwrap().trim_end(), want);
+    assert_eq!(raven(&["test"], &f, b"", &[]).status.code(), Some(0));
+    std::fs::remove_dir_all(&d).unwrap();
+}
+
+#[test]
+fn test_command() {
+    let d = temp("test");
+    let write = |name: &str, text: &str| std::fs::write(d.join(name), text).unwrap();
+    std::fs::create_dir(d.join("sub")).unwrap();
+    write(
+        "a.rv",
+        r#"import os
+struct P { x: int }
+fn same(x: int) -> int { return x }
+fn main() { print("main") }
+test "yaxshi" {
+    print("yashirin")
+    assert(same(2) == 2)
+}
+test "teng emas" { assert([P(x: 1)] == [P(x: same(2))]) }
+test "kichik emas" { assert(same(3) < 2) }
+test "xabarli" { assert(same(3) < 2, "o'z matnim") }
+test "xato" { same_err()? }
+test "indeks" {
+    print("oldin")
+    print([1][same(5)])
+}
+test "chiqib ketdi" { os.exit(0) }
+test "qotdi" { while true {} }
+fn same_err() -> Result[int] { return err("uzatildi") }
+"#,
+    );
+    write("sub/b.rv", "fn twice(x: int) -> int { return x * 2 }\ntest \"main'siz\" { assert(twice(2) == 4) }\n");
+    write("c.rv", "fn main() { let test = 1\n print(test) }\n");
+    let go = |args: &[&str], at: &str| {
+        let o = raven(&[&["test", "--timeout", "2"], args].concat(), &d.join(at), b"", &[]);
+        (o.status.code(), String::from_utf8([o.stdout, o.stderr].concat()).unwrap())
+    };
+    let (code, out) = go(&[], "");
+    assert_eq!(code, Some(1), "{out}");
+    for want in [
+        "ok    yaxshi",
+        "ok    main'siz",
+        "chap: [P(x: 1)]",
+        "o'ng: [P(x: 2)]",
+        "chap < o'ng bajarilmadi",
+        "panic: o'z matnim",
+        "xato: uzatildi",
+        "oldin",
+        "indeks chegaradan tashqarida: 5",
+        "a.rv:15",
+        "`os.exit(0)` bilan chiqdi",
+        "2 soniyada tugamadi",
+        "9 ta test: 2 ta o'tdi, 7 ta yiqildi",
+    ] {
+        assert!(out.contains(want), "`{want}` yo'q:\n{out}");
+    }
+    assert!(!out.contains("yashirin"), "o'tgan test chiqishi ko'rindi:\n{out}");
+    let (code, out) = go(&["--only", "yaxshi"], "a.rv");
+    assert!(code == Some(0) && out.contains("1 ta test: 1 ta o'tdi"), "{out}");
+    assert_eq!(go(&[], "c.rv").0, Some(2));
+    // Testlar oddiy dasturga kirmaydi, lekin tekshiriladi.
+    let o = raven(&["run"], &d.join("a.rv"), b"", &[]);
+    assert_eq!(String::from_utf8(o.stdout).unwrap(), "main\n");
+    assert!(!String::from_utf8(raven(&["emit"], &d.join("a.rv"), b"", &[]).stdout).unwrap().contains("uzatildi"));
+    write("c.rv", "fn main() {}\ntest \"buzuq\" { let x: int = \"a\" }\n");
+    assert_eq!(raven(&["check"], &d.join("c.rv"), b"", &[]).status.code(), Some(1));
+    std::fs::remove_dir_all(&d).unwrap();
 }

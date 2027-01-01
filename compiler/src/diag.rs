@@ -1,5 +1,7 @@
 //! Xato xabarlari: kod, o'zbekcha matn va manbadagi joy.
 
+use crate::json::Json;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Span {
     /// Dasturdagi fayl tartib raqami, 0 asosiy fayl.
@@ -30,13 +32,27 @@ pub struct Diag {
     pub code: &'static str,
     pub msg: String,
     pub span: Span,
+    /// Shu joydagi matn o'rniga yoziladigan to'g'ri variant.
+    pub fix: Option<(Span, String)>,
 }
 
 pub fn err(code: &'static str, span: Span, msg: impl Into<String>) -> Diag {
-    Diag { code, msg: msg.into(), span }
+    Diag { code, msg: msg.into(), span, fix: None }
 }
 
 impl Diag {
+    pub fn json(&self, file: &str) -> Json {
+        let at = |s: &Span| [("line", s.line), ("col", s.col), ("len", s.len)].map(|(k, v)| (k.to_string(), Json::from(v as usize)));
+        let mut all = vec![("code".to_string(), self.code.into()), ("message".into(), self.msg.clone().into()), ("file".into(), file.into())];
+        all.extend(at(&self.span));
+        if let Some((s, text)) = &self.fix {
+            let mut fix = at(s).to_vec();
+            fix.push(("text".into(), text.clone().into()));
+            all.push(("fix".into(), Json::Map(fix)));
+        }
+        Json::Map(all)
+    }
+
     pub fn render(&self, file: &str, src: &str) -> String {
         let Span { line, col, len, .. } = self.span;
         let text = src.lines().nth(line.saturating_sub(1) as usize).unwrap_or("");

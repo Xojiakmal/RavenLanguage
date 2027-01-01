@@ -63,11 +63,14 @@ impl Entry {
     pub fn new(code: &str, links: &[tir::Link], o: Opts) -> Option<Entry> {
         let set = |n: &&str| std::env::var_os(n).is_some_and(|v| !v.is_empty());
         let foreign = links.iter().any(|l| l.abi == crate::ast::Abi::C);
-        if o.debug || o.sanitize || foreign || ["RAVEN_CFLAGS", "CPATH", "C_INCLUDE_PATH", "LIBRARY_PATH"].iter().any(set) {
+        if o.sanitize || foreign || ["RAVEN_CFLAGS", "CPATH", "C_INCLUDE_PATH", "LIBRARY_PATH"].iter().any(set) {
             return None;
         }
         let libs: Vec<_> = links.iter().flat_map(|l| &l.libs).collect();
         let mut key = format!("{code}\n{} {} {libs:?}", env!("CARGO_PKG_VERSION"), compiler()?);
+        if o.debug {
+            key += " debug";
+        }
         if o.native {
             // Umumiy papka boshqa kompyuterda ham ochilishi mumkin.
             let cpu = fs::read_to_string("/proc/cpuinfo").ok()?;

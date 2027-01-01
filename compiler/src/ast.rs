@@ -63,6 +63,8 @@ pub struct FnDecl {
     pub body: Vec<Stmt>,
     /// C'da yozilgan funksiya, tanasi yo'q.
     pub ext: Option<Abi>,
+    /// `test "nom" { ... }`: nomi `test nom`, kod uni chaqira olmaydi.
+    pub test: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]

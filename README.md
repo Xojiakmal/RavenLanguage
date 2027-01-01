@@ -45,6 +45,8 @@ raven salom.rv a b c             # argumentlar bilan: args()
 raven build salom.rv -o salom    # alohida native dastur, keyin ./salom
 raven check salom.rv             # faqat tekshirish
 raven fmt .                      # formatlash
+raven test                       # `test "nomi" { ... }` bloklarini ishga tushirish
+raven docs                       # butun til 8 KB matnda: AI yordamchiga bering, Raven yozib beradi
 ```
 
 Birinchi qatori `#!/usr/bin/env raven` bo'lgan fayl `chmod +x` dan keyin o'zi ham ishga tushadi: `./salom.rv`.

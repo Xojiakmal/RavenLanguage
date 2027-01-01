@@ -7,12 +7,14 @@ mod diag;
 mod emit_c;
 mod exhaust;
 mod fmt;
+mod hints;
 mod hoist;
 mod json;
 mod lexer;
 mod lsp;
 mod modules;
 mod parser;
+mod test;
 mod tir;
 mod types;
 mod watch;
@@ -24,15 +26,19 @@ const HELP: &str = "Raven dasturlash tili
 
   raven FAYL.rv [argumentlar]       dasturni ishga tushirish (`raven run FAYL.rv` ham shu)
   raven build FAYL.rv [-o NOM]      bitta native fayl yasash
-  raven check FAYL.rv               faqat xatolarni tekshirish
+  raven check [--json] FAYL.rv      faqat xatolarni tekshirish (`--json`: dasturlar uchun)
+  raven test [FAYL|PAPKA..]         `test \"nomi\" { ... }` bloklarini ishga tushirish
   raven emit FAYL.rv                C kodni ko'rsatish
   raven fmt [--check] FAYL|PAPKA..  kodni bir xil ko'rinishga keltirish (`-`: stdin)
+  raven docs                        butun til bitta qisqa matnda (AI yordamchiga berish uchun ham)
   raven lsp                         muharrirlar uchun til serveri (stdio)
 
 Tanlovlar (fayl nomidan oldin):
   --debug      -O0 va debugger ma'lumoti
   --sanitize   ASan va UBSan bilan
   --native     shu kompyuter protsessori uchun: tezroq bo'lishi mumkin, boshqasida ishlamasligi mumkin
+  --only MATN, --timeout SONIYA
+               faqat nomida MATN bor testlar; bitta testga beriladigan vaqt (faqat test, odatda 30)
   --watch      fayl o'zgarsa dasturni qayta ishga tushirish (faqat run)
 
 Muhit: RAVEN_CC (C kompilyatori), RAVEN_CFLAGS (qo'shimcha bayroqlar)";
@@ -46,21 +52,52 @@ fn frontend(l: &modules::Loaded) -> Result<tir::Program, Vec<diag::Diag>> {
     Ok(p)
 }
 
-/// Tayyor C kod va kutubxonalar. Xatolarni o'zi ko'rsatadi.
-fn translate(l: &modules::Loaded, debug: bool) -> Option<(String, Vec<tir::Link>)> {
-    let built = frontend(l).and_then(|p| match emit_c::emit(&p, debug) {
-        Ok(c) => Ok((c, p.links)),
-        Err(d) => Err(vec![d]),
+fn report(l: &modules::Loaded, ds: &[diag::Diag]) {
+    for d in ds {
+        let s = &l.sources[d.span.file as usize];
+        eprintln!("{}", d.render(&s.name, &s.text));
+    }
+    eprintln!("{} ta xato topildi", ds.len());
+}
+
+/// Tayyor C kod, kutubxonalar va test nomlari. Xatolarni o'zi ko'rsatadi. `tests`: dastur o'rniga undagi testlar.
+fn translate(l: &modules::Loaded, debug: bool, tests: bool) -> Option<(String, Vec<tir::Link>, Vec<String>)> {
+    let built = frontend(l).and_then(|p| {
+        if p.main.is_none() && !tests {
+            return Err(vec![check::no_main()]);
+        }
+        let code = emit_c::emit(&p, debug, tests).map_err(|d| vec![d])?;
+        Ok((code, p.links, p.tests.into_iter().map(|t| t.1).collect()))
     });
-    built
-        .map_err(|ds| {
-            for d in &ds {
-                let s = &l.sources[d.span.file as usize];
-                eprintln!("{}", d.render(&s.name, &s.text));
-            }
-            eprintln!("{} ta xato topildi", ds.len());
-        })
-        .ok()
+    built.map_err(|ds| report(l, &ds)).ok()
+}
+
+/// `raven check`: `main` siz, faqat testli fayl ham to'g'ri.
+fn check_cmd(l: &modules::Loaded, json: bool) -> i32 {
+    let ds = frontend(l).map_or_else(|ds| ds, |p| emit_c::check(&p).into_iter().collect());
+    let code = !ds.is_empty() as i32;
+    if json {
+        let all: Vec<json::Json> = ds.iter().map(|d| d.json(&l.sources[d.span.file as usize].name)).collect();
+        return code.max(say(&format!("{}\n", json::Json::List(all))));
+    }
+    if code != 0 {
+        report(l, &ds);
+    }
+    code
+}
+
+/// Dasturni yig'ib ochadi, avval yig'ilgani bo'lsa keshdan. Papkadagi nusxasi keyin kerak emas.
+fn open_exe(code: &str, links: &[tir::Link], dir: &Path, o: Opts) -> Result<std::fs::File, String> {
+    let saved = cache::Entry::new(code, links, o);
+    if let Some(exe) = saved.as_ref().and_then(|s| s.open()) {
+        return Ok(exe);
+    }
+    let out = dir.join("main");
+    compile_c(code, links, dir, &out, o).map_err(|e| unwritable(&out).map_or(e, |w| format!("`{}` yozilmadi: {w}", out.display())))?;
+    if let Some(s) = saved {
+        s.save(&out);
+    }
+    std::fs::File::open(&out).map_err(|e| format!("dastur ishga tushmadi: {e}"))
 }
 
 fn fail(msg: impl std::fmt::Display) -> i32 {
@@ -300,12 +337,12 @@ fn real_main() -> i32 {
             Err(_) => return fail("argument UTF-8 emas"),
         }
     }
-    let (mut o, mut watch) = (Opts::default(), false);
+    let (mut o, mut watch, mut json) = (Opts::default(), false, false);
     let Some(mut cmd) = args.first().cloned() else {
         return say(&format!("{HELP}\n"));
     };
     // `python fayl.py` kabi: `raven fayl.rv`. Skript nomi (`#!` bilan) `.rv` siz ham bo'lishi mumkin.
-    let known = ["run", "build", "check", "emit", "lsp", "fmt", "help", "version"].contains(&cmd.as_str());
+    let known = ["run", "build", "check", "emit", "lsp", "fmt", "test", "docs", "help", "version"].contains(&cmd.as_str());
     if !known && (["--debug", "--sanitize", "--native", "--watch"].contains(&cmd.as_str()) || cmd.ends_with(".rv") || Path::new(&cmd).is_file()) {
         cmd = "run".to_string();
         args.insert(0, cmd.clone());
@@ -314,6 +351,8 @@ fn real_main() -> i32 {
         "run" | "build" | "check" | "emit" => {}
         "lsp" => return lsp::serve(),
         "fmt" => return fmt_cmd(&args[1..]),
+        "test" => return test::run(&args[1..]),
+        "docs" => return say(include_str!("../../docs/QISQA.md")),
         "help" | "--help" | "-h" => return say(&format!("{HELP}\n")),
         "version" | "--version" | "-V" | "-v" => return say(&format!("raven {}\n", env!("CARGO_PKG_VERSION"))),
         _ => return fail(format!("noma'lum buyruq `{cmd}`. Dasturni ishga tushirish: `raven fayl.rv`, yordam: `raven help`")),
@@ -324,6 +363,8 @@ fn real_main() -> i32 {
             "--debug" => o.debug = true,
             "--sanitize" => o.sanitize = true,
             "--native" => o.native = true,
+            "--json" if cmd != "check" => return fail("`--json` faqat `raven check` bilan ishlaydi"),
+            "--json" => json = true,
             "--watch" if cmd != "run" => return fail("`--watch` faqat `raven run` bilan ishlaydi"),
             "--watch" => watch = true,
             _ => return fail(format!("noma'lum tanlov `{a}`")),
@@ -346,11 +387,12 @@ fn real_main() -> i32 {
         Err(e) => return fail(e),
     };
     let loaded = modules::load(file, src, None);
-    let Some((code, links)) = translate(&loaded, o.debug || o.sanitize) else { return 1 };
-    match cmd.as_str() {
-        "check" => return 0,
-        "emit" => return say(&code),
-        _ => {}
+    if cmd == "check" {
+        return check_cmd(&loaded, json);
+    }
+    let Some((code, links, _)) = translate(&loaded, o.debug || o.sanitize, false) else { return 1 };
+    if cmd == "emit" {
+        return say(&code);
     }
     let saved = if cmd == "run" { cache::Entry::new(&code, &links, o) } else { None };
     if let Some(exe) = saved.as_ref().and_then(|s| s.open()) {

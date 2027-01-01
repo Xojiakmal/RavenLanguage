@@ -118,7 +118,10 @@ pub struct Program {
     /// `core.rv` funksiyalari `fns` ning shu qismida.
     pub core: std::ops::Range<usize>,
     pub fns: Vec<TFn>,
-    pub main: usize,
+    /// Faqat testli faylda bo'lmasligi mumkin.
+    pub main: Option<usize>,
+    /// Asosiy fayldagi testlar: `fns` dagi o'rni va nomi.
+    pub tests: Vec<(usize, String)>,
     pub links: Vec<Link>,
     pub json: Option<usize>,
     /// Fayl nomlari, `Span::file` tartibida.

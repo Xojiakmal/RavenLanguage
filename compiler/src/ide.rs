@@ -61,7 +61,7 @@ const BUILTINS: &[(&str, &str)] = &[
     ("input", "fn input() -> Option[str]"),
     ("args", "fn args() -> List[str]"),
     ("panic", "fn panic(xabar: str)"),
-    ("assert", "fn assert(shart: bool, xabar: str)"),
+    ("assert", "fn assert(shart: bool, xabar: str = \"\")"),
     ("abs", "fn abs(x: int | float) -> int | float"),
     ("min", "fn min(a, b: int | float) -> int | float"),
     ("max", "fn max(a, b: int | float) -> int | float"),
@@ -85,7 +85,7 @@ const BUILTINS: &[(&str, &str)] = &[
 
 const TYPES: &[&str] = &["int", "float", "bool", "str", "void", "List", "Map", "Option", "Result", "Error", "Channel", "Ptr"];
 
-const METHODS: &[&str] = &[
+pub const METHODS: &[&str] = &[
     "upper", "lower", "trim", "split", "contains", "starts_with", "ends_with", "replace", "repeat", "find", "slice",
     "chars", "byte", "to_int", "to_float", "is_null", "send", "recv", "try_recv", "close", "get", "push", "pop",
     "insert", "remove", "swap", "clear", "reverse", "index_of", "sort", "sorted", "sort_by", "join", "get_or", "has", "add",

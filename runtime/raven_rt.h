@@ -357,6 +357,24 @@ static inline void rv_assert(bool ok, RvStr* msg, int line) {
     if (rv_unlikely(!ok)) rv_panic(msg, line);
 }
 
+// `assert(a == b)` uchun: ikkala qiymat ham ko'rinadi.
+static RV_COLD _Noreturn void rv_assert_cmp(const char* op, RvStr* a, RvStr* b, int line) {
+    enum { MAX = 2000 };
+    RvStr* v[2] = {a, b};
+    const char* more[2] = {"", ""};
+    for (int i = 0; i < 2; i++) {
+        if (v[i]->len <= MAX) continue;
+        int64_t n = MAX;
+        while (n && ((unsigned char)v[i]->data[n] & 0xC0) == 0x80) n--;
+        v[i]->len = n;
+        more[i] = "...";
+    }
+    char m[2 * MAX + 200];
+    int n = snprintf(m, sizeof m, "assert: chap %s o'ng bajarilmadi\n  chap: %.*s%s\n  o'ng: %.*s%s", op, (int)a->len, a->data, more[0],
+                     (int)b->len, b->data, more[1]);
+    rv_die(m, (size_t)n, line);
+}
+
 static inline bool rv_space(char c) { return c == ' ' || (c >= '\t' && c <= '\r'); }
 
 static RvStr* rv_upper(RvStr* s) {

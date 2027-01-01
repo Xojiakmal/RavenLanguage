@@ -65,6 +65,7 @@ struct Loop {
 struct Gen<'a> {
     p: &'a Program,
     debug: bool,
+    tests: bool,
     /// Fayl nomlari, C satr literali sifatida.
     files: Vec<String>,
     mangled: HashMap<Type, String>,
@@ -100,7 +101,14 @@ struct Gen<'a> {
     line: u32,
 }
 
-pub fn emit(p: &Program, debug: bool) -> Result<String, Diag> {
+/// Faqat C chiqarishda topiladigan xato.
+pub fn check(p: &Program) -> Option<Diag> {
+    let main = p.main.and_then(|_| emit(p, false, false).err());
+    main.or_else(|| if p.tests.is_empty() { None } else { emit(p, false, true).err() })
+}
+
+/// `tests`: dastur o'rniga testlar, birinchi argument qaysi biri ishlashini aytadi.
+pub fn emit(p: &Program, debug: bool, tests: bool) -> Result<String, Diag> {
     let mut g = Gen {
         p,
         debug,
@@ -120,7 +128,8 @@ pub fn emit(p: &Program, debug: bool) -> Result<String, Diag> {
         too_deep: None,
         void_value: None,
         counted: HashMap::new(),
-        f: &p.fns[p.main],
+        f: &p.fns[0],
+        tests,
         targs: vec![],
         ret: Type::Void,
         out: String::new(),
@@ -162,7 +171,7 @@ fn section(tpl: &'static str, name: &str) -> (Vec<&'static str>, &'static str) {
 
 /// Modul nomi bilan: `util.Point` -> `util_Point`, bir xil nomli ikkinchi modulda `util#2.Point` -> `util_2_Point`.
 fn c_name(n: &str) -> String {
-    n.replace(['.', '#'], "_")
+    n.replace(|c: char| !c.is_ascii_alphanumeric(), "_")
 }
 
 fn is_err(t: &Type, variant: usize) -> bool {
@@ -372,9 +381,25 @@ impl<'a> Gen<'a> {
 
     // ---- Butun dastur ----
 
+    /// `main` yoki testni chaqirish.
+    fn entry(&mut self, id: usize) -> String {
+        let (f, ret) = (self.fn_name(id, vec![]), self.p.fns[id].ret.clone());
+        if ret == Type::Void {
+            return format!("{f}();");
+        }
+        let m = self.mangle(&ret);
+        format!(
+            "{{ {m} r = {f}();\n    if (r.tag == 1) {{\n        rv_flush();\n        \
+             RvStr* s = r.u.v1.f0->v.f0;\n        rv_write_all(2, \"xato: \", 6);\n        \
+             rv_write_all(2, s->data, (size_t)s->len);\n        rv_write_all(2, \"\\n\", 1);\n        \
+             rv_exit(1);\n    }} }}"
+        )
+    }
+
     fn program(&mut self) -> Result<String, Diag> {
-        let main = self.fn_name(self.p.main, vec![]);
-        let main_ret = self.p.fns[self.p.main].ret.clone();
+        let roots: Vec<usize> =
+            if self.tests { self.p.tests.iter().map(|t| t.0).collect() } else { self.p.main.into_iter().collect() };
+        let roots: Vec<String> = roots.into_iter().map(|id| self.entry(id)).collect();
         // `json.h` ularni dastur o'zi ishlatmasa ham chaqiradi.
         if let Some(i) = self.p.json {
             let j = Type::Enum(i, vec![]);
@@ -400,16 +425,18 @@ impl<'a> Gen<'a> {
                 break;
             }
         }
-        let mut entry = format!("static void rv_main(void) {{\n    {main}();\n}}\n");
-        if main_ret != Type::Void {
-            let m = self.mangle(&main_ret);
-            entry = format!(
-                "static void rv_main(void) {{\n    {m} r = {main}();\n    if (r.tag == 1) {{\n        rv_flush();\n        \
-                 RvStr* s = r.u.v1.f0->v.f0;\n        rv_write_all(2, \"xato: \", 6);\n        \
-                 rv_write_all(2, s->data, (size_t)s->len);\n        rv_write_all(2, \"\\n\", 1);\n        \
-                 rv_exit(1);\n    }}\n}}\n"
-            );
-        }
+        let body = if self.tests {
+            // Fayl paydo bo'lsa, test oxirigacha borgan: `os.exit(0)` uni o'tgan qilib ko'rsatmaydi.
+            let cases: Vec<String> = roots.iter().enumerate().map(|(i, r)| format!("case {i}: {r} break;")).collect();
+            format!(
+                "int n = atoi(rv_argv[1]); rv_argc = 1;\n    switch (n) {{\n    {}\n    }}\n    \
+                 FILE* f = fopen(rv_argv[2], \"w\");\n    if (f) fclose(f);",
+                cases.join("\n    ")
+            )
+        } else {
+            roots.concat()
+        };
+        let entry = format!("static void rv_main(void) {{\n    {body}\n}}\n");
         let (top, std) = self.headers();
         let types = self.type_defs();
         let mut protos = String::new();
@@ -1662,6 +1689,22 @@ impl<'a> Gen<'a> {
     // ---- O'rnatilgan funksiyalar ----
 
     fn builtin(&mut self, name: &'static str, args: &'a [TExpr], ty: Type, line: u32) -> Val {
+        if let ("assert", [e]) = (name, args) {
+            if let TKind::Binary(op @ (BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge), a, b) = &e.kind {
+                let vs: Vec<Val> = self.exs(&[&**a, &**b]).into_iter().map(|v| self.stabilize(v)).collect();
+                let (x, y, show) = (vs[0].c.clone(), vs[1].c.clone(), self.op("show", &vs[0].ty));
+                let mut vs = vs.into_iter();
+                let ok = self.binary(*op, vs.next().unwrap(), vs.next().unwrap(), Type::Bool, line);
+                w!(self.out, "if (rv_unlikely(!({}))) {{", ok.c);
+                w!(self.out, "RvStr *l = rv_str_new(64), *r = rv_str_new(64);");
+                w!(self.out, "{show}(&l, {x}, true); {show}(&r, {y}, true);");
+                w!(self.out, "rv_assert_cmp(\"{}\", l, r, {line});\n}}", crate::check::op_text(*op));
+            } else {
+                let v = self.ex(e);
+                w!(self.out, "if (rv_unlikely(!({}))) rv_panic_c(\"assert: shart bajarilmadi\", {line});", v.c);
+            }
+            return self.void();
+        }
         if name == "panic" {
             let v = self.ex(&args[0]);
             w!(self.out, "rv_panic({}, {line});", v.c);

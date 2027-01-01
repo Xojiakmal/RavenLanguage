@@ -342,7 +342,8 @@ impl Resolver<'_> {
         if name.starts_with('_') {
             self.diags.push(err("E0216", span, format!("`{name}` `{module}` modulining ichki nomi")));
         } else if !names.contains(name) {
-            self.diags.push(err("E0215", span, format!("`{module}` modulida `{name}` yo'q")));
+            let near = crate::hints::nearest(name, &names.iter().map(|n| n.as_str()).collect::<Vec<_>>());
+            self.diags.push(err("E0215", span, format!("`{module}` modulida `{name}` yo'q")).hint(span, near));
         }
         format!("{prefix}{name}")
     }
@@ -376,7 +377,7 @@ impl Resolver<'_> {
     }
 
     fn no_module(&mut self, m: &str, span: Span) {
-        self.diags.push(err("E0215", span, format!("`{m}` moduli import qilinmagan")));
+        self.diags.push(err("E0215", span, format!("`{m}` moduli import qilinmagan")).hint(span, crate::hints::value(m, &[])));
     }
 
     fn local(&self, n: &str) -> bool {

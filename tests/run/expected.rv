@@ -1,0 +1,62 @@
+// Kutilgan tip ro'yxat, lug'at, `if`, `match` va `Nom[T](...)` ichiga yetadi, `json` importisiz ham.
+struct Heap[T] {
+    items: List[T] = []
+    before: fn(T, T) -> bool
+}
+
+struct Task {
+    name: str
+    level: int
+}
+
+struct Pair[A, B] {
+    a: A
+    b: B
+}
+
+fn Heap[T].add(inout self, x: T) {
+    self.items.push(x)
+    var i = self.items.len - 1
+    while i > 0 and self.before(self.items[i], self.items[i - 1]) {
+        self.items.swap(i, i - 1)
+        i -= 1
+    }
+}
+
+fn by_level() -> Heap[Task] {
+    return Heap(before: fn(a, b) => a.level > b.level)
+}
+
+fn first(h: Heap[int]) -> int {
+    return h.items[0]
+}
+
+enum Color { Red, Green }
+
+fn main() {
+    let fs: List[fn(int) -> int] = [fn(x) => x + 1, fn(x) => x * 10]
+    print(fs.map(fn(f) => f(4)))
+    let m: Map[str, fn(int) -> bool] = {"juft": fn(x) => x % 2 == 0}
+    print(m["juft"](4))
+    let pick: fn(int) -> int = if fs.len > 5 { fn(x) => x } else { fn(x) => -x }
+    print(pick(3))
+    let o: Option[fn(str) -> str] = some(fn(s) => s.upper())
+    if some(f) = o { print(f("salom")) }
+
+    var tasks: Heap[Task] = Heap(before: fn(a, b) => a.level > b.level)
+    tasks.add(Task(name: "past", level: 1))
+    tasks.add(Task(name: "yuqori", level: 9))
+    print(tasks.items.map(fn(t) => t.name))
+    var again = by_level()
+    again.add(Task(name: "bitta", level: 2))
+    print(again.items.len)
+    print(first(Heap(items: [7, 8], before: fn(a, b) => a < b)))
+
+    let hs: List[Heap[int]] = [Heap(before: fn(a, b) => a < b), Heap(items: [5], before: fn(a, b) => a > b)]
+    print(hs.map(fn(h) => h.items.len))
+    let p: Pair[int, List[str]] = Pair(a: 1, b: [])
+    print(p)
+    let n: Option[Pair[int, Option[int]]] = some(Pair(a: 1, b: none))
+    print(n)
+    print(Color.Red == Color.Green)
+}
