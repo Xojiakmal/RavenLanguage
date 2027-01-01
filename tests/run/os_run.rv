@@ -9,4 +9,8 @@ fn main() {
         err(e) => print(e.message)
     }
     print(os.run("echo", ["a\u{0}b"]))
+
+    print(os.exec("bunday-dastur-yoq", []), os.exec("echo", ["a\u{0}b"]))
+    let _ = os.exec("sh", ["-c", "echo \"$1\"; exit 7", "sh", "o'rniga"])
+    print("bu yerga yetmaydi")
 }

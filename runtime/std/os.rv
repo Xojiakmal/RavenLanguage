@@ -8,6 +8,7 @@ extern "Raven" "raven/os.h" {
     fn _sleep(seconds: float) -> void
     fn _exit(code: int) -> void
     fn _run(words: str) -> int
+    fn _exec(words: str) -> void
     fn _stopping() -> bool
     fn _error() -> str
 }
@@ -29,11 +30,22 @@ fn sleep(seconds: float) { _sleep(seconds) }
 // Dasturni ishga tushirib, tugashini kutadi va chiqish kodini beradi. Kirish va chiqish umumiy.
 // Qobiq (shell) qatnashmaydi: argumentlar qanday bo'lsa, shunday yetib boradi.
 fn run(program: str, args: List[str]) -> Result[int] {
-    var words = "{program.len}:{program}"
-    for a in args { words += "{a.len}:{a}" }
-    let code = _run(words)
+    let code = _run(_words(program, args))
     if code < 0 { return err("{program}: {_error()}") }
     return ok(code)
+}
+
+fn _words(program: str, args: List[str]) -> str {
+    var words = "{program.len}:{program}"
+    for a in args { words += "{a.len}:{a}" }
+    return words
+}
+
+// Shu dastur o'rniga boshqasini ishga tushiradi: signallar va chiqish kodi to'g'ridan-to'g'ri unga tegishli.
+// Faqat ishga tushirib bo'lmasa qaytadi.
+fn exec(program: str, args: List[str]) -> Result[void] {
+    _exec(_words(program, args))
+    return err("{program}: {_error()}")
 }
 
 // Dasturni to'xtatish so'raldimi (SIGTERM yoki Ctrl+C). Birinchi chaqiruvdan boshlab signal dasturni o'ldirmaydi:

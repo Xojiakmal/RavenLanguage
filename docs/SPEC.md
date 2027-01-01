@@ -214,7 +214,7 @@ fn main() {
 ### 9.5. `fs`, `os`
 
 - `fs`: `read(yo'l) -> Result[str]`, `write append rename mkdir remove` (`Result[void]`), `list(yo'l) -> Result[List[str]]`, `exists`, `is_dir`. Faqat matn: `read` UTF-8 bo'lmagan faylda xato beradi, bunday faylni `base64(yo'l) -> Result[str]` o'qiydi.
-- `os`: `env(nom) -> Option[str]`, `time() -> float` (Unix vaqti, soniya), `clock()` (o'lchash uchun, orqaga yurmaydi), `sleep(soniya)`, `exit(kod)`, `run(dastur, argumentlar) -> Result[int]` (qobiqsiz ishga tushiradi, tugashini kutadi va chiqish kodini beradi; signaldan o'lsa 128 + signal), `stopping() -> bool` (to'xtatish so'raldimi: birinchi chaqiruvdan boshlab SIGTERM va Ctrl+C dasturni o'ldirmaydi, sikl shuni tekshirib chiqadi; ikkinchi signal darhol to'xtatadi).
+- `os`: `env(nom) -> Option[str]`, `time() -> float` (Unix vaqti, soniya), `clock()` (o'lchash uchun, orqaga yurmaydi), `sleep(soniya)`, `exit(kod)`, `run(dastur, argumentlar) -> Result[int]` (qobiqsiz ishga tushiradi, tugashini kutadi va chiqish kodini beradi; signaldan o'lsa 128 + signal), `exec(dastur, argumentlar) -> Result[void]` (shu jarayon o'rniga ishga tushiradi, faqat xato bo'lsa qaytadi), `stopping() -> bool` (to'xtatish so'raldimi: birinchi chaqiruvdan boshlab SIGTERM va Ctrl+C dasturni o'ldirmaydi, sikl shuni tekshirib chiqadi; ikkinchi signal darhol to'xtatadi).
 - Tashqaridan kelgan boshqa satrlarda (`input`, `args`, `env`, fayl nomlari, HTTP, SQLite, C dan qaytgan matn) noto'g'ri UTF-8 baytlar U+FFFD bo'ladi.
 
 ### 9.6. `http`

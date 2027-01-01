@@ -4,6 +4,7 @@
 #include <spawn.h>
 #include <sys/wait.h>
 #include <time.h>
+#include <unistd.h>
 
 #define os_error rv_error
 
@@ -48,17 +49,16 @@ static bool os_stopping(void) {
 }
 static void os_exit(int64_t code) { rv_exit((int)(code & 255)); }
 
-// So'zlar "uzunlik:matn" ko'rinishida ketma-ket. Signaldan o'lgan dastur kodi qobiqdagidek 128 + signal.
-static int64_t os_run(RvStr* words) {
+// So'zlar "uzunlik:matn" ko'rinishida ketma-ket. `argv` va `text` ni chaqirgan bo'shatadi.
+static char** os_words(RvStr* words, char** text) {
     if (strlen(words->data) != (size_t)words->len) {
         rv_fail("argument", "ichida nol bayt bor");
-        return -1;
+        return NULL;
     }
     // Har so'z kamida ikki belgi ("0:").
     char** argv = rv_alloc(((size_t)words->len / 2 + 1) * sizeof(char*));
-    char* text = rv_alloc((size_t)words->len + 1);
+    char* to = *text = rv_alloc((size_t)words->len + 1);
     size_t argc = 0;
-    char* to = text;
     for (const char* p = words->data; *p;) {
         char* end;
         size_t n = strtoull(p, &end, 10);
@@ -68,6 +68,34 @@ static int64_t os_run(RvStr* words) {
         p = end + 1 + n;
     }
     argv[argc] = NULL;
+    return argv;
+}
+// Shu jarayon o'rniga dastur ishga tushadi: qaytgan bo'lsa, xato.
+static void os_exec(RvStr* words) {
+    char* text;
+    char** argv = os_words(words, &text);
+    if (!argv) return;
+    rv_flush();
+    sigset_t none, was;
+    sigemptyset(&none);
+    const int usual[] = {SIGPIPE, SIGINT, SIGTERM};
+    struct sigaction old[3], dfl = {.sa_handler = SIG_DFL};
+    for (int i = 0; i < 3; i++) sigaction(usual[i], &dfl, &old[i]);
+    pthread_sigmask(SIG_SETMASK, &none, &was);
+    execvp(argv[0], argv);
+    int e = errno;
+    pthread_sigmask(SIG_SETMASK, &was, NULL);
+    for (int i = 0; i < 3; i++) sigaction(usual[i], &old[i], NULL);
+    free(argv);
+    free(text);
+    rv_fail("", strerror(e));
+}
+
+// Signaldan o'lgan dastur kodi qobiqdagidek 128 + signal.
+static int64_t os_run(RvStr* words) {
+    char* text;
+    char** argv = os_words(words, &text);
+    if (!argv) return -1;
     rv_flush();
     // Bu dastur e'tiborsiz qoldirgan yoki to'sgan signallar bolaga o'tmasin.
     posix_spawnattr_t at;

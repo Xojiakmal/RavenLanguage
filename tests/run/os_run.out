@@ -4,3 +4,5 @@ ok(0)
 ok(7) ok(137) ok(0)
 bunday-dastur-yoq: No such file or directory
 err(Error(message: "echo: argument: ichida nol bayt bor"))
+err(Error(message: "bunday-dastur-yoq: No such file or directory")) err(Error(message: "echo: argument: ichida nol bayt bor"))
+o'rniga
