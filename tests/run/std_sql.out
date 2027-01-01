@@ -1,6 +1,11 @@
 err(Error(message: "sql: manzil `sqlite:`, `postgres://` yoki `mysql://` bilan boshlanadi"))
 err(Error(message: "sql: fayl nomi yo'q"))
 true
+err(Error(message: "sql: manzil noto'g'ri: login, parol va sozlamadagi `@ / ? %` belgilarini %XX ko'rinishida yozing"))
+err(Error(message: "sql: manzil noto'g'ri: login, parol va sozlamadagi `@ / ? %` belgilarini %XX ko'rinishida yozing"))
+err(Error(message: "sql: manzil noto'g'ri: login, parol va sozlamadagi `@ / ? %` belgilarini %XX ko'rinishida yozing"))
+err(Error(message: "sql: manzil noto'g'ri: login, parol va sozlamadagi `@ / ? %` belgilarini %XX ko'rinishida yozing"))
+err(Error(message: "sql: manzil noto'g'ri: login, parol va sozlamadagi `@ / ? %` belgilarini %XX ko'rinishida yozing"))
 1
 2
 2

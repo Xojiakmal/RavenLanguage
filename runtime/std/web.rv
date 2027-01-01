@@ -147,6 +147,9 @@ fn _request() -> Req {
 
 fn Req.header(self, name: str) -> Option[str] { return self.headers.get(name.lower()) }
 
+// So'ralgan manzil `?` dan keyingisi bilan, qayta ishlatsa bo'ladigan ko'rinishda: `web.redirect(r.url())`.
+fn Req.url(self) -> str { return if self._query == "" { _escape(self.path) } else { "{_escape(self.path)}?{self._query}" } }
+
 // Yo'ldagi yoki `?` dan keyingi qiymat. Yo'q bo'lsa, 400.
 fn Req.arg(self, name: str) -> Result[str] {
     match self.params.get(name) {
@@ -527,12 +530,16 @@ fn _worker[S](app: App[S]) {
 
 fn _serve[S](app: App[S], r: Req) {
     let refused = _refused()
-    let result = if refused != "" { some(fail(403, refused)) } else { _try(app, r) }
+    if refused == "" and _kind() == 5 {
+        _serve_socket(app, r)
+        return
+    }
+    let result = if refused != "" { some(fail(403, refused)) } else { _try(app, _chain(app), r) }
     match result {
         some(x) => {
             match x {
                 ok(rep) => {
-                    if rep._kind == 3 { _open_socket(app, r, rep) } else if not _finish(r, rep) { _fail(app, r, Error(message: "Topilmadi", code: 404)) }
+                    if not _finish(r, rep) { _fail(app, r, Error(message: "Topilmadi", code: 404)) }
                 }
                 err(e) => { _fail(app, r, e) }
             }
@@ -576,9 +583,9 @@ fn _error_page(code: int, text: str) -> str {
 }
 
 // Panic bo'lsa, none: `_guard` ikkinchi marta false qaytaradi.
-fn _try[S](app: App[S], r: Req) -> Option[Result[Reply]] {
+fn _try[S](app: App[S], chain: Next[S], r: Req) -> Option[Result[Reply]] {
     if _guard() {
-        let x = _chain(app).run(r, app._state)
+        let x = chain.run(r, app._state)
         _unguard()
         return some(x)
     }
@@ -600,7 +607,7 @@ fn _chain[S](app: App[S]) -> Next[S] {
         if u.prefix == "/" or _under(u.prefix) { chain.push(u.run) }
     }
     let kind = _kind()
-    let last = if kind == 0 { app._handlers[_at()] } else if kind == 1 { _static } else if kind == 5 { _upgrade } else { _no_route }
+    let last = if kind == 0 { app._handlers[_at()] } else if kind == 1 { _static } else { _no_route }
     return Next(_chain: chain, _at: 0, _last: last)
 }
 
@@ -662,8 +669,41 @@ fn Socket.close(self) { _ws_close(self._id) }
 // Mavzudagi hamma ulanishga yuboradi. Kutmaydi: o'qib ulgurmayotgan mijoz uziladi.
 fn publish(topic: str, text: str) { _ws_publish(topic, text) }
 
+// Middleware'lar o'zgartirgan so'rov va holat.
+struct Passed[S] { r: Req, s: S }
+
+fn _serve_socket[S](app: App[S], r: Req) {
+    let pass: Channel[Passed[S]] = channel(1)
+    var chain = _chain(app)
+    chain._last = fn(q: Req, s: S) -> Result[Reply] {
+        let rep = _upgrade()?
+        // Middleware `next.run` ni ikki marta chaqirsa, oxirgisi qoladi.
+        let _ = pass.try_recv()
+        pass.send(Passed(r: q, s: s))
+        return ok(rep)
+    }
+    match _try(app, chain, r) {
+        some(x) => {
+            match x {
+                ok(rep) => {
+                    if rep._kind == 3 {
+                        match pass.try_recv() {
+                            some(p) => { _open_socket(app, p, rep) }
+                            none => {}
+                        }
+                    } else if not _finish(r, rep) {
+                        _fail(app, r, Error(message: "Topilmadi", code: 404))
+                    }
+                }
+                err(e) => { _fail(app, r, e) }
+            }
+        }
+        none => { _fail(app, r, Error(message: _error(), code: 0)) }
+    }
+}
+
 // Middleware'lardan keyingi oxirgi qadam: 101 belgisini qaytaradi, ulanishni `_open_socket` ochadi.
-fn _upgrade[S](r: Req, s: S) -> Result[Reply] {
+fn _upgrade() -> Result[Reply] {
     let code = _ws_check()
     if code == 426 {
         var rep = text(426, "Bu manzil faqat WebSocket uchun")?
@@ -676,21 +716,22 @@ fn _upgrade[S](r: Req, s: S) -> Result[Reply] {
     return ok(Reply(status: 101, headers: {}, body: "", _cookies: [], _kind: 3, _path: ""))
 }
 
-fn _open_socket[S](app: App[S], r: Req, rep: Reply) {
+fn _open_socket[S](app: App[S], p: Passed[S], rep: Reply) {
+    let r = p.r
     for k, v in rep.headers { _header(k, v) }
     let secure = if r.https { "; Secure" } else { "" }
     for c in rep._cookies { _header("Set-Cookie", "{c}{secure}") }
     let id = _ws_open(app.max_sockets, app.max_message)
     if id == -1 { _fail(app, r, Error(message: "Ulanishlar juda ko'p", code: 503)) }
-    if id >= 0 and not _start_socket(app, r, id) {
+    if id >= 0 and not _start_socket(app, p, id) {
         _log_error(_error())
         _ws_end(id, 1011, "")
     }
 }
 
-fn _start_socket[S](app: App[S], r: Req, id: int) -> bool {
+fn _start_socket[S](app: App[S], p: Passed[S], id: int) -> bool {
     if _guard() {
-        spawn _socket(app._sockets[_at()], r, app._state, Socket(_id: id))
+        spawn _socket(app._sockets[_at()], p.r, p.s, Socket(_id: id))
         _unguard()
         return true
     }

@@ -673,6 +673,13 @@ fn web_socket() {
         assert!(head.starts_with(&format!("HTTP/1.1 {code} ")), "{path} {extra} {head}");
     }
 
+    // Middleware o'zgartirgan holat handler'ga yetadi.
+    for (path, extra, want) in [("/live/a%23%25?x=%20", "", "mehmon /live/a%23%25?x=%20"), ("/admin/live/a", "X-Key: kalit\r\n", "admin /admin/live/a")] {
+        let (mut k, _) = Sock::open(&s, path, extra, b"");
+        k.say("kim");
+        k.hear(want);
+    }
+
     // Uzunliklar, bo'laklar, orasidagi ping, baytma-bayt kelish.
     for n in [0, 125, 126, 65535, 65536] {
         let t = "z".repeat(n);

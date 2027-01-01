@@ -1135,6 +1135,17 @@ static int sql_abandon(bool mark) {
     return n;
 }
 
+// Login yoki paroldagi `@ / ? %` kodlanmasa, manzil noto'g'ri bo'linadi va parolning bir qismi
+// kutubxonaning xato matnida (host yoki port nomi bo'lib) chiqib qoladi.
+static bool sql_url_ok(const char* u) {
+    u = strstr(u, "://") + 3;
+    const char *at = strchr(u, '@'), *end = u + strcspn(u, "/?");
+    if (at && (at > end || strchr(at + 1, '@'))) return false;
+    for (; (u = strchr(u, '%')); u++)
+        if (!isxdigit((uint8_t)u[1]) || !isxdigit((uint8_t)u[2]) || !memcmp(u + 1, "00", 2)) return false;
+    return true;
+}
+
 static int64_t sql_open(RvStr* url, int64_t size) {
     pthread_once(&sql_once, sql_start);
     const char* u = url->data;
@@ -1142,6 +1153,7 @@ static int64_t sql_open(RvStr* url, int64_t size) {
     const char* why = NULL;
     if (kind < 0) why = "manzil `sqlite:`, `postgres://` yoki `mysql://` bilan boshlanadi";
     else if (strlen(u) != (size_t)url->len) why = "manzilda nol bayt bor";
+    else if (kind != SQL_LITE && !sql_url_ok(u)) why = "manzil noto'g'ri: login, parol va sozlamadagi `@ / ? %` belgilarini %XX ko'rinishida yozing";
     else if (size < 0 || size > 10000) why = "pul hajmi 0 dan 10000 gacha";
     else if (kind == SQL_LITE) pthread_once(&sq_once, sq_load), why = sq_why[0] ? sq_why : NULL;
     else if (kind == SQL_PG) pthread_once(&pg_once, pg_load), why = pg_why[0] ? pg_why : NULL;

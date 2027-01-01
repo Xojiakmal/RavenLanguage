@@ -2,7 +2,7 @@ import os
 import sqlite
 import web
 
-struct St { db: sqlite.Db, auth: web.Auth }
+struct St { db: sqlite.Db, auth: web.Auth, who: str }
 
 struct Note { id: int, text: str }
 
@@ -88,7 +88,9 @@ fn head(r: web.Req, s: St, next: web.Next[St]) -> Result[web.Reply] {
 
 fn admin(r: web.Req, s: St, next: web.Next[St]) -> Result[web.Reply] {
     if r.header("X-Key").or_else("") != "kalit" { return web.fail(403, "Ruxsat yo'q") }
-    return next.run(r, s)
+    var x = s
+    x.who = "admin"
+    return next.run(r, x)
 }
 
 fn live(r: web.Req, s: St, ws: web.Socket) -> Result[void] {
@@ -105,6 +107,7 @@ fn live(r: web.Req, s: St, ws: web.Socket) -> Result[void] {
                 if text == "chiq" { ws.leave(r.params["room"]) }
                 if text == "band" { os.sleep(3.0) }
                 if text == "json" { ws.json({"ip": r.ip, "til": r.cookie("til").or_else("-")}) }
+                if text == "kim" { ws.send("{s.who} {r.url()}") }
                 if text == "tx" { s.db.exec("begin immediate", [])? }
                 if text == "tx" { return ok() }
                 if text.starts_with("katta ") { ws.send("x".repeat(text.slice(6, text.len).to_int().or_else(0))) }
@@ -128,7 +131,7 @@ fn ticks(r: web.Req, s: St, ws: web.Socket) -> Result[void] {
 fn main() -> Result[void] {
     let db = sqlite.open(":memory:")?
     db.exec("create table notes(id integer primary key, text text)", [])?
-    var app = web.app(St(db: db, auth: web.auth(db)?))
+    var app = web.app(St(db: db, auth: web.auth(db)?, who: "mehmon"))
     app.cors = ["https://ok.uz"]
     app.use(head)
     app.use_at("/admin", admin)

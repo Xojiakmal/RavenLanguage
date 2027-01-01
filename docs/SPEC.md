@@ -268,7 +268,7 @@ let id = db.insert("insert into users(name) values(?)", ["Ali"])?
 let users: List[User] = db.select("select id, name from users where id > ?", [0])?
 ```
 
-- Manzil: `sqlite:app.db`, `sqlite::memory:`, `postgres://...` (libpq'ning hamma sozlamalari bilan) yoki `mysql://ism:parol@host:port/baza`. Paroldagi maxsus belgilar `%XX` bilan yoziladi. MySQL sozlamalari: `?socket=/yo'l`, `?tls=on` (shifrlash majburiy), `?tls=verify` (sertifikat ham tekshiriladi); ularsiz ulanish shifrlanmagan bo'lishi mumkin.
+- Manzil: `sqlite:app.db`, `sqlite::memory:`, `postgres://...` (libpq'ning hamma sozlamalari bilan) yoki `mysql://ism:parol@host:port/baza`. Login va paroldagi `@ / ? % :` belgilari `%XX` bilan yoziladi. MySQL sozlamalari: `?socket=/yo'l`, `?tls=on` (shifrlash majburiy), `?tls=verify` (sertifikat ham tekshiriladi); ularsiz ulanish shifrlanmagan bo'lishi mumkin.
 - Kutubxona ish vaqtida yuklanadi: `libsqlite3`, `libpq` yoki `libmariadb`, faqat ishlatilgani kerak.
 - `open_with(manzil, n)` puldagi ulanishlar sonini cheklaydi. `open` protsessorga qarab 4 dan 32 gacha tanlaydi. Hammasi band bo'lsa, navbat 5 soniya siljimaganda `sql.RETRY` kodli xato qaytadi. Uzilgan ulanish navbatdagi so'rovdan oldin almashtiriladi, bajarilayotgan so'rov esa takrorlanmaydi: xatosi qaytadi.
 - `exec query select tx last_id close` `sqlite` dagidek, `kind()` baza turi: `"sqlite"`, `"postgres"`, `"mysql"`. `insert(sql, qiymatlar) -> Result[int]` bitta qator qo'shib, uning `id` ustunini qaytaradi.
@@ -315,7 +315,7 @@ return app.run(8080)
 
 **So'rov.** `Req`: `method path params query headers body ip https`. Faylli formada `body` bo'sh.
 
-- `arg(nom) -> Result[str]`, `int(nom) -> Result[int]`: yo'ldan, bo'lmasa `?` dan. Yo'qligi 400, yo'ldagi son emas matn 404. `header(nom)`, `cookie(nom)`: `Option[str]`.
+- `arg(nom) -> Result[str]`, `int(nom) -> Result[int]`: yo'ldan, bo'lmasa `?` dan. Yo'qligi 400, yo'ldagi son emas matn 404. `header(nom)`, `cookie(nom)`: `Option[str]`. `url()`: yo'l va `?` dan keyingisi, qayta ishlatsa bo'ladigan ko'rinishda.
 - `data() -> Result[T]` JSON yoki formadan (tana turi `Content-Type` dan), `args() -> Result[T]` `?` dan. Xatosi 400. Forma va `?` da: `on` `true`, yo'q `bool` `false`, bitta qiymat ro'yxatga, bo'sh matn `Option` da `none`.
 - `file(nom) -> Result[File]` (tanlanmasa 400), `files(nom) -> Result[List[File]]`. `File`: `name type size`, `text()`, `save(papka, [".png"]) -> Result[str]` tasodifiy nom qaytaradi, boshqa kengaytma 400. Fayl mazmuni tekshirilmaydi.
 
@@ -346,7 +346,7 @@ return app.run(8080)
 - Boshqa `<script>` va `<style>` ichida, `on*` atributlarda va qo'shtirnoqsiz atributda `{{ }}` xato.
 - Ifoda: nom, `.maydon`, satr, son, `true false null`, `not and or`, solishtirish. Arifmetika yo'q. Yolg'on: `0`, `""`, bo'sh ro'yxat va lug'at, `null`, yo'q nom. `{{ }}` da yo'q nom xato.
 
-**WebSocket.** `app.ws(yo'l, f)`, `f: fn(web.Req, S, web.Socket) -> Result[void]`. Middleware ulanishdan oldin ishlaydi, `Origin` shu sayt yoki `cors` dan bo'lishi kerak.
+**WebSocket.** `app.ws(yo'l, f)`, `f: fn(web.Req, S, web.Socket) -> Result[void]`. Middleware ulanishdan oldin ishlaydi va `next.run` ga bergan so'rovi bilan holati `f` ga yetadi, `Origin` shu sayt yoki `cors` dan bo'lishi kerak.
 
 - `ws.recv() -> Option[str]` (`none`: yopildi), `ws.send(matn)`, `ws.json(qiymat)`, `ws.is_open()`, `ws.close()`. `f` tugasa, ulanish yopiladi: `ok` 1000, 400..499 kodli xato 1008 va matni bilan, boshqasi va panic 1011 (aslisi stderr'ga).
 - `ws.join(mavzu)`, `ws.leave(mavzu)`; `web.publish(mavzu, matn)` istalgan oqimdan, kutmaydi.

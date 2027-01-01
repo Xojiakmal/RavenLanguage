@@ -152,6 +152,8 @@ fn main() {
     print(sql.open("oracle://x"))
     print(sql.open("sqlite:"))
     print(sql.open("sqlite:/yoq/a.db").is_err())
+    // Parol xato matnida ko'rinmaydi.
+    for bad in ["postgres://u:sir/so'z@h/b", "postgres://u:sir@so'z@h/b", "postgres://u:sir?@h/b", "mysql://u:100%@h/b", "mysql://u:a%00b@h/b"] { print(sql.open(bad)) }
     match run(os.env("SQL_URL").or_else("sqlite::memory:")) {
         ok(_) => print("tamom")
         err(e) => print("xato: {e}")
