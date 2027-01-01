@@ -9,6 +9,7 @@ Til qoidalarining yagona manbai. Kompilyator va hujjat farq qilsa, avval shu fay
 - Kalit so'zlar: `fn struct enum let var if else while for in match return break continue and or not true false inout self import extern spawn`.
 - `int` literali: `42`, `1_000_000`, `0xff`, `0b101`. `float` literali: `1.0`, `2.5e-3` (nuqta yoki `e` shart).
 - Satr: `"..."`, qochirishlar: `\n \t \r \\ \" \{ \} \u{1F600}`. `{ifoda}` qiymatni satrga qo'yadi; ifoda bir qatorda bo'ladi va ichida yana satr bo'lishi mumkin.
+- Xom satr: `"""..."""`. Qochirish ham, `{ }` ham yo'q, ko'p qatorli bo'la oladi. Matn yangi qatordan boshlansa, o'sha birinchi qator uzilishi, yopuvchi `"""` ning bo'sh qatori va hamma qatordagi umumiy chekinish olib tashlanadi. `{ifoda}` ichida u bir qatorda bo'ladi.
 - Gap qator oxirida tugaydi. Qator quyidagi hollarda davom etadi: `( )` yoki `[ ]` ichida; qator binar operator, `,` yoki `->` bilan tugasa; keyingi qator `.` bilan boshlansa. `;` yo'q.
 
 ## 2. Tiplar
@@ -47,6 +48,7 @@ fn Stack[T].push(inout self, v: T) { self.items.push(v) }
 - Yuqori darajadagi e'lonlar tartibi ahamiyatsiz. Global `var` yo'q.
 - Funksiya parametrlari va qaytish tipi doim yoziladi; `-> void` tushirib qoldiriladi.
 - Struct barcha maydonlari nomi bilan quriladi: `Point(x: 1, y: 2)`.
+- Maydonning boshlang'ich qiymati: `struct Letter { to: str, subject: str = "", cc: List[str] = [] }`. Qurishda bunday maydonni tashlab ketish mumkin. Qiymat konstanta bo'ladi: literal, yuqori darajadagi `let`, `none`, qiymatsiz variant, `[]` yoki `{}` (E0207).
 - Enum varianti: `Shape.circle(2.0)`, `Shape.empty`. `some none ok err` prefikssiz yoziladi.
 - Enum o'zini o'z ichiga olishi mumkin, kompilyator uni heap'ga joylaydi. Struct o'zini faqat `List`, `Map` yoki enum (`Option` ham) orqali o'z ichiga oladi.
 - Funksiya chaqiruvida argumentlar pozitsiya bo'yicha beriladi.
@@ -99,13 +101,15 @@ Ustuvorlik, balanddan pastga:
 - `{` ifoda o'rnida `Map` literali: `{"a": 1}`. Bo'sh `[]` va `{}` uchun tip kontekstdan ma'lum bo'lishi shart.
 - `if` va `match` ifoda bo'la oladi, bunda har shox bitta ifoda: `let m = if a > b { a } else { b }`.
 - `x?`: `Result` da xatoni, `Option` da `none` ni joriy funksiyadan qaytaradi. Funksiya mos ravishda `Result` yoki `Option` qaytarishi kerak.
-- Closure (nomsiz funksiya): `fn(a: int) -> int { return a + n }`. Parametr va qaytish tiplari yoziladi, `inout` parametr bo'lmaydi. Tashqi o'zgaruvchilarning **yaratilgan paytdagi nusxasini** ushlaydi: keyingi o'zgarishlar ko'rinmaydi, ichida ularni o'zgartirib bo'lmaydi. `return` va `?` closure'ning o'zidan qaytadi. `spawn` va kanalda ushlangan qiymatlar ham to'liq nusxalanadi.
+- Closure (nomsiz funksiya): `fn(a: int) -> int { return a + n }` yoki bitta ifoda uchun `fn(a) => a + n`. `=>` dan keyin blok kelmaydi. Parametr tipi yozilmasa, kutilayotgan tipdan olinadi (`xs.map(fn(x) => x + 1)`), u yerda ham bo'lmasa xato. Yozilmagan natija tipi kutilayotgan tipdan, u yo'q bo'lsa ifodadan yoki birinchi `return` dan olinadi. `=>` li closure'da `?` uchun natija tipi ma'lum bo'lishi kerak: `fn(s) -> Option[int] => some(s.to_int()? + 1)`. `inout` parametr bo'lmaydi. Tashqi o'zgaruvchilarning **yaratilgan paytdagi nusxasini** ushlaydi: keyingi o'zgarishlar ko'rinmaydi, ichida ularni o'zgartirib bo'lmaydi. `return` va `?` closure'ning o'zidan qaytadi. Maydondagi funksiya to'g'ridan-to'g'ri chaqiriladi: `s.run(x)`; shu nomli metod bo'lsa, metod ustun. `spawn` va kanalda ushlangan qiymatlar ham to'liq nusxalanadi.
 
 ## 6. Gaplar
 
 ```
 if a { } else if b { } else { }
+if some(u) = find(7) { } else { }
 while cond { }
+while some(job) = queue.pop() { }
 for i in 0..n { }          // n kirmaydi; 0..=n kiradi
 for x in xs { }            for i, x in xs { }
 for k in m { }             for k, v in m { }
@@ -116,6 +120,7 @@ match shape {
 }
 ```
 
+- `if namuna = ifoda` namuna mos kelsa bajariladi va nomlarni faqat o'z blokida bog'laydi. Namuna variant bo'ladi: `some(x)`, `ok(x)`, `circle(some(r))`. `else if` va ifoda sifatidagi `if` da ham bo'ladi. `while namuna = ifoda` ifodani har aylanishda qayta hisoblaydi va mos kelmaganda tugaydi.
 - Shart faqat `bool`. `= += -= *= /= %=` gap, ifoda emas. `x += f(&x)` `x = x + f(&x)` bilan bir xil: `x` ning `f` dan oldingi qiymati olinadi.
 - `for` boshlanishdagi qiymatni aylanadi: ichida ro'yxat o'zgarsa ham aylanish o'zgarmaydi.
 - `match` shoxi: `namuna => ` dan keyin ifoda, bitta gap (`x += 1`, `return`, `break`, `continue`) yoki blok. Shoxlar yangi qator bilan ajraladi. Ifoda sifatidagi `match` da faqat ifoda.
@@ -127,13 +132,13 @@ match shape {
 
 **Funksiyalar:** `print(x, ...)` (probel bilan ajratadi, yangi qator qo'shadi), `input() -> Option[str]`, `args() -> List[str]`, `panic(msg)`, `assert(shart, msg)`, `abs min max` (`int` yoki `float`), `sqrt pow floor ceil sin cos` (`float`).
 
-**str:** `len` (bayt soni, maydon), `upper() lower()` (ASCII), `trim() split(sep) contains(s) starts_with(s) ends_with(s) replace(a, b) repeat(n)`, `find(s) -> Option[int]`, `slice(a, b)` (bayt chegaralari, belgi o'rtasidan kesilsa panic), `chars() -> List[str]`, `byte(i) -> int`, `to_int() -> Option[int]`, `to_float() -> Option[float]`. `s[i]` yo'q. `split` va `replace` da qidirilayotgan bo'sh satr panic beradi. `input` va `args` dagi noto'g'ri UTF-8 baytlar U+FFFD bo'ladi.
+**str:** `len` (bayt soni, maydon), `upper() lower()` (ASCII), `trim() split(sep) contains(s) starts_with(s) ends_with(s) replace(a, b) repeat(n)`, `find(s) -> Option[int]`, `slice(a, b)` (bayt chegaralari, belgi o'rtasidan kesilsa panic), `chars() -> List[str]`, `byte(i) -> int`, `strip_prefix(s) strip_suffix(s) -> Option[str]`, `split_once(sep) -> Option[List[str]]` (birinchi `sep` ning ikki tomoni), `pad_left(n, s) pad_right(n, s)` (`n` belgigacha to'ldiradi, `s` bitta belgi), `to_int() -> Option[int]`, `to_float() -> Option[float]`. `s[i]` yo'q. `split` va `replace` da qidirilayotgan bo'sh satr panic beradi. `input` va `args` dagi noto'g'ri UTF-8 baytlar U+FFFD bo'ladi.
 
-**List:** `len` (maydon), `xs[i]` (chegaradan chiqsa panic), `get(i) -> Option[T]`, `push(x)`, `pop() -> Option[T]`, `insert(i, x)`, `remove(i) -> T`, `swap(i, j)`, `clear()`, `reverse()`, `slice(a, b)`, `contains(x)`, `index_of(x) -> Option[int]` (`Eq`), `sort()`, `sorted()` (`Ord`, barqaror), `sort_by(f)` (`f: fn(T, T) -> bool`, "oldin turadi"; barqaror). `List[str]` da `join(sep)`. `List.filled(n, x)` n ta nusxa yaratadi.
+**List:** `len` (maydon), `xs[i]` (chegaradan chiqsa panic), `get(i) -> Option[T]`, `push(x)`, `pop() -> Option[T]`, `insert(i, x)`, `remove(i) -> T`, `swap(i, j)`, `clear()`, `reverse()`, `slice(a, b)`, `contains(x)`, `index_of(x) -> Option[int]` (`Eq`), `sort()`, `sorted()` (`Ord`, barqaror), `sort_by(f)` (`f: fn(T, T) -> bool`, "oldin turadi"; barqaror), `last() -> Option[T]`, `extend(ys)`, `map(f) -> List[U]`, `filter(f)`, `find(f) -> Option[T]`, `any(f) all(f) -> bool`, `count(f) -> int` (`f: fn(T) -> bool`, `any all find` javob ma'lum bo'lishi bilan to'xtaydi). `List[str]` da `join(sep)`. `List.filled(n, x)` n ta nusxa yaratadi.
 
 **Map:** `len` (maydon), `m[k]` (kalit bo'lmasa panic), `m[k] = v`, `get(k) -> Option[V]`, `get_or(k, v)`, `add(k, n)` (qiymat `int` yoki `float`: `m[k] = m.get_or(k, 0) + n`, bitta qidiruv), `has(k)`, `remove(k) -> Option[V]`, `keys()`, `values()`, `clear()`.
 
-**Option, Result:** `is_some() is_none() is_ok() is_err()`, `or_else(qiymat)`, `unwrap()` (bo'lmasa panic).
+**Option, Result:** `is_some() is_none() is_ok() is_err()`, `or_else(qiymat)`, `unwrap()` (bo'lmasa panic). `Option` da `or_err("matn")` yoki `or_err(Error(...)) -> Result[T]`: `let u = users.get(i).or_err("topilmadi")?`.
 
 ### Satrga aylantirish
 
@@ -204,7 +209,7 @@ fn main() {
 - `json.Json`: `null bool(bool) int(int) float(float) str(str) list(List[Json]) map(Map[str, Json])`.
 - `Json` kutilgan joyda literal va mos qiymat o'zi aylanadi: `req.json(200, {"id": 1, "user": u, "tags": ["a", none]})`. Tiplar orasidagi yagona yashirin aylantirish shu.
 - `json.parse(matn) -> Result[Json]`, `json.encode(j) -> str`, `json.decode(matn) -> Result[T]`: tip kutilayotgan joydan olinadi, `let u: User = json.decode(s)?`. Xatoda joyi aytiladi: `tags[1]: satr kutilgan, bu yerda int`.
-- `decode` da ortiqcha maydonlar tashlab yuboriladi, `Option` maydon bo'lmasa `none`, boshqasi bo'lmasa xato.
+- `decode` da ortiqcha maydonlar tashlab yuboriladi, maydon bo'lmasa boshlang'ich qiymati, u yozilmagan bo'lsa `Option` da `none`, boshqasida xato. Kalit bor, qiymati `null` bo'lsa, boshlang'ich qiymat olinmaydi.
 - Metodlar: `to() -> Result[T]`, `get(kalit)` va `at(i)` (topilmasa `null`), `is_null() as_bool() as_int() as_float() as_str() as_list() as_map()` (`Option` qaytaradi).
 - `int` ga sig'magan son `float` bo'ladi. Ichma-ichlik chegarasi 512.
 - `let s: json.Shape[User] = json.shape()` tip tavsifini beradi: `s.name`, `s.fields` (har birida `name` va `type`) va `s.type`. `json.Type`: `json bool int float str choice(List[str]) list(Type) map(Type) option(Type) object(str, List[Field]) ref(str)`. O'zini ichida saqlagan struct ikkinchi marta `ref(nom)` bo'lib keladi. Struct bo'lmasa, `name` va `fields` bo'sh.

@@ -1,0 +1,5 @@
+struct A { x: int, y: int = 1 }
+
+fn main() {
+    print(A(y: 2)) // xato: E0315
+}

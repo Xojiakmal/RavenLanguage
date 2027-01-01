@@ -1,0 +1,59 @@
+import json
+import sql
+
+let LIMIT = 20
+
+enum Mode { fast, slow }
+
+struct Letter {
+    to: str
+    subject: str = ""
+    cc: List[str] = []
+    limit: int = LIMIT
+    mode: Mode = Mode.slow
+    ref: Option[int] = none
+    extra: Map[str, int] = {}
+    score: float = -1.5
+}
+
+struct Box[T] { item: Option[T] = none, items: List[T] = [] }
+
+struct Node { value: int = 0, next: List[Node] = [] }
+
+struct Inner { a: int, b: int = 5, c: bool = true }
+
+struct Row { id: int, name: str = "yo'q", inner: Inner, list: List[Inner] = [] }
+
+struct Flat { id: int, name: str = "yo'q" }
+
+fn main() -> Result[void] {
+    let l = Letter(to: "ali")
+    print(l)
+    print(Letter(to: "vali", limit: 3, subject: "salom"))
+    let b: Box[int] = Box()
+    print(b, Box(items: ["a"]))
+    print(Node(next: [Node(value: 1)]), Node() == Node(value: 0))
+
+    // JSON'da yo'q kalit ham boshlang'ich qiymatni oladi, noto'g'ri tip esa xato.
+    print(json.encode(l))
+    let back: Letter = json.decode("""{"to": "b", "cc": ["x"]}""")?
+    print(back)
+    let xs: List[Inner] = json.decode("""[{"a": 1}, {"a": 2, "b": 3, "c": false}]""")?
+    print(xs)
+    for s in ["""{"b": 1}""", """{"a": 1, "b": "x"}""", """{"a": 1, "b": null}"""] {
+        let r: Result[Inner] = json.decode(s)
+        print(r)
+    }
+
+    // So'rovda yo'q ustun xato, ustundagi JSON ichida esa qoida yuqoridagidek.
+    let db = sql.open("sqlite::memory:")?
+    db.exec("create table t (id int, name text, inner text, list text)", [])?
+    db.exec("insert into t values (1, 'a', ?, ?)", ["""{"a": 1}""", """[{"a": 4}]"""])?
+    let rows: List[Row] = db.select("select * from t", [])?
+    print(rows)
+    let miss: Result[List[Flat]] = db.select("select id from t", [])
+    print(miss)
+    let after: Inner = json.decode("""{"a": 9}""")?
+    print(after)
+    return ok()
+}

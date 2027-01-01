@@ -1149,10 +1149,20 @@ fn format() {
         if !o.status.success() {
             return Err(format!("{} formatlanmagan: raven fmt", f.display()));
         }
-        // Qator boshidagi bo'sh joy ma'noga ta'sir qilmaydi.
+        // Qator boshidagi bo'sh joy ma'noga ta'sir qilmaydi, faqat ko'p qatorli xom satr bundan mustasno.
         let src = std::fs::read_to_string(f).unwrap();
         let mut r = Rng(src.len() as u64 + 1);
-        let messy: String = src.lines().map(|l| format!("{}{}  \n", " ".repeat(r.below(9)), l.trim())).collect();
+        let mut raw = false;
+        let mut mess = |l: &str| {
+            let inside = raw;
+            raw ^= l.matches("\"\"\"").count() % 2 == 1;
+            match (inside, raw) {
+                (false, false) => format!("{}{}  \n", " ".repeat(r.below(9)), l.trim()),
+                (false, true) => format!("{}{l}\n", " ".repeat(r.below(9))),
+                _ => format!("{l}\n"),
+            }
+        };
+        let messy: String = src.lines().map(&mut mess).collect();
         if text(&fmt(&messy)) != src { Err(format!("{}: buzilgan bo'sh joy tiklanmadi", f.display())) } else { Ok(()) }
     });
     let mutants = Mutants::new();
@@ -1288,6 +1298,9 @@ fn lsp_session() {
         ("let r = ht|tp.get(\"\")", "import http"),
         ("let xs = [1]\n    print(xs.con|tains(1))", "fn List[int].contains(int) -> bool"),
         ("let xs = [[1.5]]\n    for x|s2 in xs { print(xs2) }", "xs2: List[float]"),
+        ("print([t].m|ap(fn(x) => x.id))", "fn List.map[T, U](self, f: fn(T) -> U) -> List[U]"),
+        ("print([t].map(fn(x|) => x.id))", "x: Task"),
+        ("if some(k|) = [t].last() { print(k) }", "k: Task"),
         // Boshqa joydagi xato ma'lumotni yo'q qilmaydi.
         ("let y: int = \"a\"\n    print(t|)", "t: Task"),
     ];
@@ -1299,7 +1312,7 @@ fn lsp_session() {
     assert_eq!(s.at("hover", uri, &main("print(1) |  ")), Json::Null);
 
     let labels = |r: Json| r.list().iter().map(|i| i.get("label").str().unwrap().to_string()).collect::<Vec<_>>();
-    let complete: [(&str, &[&str], &[&str]); 13] = [
+    let complete: [(&str, &[&str], &[&str]); 16] = [
         ("t.|", &["id", "title"], &["print", "if"]),
         ("if t.| {", &["id", "title"], &[]),
         ("print(\"{t.|}\")", &["id", "title"], &["print"]),
@@ -1310,8 +1323,11 @@ fn lsp_session() {
         ("let n = |", &["t", "print", "Task", "util", "match", "none"], &["title"]),
         ("let n = Task(id: 1, |)", &["title", "t"], &["id"]),
         ("match c {\n        red => 1\n        |\n    }", &["red", "rgb"], &["print"]),
-        ("\"\".|", &["len", "upper"], &["push", "join"]),
-        ("[\"\"].|", &["push", "join"], &["upper"]),
+        ("\"\".|", &["len", "upper", "split_once"], &["push", "join", "map"]),
+        ("[\"\"].|", &["push", "join", "map"], &["upper", "pad_left"]),
+        ("[t].last().|", &["or_else", "or_err"], &["push"]),
+        ("[t].map(fn(x) => x.|)", &["id", "title"], &["print"]),
+        ("if some(k) = [t].last() { k.| }", &["id", "title"], &["print"]),
         ("while t.id < 2 { |", &["t", "return"], &[]),
     ];
     for (body, has, not) in complete {
@@ -1330,6 +1346,8 @@ fn lsp_session() {
     let std = d.get("uri").str().unwrap().strip_prefix("file://").unwrap().to_string();
     let line = d.get("range").get("start").get("line").num().unwrap();
     assert!(std::fs::read_to_string(std).unwrap().lines().nth(line).unwrap().starts_with("fn get("));
+    let d = s.at("definition", uri, &main("print([1].fil|ter(fn(x) => x > 1))"));
+    assert!(d.get("uri").str().unwrap().ends_with("/raven/std/core.rv"), "{d:?}");
     let d = s.at("definition", uri, &main("print(util.tw|ice(1))"));
     let util = d.get("uri").str().unwrap().to_string();
     assert!(util.ends_with("/util.rv"));

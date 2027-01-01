@@ -1,0 +1,6 @@
+fn main() {
+    print([1].map(fn(x) {
+        if x > 2 { return "katta" }
+        return x // xato: E0301
+    }))
+}

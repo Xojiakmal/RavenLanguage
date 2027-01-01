@@ -1,0 +1,29 @@
+fn first_big(xs: List[int]) -> Result[int] {
+    let x = xs.find(fn(x) => x > 100).or_err("katta son yo'q")?
+    return ok(x)
+}
+
+fn main() {
+    let none_yet: List[int] = []
+    print(none_yet.last(), none_yet.any(fn(x) => true), none_yet.all(fn(x) => false), none_yet.count(fn(x) => true))
+    print([1, 2, 3].last(), [1, 2, 3].find(fn(x) => x > 1))
+
+    var xs = [1, 2]
+    let old = xs
+    xs.extend([3])
+    xs.extend(xs)
+    print(xs, old)
+    var grid = [[1], [2]]
+    grid[0].extend([9])
+    print(grid)
+
+    print("abc".strip_prefix("ab"), "abc".strip_prefix("x"), "abc".strip_prefix(""), "abc".strip_prefix("abcd"))
+    print("abc".strip_suffix("bc"), "abc".strip_suffix("x"), "abc".strip_suffix(""))
+    print("a=b=c".split_once("="), "abc".split_once("="), "=".split_once("="))
+    print("7".pad_left(3, "0"), "o'z".pad_right(5, "."), "uzun".pad_left(2, " "), "ş".pad_left(3, "é"))
+
+    print(first_big([1]), first_big([1, 200]))
+    let gone: Option[int] = none
+    print(gone.or_err(Error(message: "topilmadi", code: 404)), some(1).or_err("x"))
+    print("7".pad_left(3, "ab"))
+}

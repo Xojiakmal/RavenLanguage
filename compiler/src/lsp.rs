@@ -6,7 +6,7 @@ use crate::check::ide::{self, CURSOR, Ide, Kind, Place};
 use crate::diag::{Diag, Span};
 use crate::json::{Json, map};
 use crate::lexer::{self, KEYWORDS, Part, Tok, Token};
-use crate::modules::{self, Loaded, Overlay, STD};
+use crate::modules::{self, CORE, Loaded, Overlay, STD};
 use crate::{emit_c, fmt};
 use std::collections::{BTreeMap, HashSet};
 use std::io::{BufRead, Read, Write};
@@ -180,8 +180,9 @@ fn std_dir() -> Option<PathBuf> {
 }
 
 fn std_file(name: &str) -> Option<PathBuf> {
+    let core = (name == CORE.0).then_some(CORE.1);
     let name = name.strip_prefix("<std>/")?;
-    let text = STD.iter().find(|s| name.strip_suffix(".rv") == Some(s.0))?.1;
+    let text = core.or_else(|| Some(STD.iter().find(|s| name.strip_suffix(".rv") == Some(s.0))?.1))?;
     let dir = std_dir()?;
     let path = dir.join(name);
     if std::fs::read(&path).ok().as_deref() != Some(text.as_bytes()) {

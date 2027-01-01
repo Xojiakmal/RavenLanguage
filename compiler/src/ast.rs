@@ -30,7 +30,8 @@ pub struct TParam {
 pub struct StructDecl {
     pub name: Name,
     pub tparams: Vec<TParam>,
-    pub fields: Vec<(Name, TypeExpr)>,
+    /// Nomi, tipi va boshlang'ich qiymati.
+    pub fields: Vec<(Name, TypeExpr, Option<Expr>)>,
 }
 
 #[derive(Debug)]
@@ -43,7 +44,7 @@ pub struct EnumDecl {
 #[derive(Clone, Debug)]
 pub struct Param {
     pub name: Name,
-    /// `self` uchun `None`.
+    /// `self` uchun va nomsiz funksiyada tipi kutilayotgan joydan olinsa `None`.
     pub ty: Option<TypeExpr>,
     pub inout: bool,
 }
@@ -145,12 +146,14 @@ pub enum ExprKind {
     Closure(Box<Closure>),
 }
 
-/// `fn(a: int) -> int { ... }`: nomsiz funksiya.
+/// `fn(a: int) -> int { ... }` yoki `fn(a) => a + 1`: nomsiz funksiya.
 #[derive(Clone, Debug)]
 pub struct Closure {
     pub params: Vec<Param>,
     pub ret: Option<TypeExpr>,
     pub body: Vec<Stmt>,
+    /// `=>` bilan yozilgan: tanasi bitta `return ifoda`.
+    pub arrow: bool,
 }
 
 #[derive(Clone, Debug)]

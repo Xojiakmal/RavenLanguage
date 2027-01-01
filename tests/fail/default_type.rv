@@ -1,0 +1,5 @@
+struct A { x: int = "a" } // xato: E0301
+
+fn main() {
+    print(A())
+}

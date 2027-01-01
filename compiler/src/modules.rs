@@ -23,6 +23,11 @@ pub const STD: &[(&str, &str)] = &[
     ("smtp", include_str!("../../runtime/std/smtp.rv")),
 ];
 
+/// O'rnatilgan tiplarning Raven'da yozilgan metodlari. Har dasturga importsiz qo'shiladi.
+pub const CORE: (&str, &str) = ("<std>/core.rv", include_str!("../../runtime/std/core.rv"));
+/// Foydalanuvchi moduli bunday prefiks ololmaydi.
+pub const CORE_PREFIX: &str = "#.";
+
 /// Standart modullarning C qismi, chiqarish tartibida.
 pub const STD_C: &[(&str, &str)] = &[
     ("raven/fs.h", include_str!("../../runtime/std/fs.h")),
@@ -99,6 +104,7 @@ pub fn load(file: &str, src: String, ide: Option<&Overlay>) -> Loaded {
         l.imports(i);
         i += 1;
     }
+    l.add(CORE.0.into(), CORE.1.into(), CORE_PREFIX.into(), None);
     if l.diags.is_empty() || ide.is_some() {
         let all: Vec<(String, HashSet<String>)> =
             l.modules.iter().map(|m| (m.prefix.clone(), m.names.clone())).collect();
@@ -286,7 +292,11 @@ impl Resolver<'_> {
         match d {
             Decl::Struct(s) => {
                 self.tparams = s.tparams.iter().map(|t| t.name.s.clone()).collect();
-                s.fields.iter_mut().for_each(|f| self.ty(&mut f.1));
+                self.scopes.clear();
+                for (_, t, default) in &mut s.fields {
+                    self.ty(t);
+                    default.iter_mut().for_each(|e| self.expr(e));
+                }
                 self.own(&mut s.name);
             }
             Decl::Enum(e) => {

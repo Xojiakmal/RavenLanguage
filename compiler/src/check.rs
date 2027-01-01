@@ -3,6 +3,7 @@
 use crate::ast::*;
 use crate::diag::{Diag, Span, err};
 use crate::exhaust;
+use crate::modules::CORE_PREFIX;
 use crate::tir::*;
 use crate::types::*;
 use std::borrow::Cow;
@@ -15,6 +16,8 @@ pub mod ide;
 enum Head {
     Struct(usize),
     Enum(usize),
+    List,
+    Str,
 }
 
 struct Sig {
@@ -110,6 +113,10 @@ struct Checker {
     f: FnState,
     /// Closure tanalari: `sigs` dan keyingi raqamlar.
     closures: Vec<TFn>,
+    /// `Program::defaults`.
+    defaults: HashMap<(usize, usize), usize>,
+    /// `Program::core`.
+    core: std::ops::Range<usize>,
     ide: Option<ide::Ide>,
 }
 
@@ -142,6 +149,8 @@ fn run(decls: &[Decl], ide: Option<ide::Ide>) -> (Option<Program>, Vec<Diag>, Op
         prefix: String::new(),
         f: FnState::default(),
         closures: vec![],
+        defaults: HashMap::new(),
+        core: 0..0,
         ide,
     };
     c.declare(decls);
@@ -185,7 +194,7 @@ fn run(decls: &[Decl], ide: Option<ide::Ide>) -> (Option<Program>, Vec<Diag>, Op
             }
         }
         fns.append(&mut c.closures);
-        (Some(Program { defs: c.defs, fns, main, links, json: c.json, files: vec![] }), vec![], c.ide)
+        (Some(Program { defs: c.defs, defaults: c.defaults, core: c.core, fns, main, links, json: c.json, files: vec![] }), vec![], c.ide)
     } else {
         c.diags.sort_by_key(|d| (d.span.file, d.span.line, d.span.col));
         (None, c.diags, c.ide)
@@ -253,7 +262,7 @@ impl Checker {
                 Decl::Struct(s) => {
                     self.f.tparams = self.defs.structs[si].tparams.clone();
                     let mut fields: Vec<(String, Type)> = Vec::new();
-                    for (n, t) in &s.fields {
+                    for (n, t, _) in &s.fields {
                         if fields.iter().any(|f| f.0 == n.s) {
                             self.error("E0203", n.span, format!("`{}` maydoni takrorlangan", n.s));
                         }
@@ -309,6 +318,66 @@ impl Checker {
                 Decl::Fn(f) => self.signature(f),
                 _ => {}
             }
+        }
+        si = 1;
+        for d in decls {
+            if let Decl::Struct(s) = d {
+                for (k, f) in s.fields.iter().enumerate() {
+                    if let Some(e) = &f.2 {
+                        self.default_value(&s.name.s, si, k, e);
+                    }
+                }
+                si += 1;
+            }
+        }
+    }
+
+    /// Maydonning boshlang'ich qiymati har safar yangidan quriladi: parametrsiz funksiya bo'lib saqlanadi.
+    fn default_value(&mut self, name: &str, si: usize, k: usize, e: &Expr) {
+        self.prefix = name.rsplit_once('.').map(|(m, _)| format!("{m}.")).unwrap_or_default();
+        let ret = self.defs.structs[si].fields[k].1.clone();
+        self.f = FnState {
+            tparams: self.defs.structs[si].tparams.clone(),
+            ret: Some(ret.clone()),
+            scopes: vec![HashMap::new()],
+            ..Default::default()
+        };
+        if !self.is_constant(e) {
+            let msg = "boshlang'ich qiymat konstanta bo'ladi: literal, `none`, variant, `[]` yoki `{}`";
+            self.error("E0207", e.span, msg);
+        }
+        let v = self.want(e, &ret);
+        self.flush();
+        self.settle();
+        let st = std::mem::take(&mut self.f);
+        self.defaults.insert((si, k), self.sigs.len() + self.closures.len());
+        self.closures.push(TFn {
+            name: "default".into(),
+            params: 0,
+            ret,
+            locals: st.locals,
+            body: vec![TStmt { kind: TStmtKind::Return(Some(v)), line: e.span.loc() }],
+            vars: st.vars,
+            ext: None,
+            link: 0,
+            captures: None,
+        });
+    }
+
+    /// Hisoblanmaydigan qiymat: har joyda bir xil va xato bera olmaydi.
+    fn is_constant(&self, e: &Expr) -> bool {
+        match &e.kind {
+            ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_) => true,
+            ExprKind::Str(p) => p.iter().all(|p| matches!(p, StrPart::Lit(_))),
+            ExprKind::Name(n) => n == "none" || self.consts.contains_key(&*self.global(n)),
+            ExprKind::Unary(UnOp::Neg, a) => matches!(a.kind, ExprKind::Int(_) | ExprKind::Float(_)),
+            ExprKind::List(v) => v.iter().all(|e| self.is_constant(e)),
+            ExprKind::Map(v) => v.iter().all(|(a, b)| self.is_constant(a) && self.is_constant(b)),
+            ExprKind::Field(b, _) => self.enum_name(b).is_some(),
+            ExprKind::Call(f, a) => {
+                matches!(&f.kind, ExprKind::Name(n) if n == "some") && a.iter().all(|a| !a.amp && self.is_constant(&a.expr))
+            }
+            _ => false,
         }
     }
 
@@ -387,15 +456,28 @@ impl Checker {
         let id = self.sigs.len();
         let mut tparams = self.tparam_infos(&f.tparams);
         let mut self_ty = Type::Err;
+        let core = f.module == CORE_PREFIX;
+        if core {
+            let start = if self.core.is_empty() { id } else { self.core.start };
+            self.core = start..id + 1;
+        }
         if let Some(owner) = &f.owner {
-            match self.types.get(&owner.s).copied() {
-                Some(h) if h != Head::Struct(ERROR) && h != Head::Enum(OPTION) && h != Head::Enum(RESULT) => {
+            let head = match owner.s.as_str() {
+                "List" if core => Some(Head::List),
+                "str" if core => Some(Head::Str),
+                n => self.types.get(n).copied(),
+            };
+            let builtin = [Head::Struct(ERROR), Head::Enum(OPTION), Head::Enum(RESULT)];
+            match head {
+                Some(h) if core || !builtin.contains(&h) => {
                     let (want, members): (Vec<TParamInfo>, Vec<String>) = match h {
                         Head::Struct(i) => {
                             let s = &self.defs.structs[i];
                             (s.tparams.clone(), s.fields.iter().map(|f| f.0.clone()).collect())
                         }
                         Head::Enum(i) => (self.defs.enums[i].tparams.clone(), vec![]),
+                        Head::List => (vec![TParamInfo { name: "T".into(), bound: Bound::None }], vec![]),
+                        Head::Str => (vec![], vec![]),
                     };
                     if want.len() != f.owner_tparams {
                         let msg = format!("`{}` tipida {} ta tip parametri bor", owner.s, want.len());
@@ -407,10 +489,12 @@ impl Checker {
                             tp.bound = w.bound;
                         }
                     }
-                    let args = (0..want.len()).map(Type::Param).collect();
+                    let args: Vec<Type> = (0..want.len()).map(Type::Param).collect();
                     self_ty = match h {
                         Head::Struct(i) => Type::Struct(i, args),
                         Head::Enum(i) => Type::Enum(i, args),
+                        Head::List => list(Type::Param(0)),
+                        Head::Str => Type::Str,
                     };
                     if members.contains(&f.name.s)
                         || self.methods.insert((h, f.name.s.clone()), id).is_some()
@@ -496,7 +580,7 @@ impl Checker {
                 match self.types.get(name) {
                     Some(Head::Struct(i)) => self.defs.structs[*i].tparams.len(),
                     Some(Head::Enum(i)) => self.defs.enums[*i].tparams.len(),
-                    None => {
+                    _ => {
                         self.error("E0210", t.span, format!("`{name}` tipi topilmadi"));
                         return Type::Err;
                     }
@@ -527,6 +611,7 @@ impl Checker {
             _ => match self.types[name] {
                 Head::Struct(i) => Type::Struct(i, a),
                 Head::Enum(i) => Type::Enum(i, a),
+                Head::List | Head::Str => unreachable!(),
             },
         }
     }
@@ -701,6 +786,9 @@ impl Checker {
         for (t, span) in std::mem::take(&mut self.f.values) {
             if self.resolve(&t) == Type::Void {
                 self.error("E0211", span, "bu yerda tip parametri `void` bo'lib qoldi, u qiymat tipi bo'la olmaydi");
+                if let Type::Var(v) = t {
+                    self.f.vars[v] = Some(Type::Err);
+                }
             }
         }
         for (t, n, span) in std::mem::take(&mut self.f.numbers) {
@@ -735,25 +823,45 @@ impl Checker {
     }
 
     /// Tanasi alohida funksiya bo'lib tekshiriladi, tashqi nomlar `FnState::find` da ushlanadi.
-    fn closure(&mut self, c: &Closure, sp: Span) -> TExpr {
+    /// Yozilmagan tiplar `expected` dan olinadi. Natija u yerda ham noma'lum bo'lsa, `=>` ifodasidan
+    /// yoki birinchi `return` dan.
+    fn closure(&mut self, c: &Closure, sp: Span, expected: Option<&Type>) -> TExpr {
+        let (want, want_ret) = match expected.map(|t| self.zonk(t)) {
+            Some(Type::Fn(ps, r)) => (Some(ps), Some(*r)),
+            _ => (None, None),
+        };
+        let known = |t: &Type| !t.any(&|t| matches!(t, Type::Var(_)));
         let mut tys = Vec::new();
-        for p in &c.params {
-            let t = p.ty.as_ref().unwrap();
-            let ty = self.value_type(t);
-            self.well_formed(&ty, t.span);
-            tys.push(ty);
+        for (i, p) in c.params.iter().enumerate() {
+            let guess = want.as_ref().and_then(|w| w.get(i));
+            tys.push(match (&p.ty, guess) {
+                (Some(t), _) => {
+                    let ty = self.value_type(t);
+                    self.well_formed(&ty, t.span);
+                    ty
+                }
+                (None, Some(t)) if known(t) => t.clone(),
+                // Parametrlar soni mos emas: buni tiplarni solishtirish aytadi.
+                (None, None) if want.is_some() => Type::Err,
+                _ => {
+                    let msg = format!("`{0}` ning tipi bu yerda noma'lum: `fn({0}: int)` kabi yozib ko'rsating", p.name.s);
+                    self.error("E0303", p.name.span, msg);
+                    Type::Err
+                }
+            });
         }
-        let ret = match &c.ret {
-            None => Type::Void,
-            Some(t) => {
+        let ret = match (&c.ret, want_ret) {
+            (Some(t), _) => {
                 let ty = self.type_of(t);
                 self.well_formed(&ty, t.span);
-                ty
+                Some(ty)
             }
+            (None, Some(t)) if known(&t) => Some(t),
+            _ => None,
         };
         let inner = FnState {
             tparams: self.f.tparams.clone(),
-            ret: Some(ret.clone()),
+            ret: ret.clone(),
             params: tys.len(),
             // Ushlanganlar va parametrlar.
             scopes: vec![HashMap::new(), HashMap::new()],
@@ -766,7 +874,16 @@ impl Checker {
         for (p, ty) in c.params.iter().zip(&tys) {
             self.bind(&p.name, ty.clone(), false);
         }
-        let body = self.block(&c.body);
+        let (body, ret) = match (ret, &c.body[..]) {
+            (Some(r), [Stmt { kind: StmtKind::Return(Some(e)), span }]) if c.arrow && r == Type::Void => {
+                (self.block(&[Stmt { kind: StmtKind::Expr(e.clone()), span: *span }]), r)
+            }
+            (None, b) if c.arrow => self.arrow_body(b),
+            (_, b) => {
+                let b = self.block(b);
+                (b, self.f.ret.take().unwrap_or(Type::Void))
+            }
+        };
         self.settle();
         if ret != Type::Void && ret != Type::Err && !diverges(&body) {
             self.error("E0501", sp, "bu funksiyaning har bir yo'li `return` bilan tugashi kerak");
@@ -792,6 +909,18 @@ impl Checker {
             captures: Some(st.captures.iter().map(|c| c.1).collect()),
         });
         TExpr { kind: TKind::Closure(id, from), ty: Type::Fn(tys, Box::new(ret)), line }
+    }
+
+    /// `fn(x) => ifoda`, natija tipi ifodaning o'zidan.
+    fn arrow_body(&mut self, b: &[Stmt]) -> (Vec<TStmt>, Type) {
+        let [Stmt { kind: StmtKind::Return(Some(e)), span }] = b else { unreachable!() };
+        let v = self.scoped(|c| c.expr(e));
+        self.flush();
+        let line = span.loc();
+        match self.zonk(&v.ty) {
+            Type::Void | Type::Never => (vec![TStmt { kind: TStmtKind::Expr(v), line }], Type::Void),
+            t => (vec![TStmt { kind: TStmtKind::Return(Some(v)), line }], t),
+        }
     }
 
     fn bind(&mut self, n: &Name, ty: Type, mutable: bool) -> usize {
@@ -926,7 +1055,26 @@ impl Checker {
                 TStmtKind::Match(t, arms)
             }
             StmtKind::Return(e) => {
-                let ret = self.f.ret.clone().unwrap();
+                let line = s.span.loc();
+                let ret = match (self.f.ret.clone(), e) {
+                    (Some(r), _) => r,
+                    (None, None) => Type::Void,
+                    // Natijasi yozilmagan closure'da birinchi `return`.
+                    (None, Some(e)) => {
+                        let v = self.expr(e);
+                        self.flush();
+                        let t = self.zonk(&v.ty);
+                        if t == Type::Never {
+                            return TStmt { kind: TStmtKind::Expr(v), line };
+                        }
+                        if t != Type::Void {
+                            self.f.ret = Some(t);
+                            return TStmt { kind: TStmtKind::Return(Some(v)), line };
+                        }
+                        t
+                    }
+                };
+                self.f.ret.get_or_insert(ret.clone());
                 let e = match e {
                     None => {
                         if ret != Type::Void {
@@ -1108,7 +1256,10 @@ impl Checker {
         if let Some(t) = self.json_literal(e, ty) {
             return t;
         }
-        let mut t = self.expr(e);
+        let mut t = match &e.kind {
+            ExprKind::Closure(c) => self.closure(c, e.span, Some(ty)),
+            _ => self.expr(e),
+        };
         self.fit(ty, &mut t, e.span);
         t
     }
@@ -1117,6 +1268,9 @@ impl Checker {
     fn value_for(&mut self, e: &Expr, ty: &Type) -> TExpr {
         if let Some(t) = self.json_literal(e, ty) {
             return t;
+        }
+        if let ExprKind::Closure(_) = e.kind {
+            return self.want(e, ty);
         }
         let mut t = self.value(e);
         self.fit(ty, &mut t, e.span);
@@ -1230,7 +1384,7 @@ impl Checker {
                 mk(TKind::Interp(out), Type::Str)
             }
             ExprKind::Name(n) => self.name(n, sp),
-            ExprKind::Closure(c) => self.closure(c, sp),
+            ExprKind::Closure(c) => self.closure(c, sp, None),
             ExprKind::List(items) => {
                 let t = self.fresh(sp);
                 let items = items
@@ -1281,7 +1435,9 @@ impl Checker {
             ExprKind::Call(f, args) => self.call(f, args, sp),
             ExprKind::Try(e) => {
                 let t = self.expr(e);
-                let ret = self.f.ret.clone().unwrap();
+                let Some(ret) = self.f.ret.clone() else {
+                    return self.fail("E0309", sp, "`?` uchun natija tipini yozing: `fn(x) -> Result[int] => ...`");
+                };
                 match (self.resolve(&t.ty), &ret) {
                     (Type::Enum(id @ (OPTION | RESULT), a), Type::Enum(r, _)) if id == *r => {
                         mk(TKind::Try(Box::new(t)), a[0].clone())
@@ -1684,6 +1840,14 @@ impl Checker {
             let v = self.value_for(&a.expr, &ty);
             out.push((k, v));
         }
+        for (k, (_, ty)) in s.fields.iter().enumerate() {
+            if let Some(&f) = self.defaults.get(&(id, k))
+                && !out.iter().any(|o| o.0 == k)
+            {
+                let ty = ty.subst(&targs);
+                out.push((k, TExpr { kind: TKind::Call(f, targs.clone(), vec![]), ty, line: sp.loc() }));
+            }
+        }
         let missing: Vec<_> = (0..s.fields.len())
             .filter(|&k| !out.iter().any(|o| o.0 == k) && (id, k) != (ERROR, ERROR_CODE))
             .map(|k| format!("`{}`", s.fields[k].0))
@@ -1701,6 +1865,8 @@ impl Checker {
         let head = match &ty {
             Type::Struct(i, _) => Some(Head::Struct(*i)),
             Type::Enum(i, _) => Some(Head::Enum(*i)),
+            Type::List(_) => Some(Head::List),
+            Type::Str => Some(Head::Str),
             Type::Err => {
                 for a in args {
                     self.expr(&a.expr);
@@ -1714,6 +1880,13 @@ impl Checker {
             if let Some(&id) = self.methods.get(&(h, n.s.clone())) {
                 self.private(n, self.sigs[id].file);
                 self.see_fn(n.span, id);
+                // `or_err` ham `err` kabi matn yoki tayyor `Error` oladi.
+                if let (Type::Enum(OPTION, targs), [Arg { name: None, amp: false, expr }]) = (&ty, args) {
+                    let (targs, line) = (targs.clone(), n.span.loc());
+                    let e = self.error_arg(expr, line);
+                    let ty = result(targs[0].clone());
+                    return TExpr { kind: TKind::Call(id, targs, vec![b, e]), ty, line };
+                }
                 return self.call_fn(id, Some(b), args, n.span);
             }
             if let Type::Struct(i, a) = &ty
@@ -1759,6 +1932,17 @@ impl Checker {
             self.error("E0301", sp, format!("`{name}` `int` yoki `float` oladi, `{}` berilgan", self.show(&t)));
         }
         ok
+    }
+
+    /// Xato xabari: matn yoki tayyor `Error`.
+    fn error_arg(&mut self, e: &Expr, line: u32) -> TExpr {
+        let error = Type::Struct(ERROR, vec![]);
+        let mut v = self.value(e);
+        if self.resolve(&v.ty) == error {
+            return v;
+        }
+        self.fit(&Type::Str, &mut v, e.span);
+        TExpr { kind: TKind::Struct(vec![(0, v)]), ty: error, line }
     }
 
     fn builtin_fn(&mut self, n: &str, args: &[Arg], sp: Span) -> TExpr {
@@ -1838,19 +2022,11 @@ impl Checker {
             }
             "err" => {
                 let t = self.fresh(sp);
-                // `err(e)`: tayyor `Error` ni ham qabul qiladi.
-                let error = Struct(ERROR, vec![]);
                 if let [a] = args
                     && a.name.is_none()
                     && !a.amp
                 {
-                    let mut v = self.value(&a.expr);
-                    let v = if self.resolve(&v.ty) == error {
-                        v
-                    } else {
-                        self.fit(&Str, &mut v, a.expr.span);
-                        TExpr { kind: TKind::Struct(vec![(0, v)]), ty: error, line }
-                    };
+                    let v = self.error_arg(&a.expr, line);
                     return TExpr { kind: TKind::Variant(1, vec![v]), ty: result(t), line };
                 }
                 self.fail("E0312", sp, "`err` bitta xabar oladi")

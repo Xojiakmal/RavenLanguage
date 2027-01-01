@@ -5,15 +5,16 @@
 Python kabi qulay, C kabi tez bo'lishga intiladigan, statik tipli dasturlash tili. Kompilyator Raven kodini C ga aylantiradi, clang yoki gcc uni native dasturga yig'adi.
 
 ```
-struct User { id: int, name: str }
+struct User { id: int, name: str, active: bool = true }
 
 fn greet(u: User) -> str {
     return "Salom, {u.name}!"
 }
 
 fn main() {
-    let users = [User(id: 1, name: "Ali"), User(id: 2, name: "Vali")]
-    for u in users { print(greet(u)) }
+    let users = [User(id: 1, name: "Ali"), User(id: 2, name: "Vali", active: false)]
+    for u in users.filter(fn(u) => u.active) { print(greet(u)) }
+    if some(u) = users.find(fn(u) => u.id == 2) { print("Topildi: {u.name}") }
 }
 ```
 

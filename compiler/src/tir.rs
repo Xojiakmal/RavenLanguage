@@ -3,6 +3,7 @@
 
 pub use crate::ast::{Abi, BinOp, UnOp};
 use crate::types::{Defs, Type};
+use std::collections::HashMap;
 
 #[derive(Clone, Debug)]
 pub struct TExpr {
@@ -112,6 +113,10 @@ pub struct Link {
 
 pub struct Program {
     pub defs: Defs,
+    /// Maydonning boshlang'ich qiymatini beradigan parametrsiz funksiya: (struct, maydon) -> `fns` dagi o'rni.
+    pub defaults: HashMap<(usize, usize), usize>,
+    /// `core.rv` funksiyalari `fns` ning shu qismida.
+    pub core: std::ops::Range<usize>,
     pub fns: Vec<TFn>,
     pub main: usize,
     pub links: Vec<Link>,

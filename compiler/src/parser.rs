@@ -221,7 +221,9 @@ impl Parser {
             let fields = self.members(|p| {
                 let n = p.ident("maydon nomi")?;
                 p.expect(":")?;
-                Ok((n, p.type_expr()?))
+                let ty = p.type_expr()?;
+                let default = if p.eat("=") { Some(p.expr()?) } else { None };
+                Ok((n, ty, default))
             })?;
             return Ok(Decl::Struct(StructDecl { name, tparams, fields }));
         }
@@ -443,8 +445,17 @@ impl Parser {
             return self.if_stmt();
         }
         if self.eat("while") {
-            let c = self.expr()?;
-            return Ok(StmtKind::While(c, self.block()?));
+            let Some(pat) = self.let_pattern() else {
+                let c = self.expr()?;
+                return Ok(StmtKind::While(c, self.block()?));
+            };
+            // `while some(x) = e { ... }`: cheksiz sikl ichida `match`, boshqa holda `break`.
+            let span = pat.span;
+            let e = self.expr()?;
+            let stop = vec![Stmt { kind: StmtKind::Break, span }];
+            let arms = vec![(pat, self.block()?), (Pat { kind: PatKind::Wild, span }, stop)];
+            let body = vec![Stmt { kind: StmtKind::Match(e, arms), span }];
+            return Ok(StmtKind::While(Expr { kind: ExprKind::Bool(true), span }, body));
         }
         if self.eat("for") {
             let first = self.ident("o'zgaruvchi nomi")?;
@@ -510,8 +521,23 @@ impl Parser {
         Ok(StmtKind::Assign(e, op, self.expr()?))
     }
 
+    /// `if` va `while` dagi `some(x) =`. Boshqa narsa bo'lsa, o'rnida qoladi.
+    fn let_pattern(&mut self) -> Option<Pat> {
+        let at = self.i;
+        if matches!(self.peek(), Tok::Ident(_)) && *self.peek_at(1) == Tok::P("(") {
+            if let Ok(pat) = self.pattern()
+                && self.eat("=")
+            {
+                return Some(pat);
+            }
+            self.i = at;
+        }
+        None
+    }
+
     fn if_stmt(&mut self) -> R<StmtKind> {
         self.expect("if")?;
+        let pat = self.let_pattern();
         let c = self.expr()?;
         let then = self.block()?;
         let mut k = 0;
@@ -529,7 +555,13 @@ impl Parser {
                 other = self.block()?;
             }
         }
-        Ok(StmtKind::If(c, then, other))
+        Ok(match pat {
+            Some(pat) => {
+                let rest = Pat { kind: PatKind::Wild, span: pat.span };
+                StmtKind::Match(c, vec![(pat, then), (rest, other)])
+            }
+            None => StmtKind::If(c, then, other),
+        })
     }
 
     fn arms<T>(&mut self, mut body: impl FnMut(&mut Self) -> R<T>) -> R<Vec<(Pat, T)>> {
@@ -736,11 +768,13 @@ impl Parser {
                         return Err(err("E0311", p.span(), "nomsiz funksiyada `inout` parametr bo'lmaydi"));
                     }
                     let name = p.ident("parametr nomi")?;
-                    p.expect(":")?;
-                    Ok(Param { name, ty: Some(p.type_expr()?), inout: false })
+                    let ty = if p.eat(":") { Some(p.type_expr()?) } else { None };
+                    Ok(Param { name, ty, inout: false })
                 })?;
                 let ret = if self.eat("->") { Some(self.type_expr()?) } else { None };
-                ExprKind::Closure(Box::new(Closure { params, ret, body: self.block()? }))
+                let arrow = self.eat("=>");
+                let body = if arrow { self.arrow_body()? } else { self.block()? };
+                ExprKind::Closure(Box::new(Closure { params, ret, body, arrow }))
             }
             Tok::P("match") => {
                 self.next();
@@ -752,8 +786,23 @@ impl Parser {
         Ok(Expr { kind, span })
     }
 
+    /// `fn(x) => ifoda` ning tanasi.
+    fn arrow_body(&mut self) -> R<Vec<Stmt>> {
+        let span = self.span();
+        let brace = self.is("{");
+        match self.deeper(|p| p.expr()) {
+            Ok(e) => Ok(vec![Stmt { kind: StmtKind::Return(Some(e)), span }]),
+            Err(d) if d.code == "E0107" && brace => {
+                let msg = "`=>` dan keyin bitta ifoda yoziladi. Bir nechta gap uchun `=>` siz yozing: `fn(x) { ... }`";
+                Err(err("E0107", span, msg))
+            }
+            Err(d) => Err(d),
+        }
+    }
+
     fn if_expr(&mut self) -> R<Expr> {
         let span = self.expect("if")?;
+        let pat = self.let_pattern();
         let c = self.expr()?;
         let a = self.braced()?;
         self.skip_nl();
@@ -762,7 +811,14 @@ impl Parser {
         }
         self.next();
         let b = if self.is("if") { self.deeper(|p| p.if_expr())? } else { self.braced()? };
-        Ok(Expr { kind: ExprKind::If(Box::new(c), Box::new(a), Box::new(b)), span })
+        let kind = match pat {
+            Some(pat) => {
+                let rest = Pat { kind: PatKind::Wild, span: pat.span };
+                ExprKind::Match(Box::new(c), vec![(pat, a), (rest, b)])
+            }
+            None => ExprKind::If(Box::new(c), Box::new(a), Box::new(b)),
+        };
+        Ok(Expr { kind, span })
     }
 
     fn braced(&mut self) -> R<Expr> {

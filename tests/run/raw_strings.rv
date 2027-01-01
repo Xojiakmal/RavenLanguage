@@ -1,0 +1,18 @@
+struct Query { text: str = """select "x" from {t}""" }
+
+fn main() {
+    let q = """
+        select id,
+          name from "users"
+
+        where x = '{y}' and z = '\n'
+        """
+    print(q)
+    print("---")
+    print("""{"a": [1, "\d+"]}""", """""".len, """"qo'shtirnoq"""")
+    print("ichida: {"""a"b""".len}")
+    print("""
+        oxirgi qator
+            ochiq""" + "|")
+    print(Query().text)
+}

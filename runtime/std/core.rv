@@ -1,0 +1,110 @@
+// O'rnatilgan tiplarning Raven'da yozilgan metodlari. Har dasturda importsiz bor.
+
+fn List[T].map[U](self, f: fn(T) -> U) -> List[U] {
+    var out: List[U] = []
+    for x in self {
+        out.push(f(x))
+    }
+    return out
+}
+
+fn List[T].filter(self, f: fn(T) -> bool) -> List[T] {
+    var out: List[T] = []
+    for x in self {
+        if f(x) {
+            out.push(x)
+        }
+    }
+    return out
+}
+
+fn List[T].any(self, f: fn(T) -> bool) -> bool {
+    for x in self {
+        if f(x) {
+            return true
+        }
+    }
+    return false
+}
+
+fn List[T].all(self, f: fn(T) -> bool) -> bool {
+    for x in self {
+        if not f(x) {
+            return false
+        }
+    }
+    return true
+}
+
+fn List[T].find(self, f: fn(T) -> bool) -> Option[T] {
+    for x in self {
+        if f(x) {
+            return some(x)
+        }
+    }
+    return none
+}
+
+fn List[T].count(self, f: fn(T) -> bool) -> int {
+    var n = 0
+    for x in self {
+        if f(x) {
+            n += 1
+        }
+    }
+    return n
+}
+
+fn List[T].last(self) -> Option[T] {
+    return self.get(self.len - 1)
+}
+
+fn List[T].extend(inout self, other: List[T]) {
+    self += other
+}
+
+fn str.strip_prefix(self, prefix: str) -> Option[str] {
+    if not self.starts_with(prefix) {
+        return none
+    }
+    return some(self.slice(prefix.len, self.len))
+}
+
+fn str.strip_suffix(self, suffix: str) -> Option[str] {
+    if not self.ends_with(suffix) {
+        return none
+    }
+    return some(self.slice(0, self.len - suffix.len))
+}
+
+// Birinchi `sep` gacha va undan keyingi qism: doim ikkita element.
+fn str.split_once(self, sep: str) -> Option[List[str]] {
+    if sep == "" {
+        panic("split_once: bo'sh ajratuvchi")
+    }
+    let i = self.find(sep)?
+    return some([self.slice(0, i), self.slice(i + sep.len, self.len)])
+}
+
+// Kenglik belgilarda o'lchanadi.
+fn _padding(s: str, width: int, fill: str) -> str {
+    if fill.chars().len != 1 {
+        panic("pad_left, pad_right: to'ldiruvchi bitta belgi bo'ladi")
+    }
+    return fill.repeat(max(width - s.chars().len, 0))
+}
+
+fn str.pad_left(self, width: int, fill: str) -> str {
+    return _padding(self, width, fill) + self
+}
+
+fn str.pad_right(self, width: int, fill: str) -> str {
+    return self + _padding(self, width, fill)
+}
+
+fn Option[T].or_err(self, e: Error) -> Result[T] {
+    return match self {
+        some(x) => ok(x)
+        none => err(e)
+    }
+}

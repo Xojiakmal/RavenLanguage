@@ -170,6 +170,22 @@ class Prog:
             # Kamida bitta variant enumlarsiz qurilsin.
             vs.insert(r.randint(0, len(vs)), [r.choice([I, S, F]) for _ in range(r.randint(0, 1))])
             self.enums[i] = vs
+        # Ba'zi maydonlarning boshlang'ich qiymati: (matn, qiymat) yoki None.
+        self.defaults = [[self.default(t) if r.random() < 0.4 else None for t in f] for f in self.structs]
+
+    def default(self, t):
+        r = self.r
+        if t == I:
+            v = r.choice([0, 1, -7, MAX])
+            return str(v), v
+        if t == F:
+            v = r.choice([0.5, -1.5])
+            return repr(v), v
+        if t == B:
+            return r.choice([("true", True), ("false", False)])
+        if t == S:
+            return r.choice([('""', ""), ('"a b"', "a b"), ('"""{x}\\"""', "{x}\\")])
+        return {"list": ("[]", ()), "map": ("{}", ()), "opt": ("none", ())}.get(t[0])
 
     def ty(self, d, lo=None, rec=False):
         """lo: struct faqat o'zidan oldingi structlarni qiymat bo'yicha oladi."""
@@ -292,7 +308,7 @@ class Prog:
         r = self.r
         text = [PRE]
         for i, f in enumerate(self.structs):
-            text.append(f"struct S{i} {{ " + ", ".join(f"f{k}: {self.rv(t)}" for k, t in enumerate(f)) + " }")
+            text.append(f"struct S{i} {{ " + ", ".join(f"f{k}: {self.rv(t)}" + (f" = {q[0]}" if q else "") for k, (t, q) in enumerate(zip(f, self.defaults[i]))) + " }")
         for i, vs in enumerate(self.enums):
             vs = [f"v{k}" + ("(" + ", ".join(map(self.rv, p)) + ")" if p else "") for k, p in enumerate(vs)]
             text.append(f"enum E{i} {{ " + ", ".join(vs) + " }")
@@ -470,6 +486,8 @@ class Fn:
             return str(v).lower(), lambda e: v
         if t == S:
             v = r.choice(SAMPLE)
+            if r.random() < 0.2 and v.isprintable() and '"""' not in v:
+                return f'"""{v}"""', lambda e: v
             s = v.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n").replace("\t", "\\t")
             return f'"{s}"', lambda e: v
         k = t[0]
@@ -503,12 +521,13 @@ class Fn:
             return f"ok({a[0]})", lambda e: ("ok", a[1](e))
         if k == "s":
             fs = p.structs[t[1]]
-            order = list(range(len(fs)))
+            free = p.defaults[t[1]]
+            order = [i for i in range(len(fs)) if not free[i] or r.random() < 0.5]
             r.shuffle(order)
             xs = [(i, x(fs[i])) for i in order]
 
             def run(e):
-                v = [None] * len(fs)
+                v = [q and q[1] for q in free]
                 for i, a in xs:
                     v[i] = a[1](e)
                 return tuple(v)
@@ -691,6 +710,37 @@ class Fn:
         ind = "    " * (depth + 1)
         return f"fn({a}: {p.rv(q)}) -> {p.rv(t)} {{\n{body}{ind}return {v[0]}\n{ind[4:]}}}", make
 
+    def arrow(self, q, t, d):
+        """Qisqa closure: parametr tipi ko'pincha yozilmaydi, natijasi ifodadan olinadi."""
+        r, p = self.r, self.p
+        g = Fn(p, None)
+        p.n += 1
+        a = f"a{p.n}"
+        g.scopes = [[(n, ty, False) for n, ty, _ in s] for s in self.scopes] + [[(a, q, False)]]
+        v = g.expr(t, d + 1)
+
+        def make(e):
+            env = dict(e)
+
+            def go(x):
+                p.steps += 2
+                return v[1]({**env, a: x})
+
+            return go
+
+        return f"fn({a}{': ' + p.rv(q) if r.random() < 0.2 else ''}) => {v[0]}", make
+
+    def over(self, x, q, t, d, name, run):
+        """`ro'yxat.name(closure)`: `run(qiymatlar, funksiya)`."""
+        a = x(("list", q))
+        f = self.arrow(q, t, d)
+
+        def go(e):
+            l = a[1](e)
+            return run(l, f[1](e))
+
+        return f"{a[0]}.{name}({f[0]})", go
+
     def call(self, f, d):
         name, ps, _, run = f
         args, used = [], set()
@@ -824,6 +874,8 @@ class Fn:
 
     def e_int(self, t, d, ctx, x):
         r, p = self.r, self.p
+        if d < 4 and r.random() < 0.05:
+            return self.over(x, p.ty(1), B, d, "count", lambda l, f: sum(map(f, l)))
         k = r.randint(0, 17)
         if k <= 5:
             op = r.choice("+-*+-/%&|^") if r.random() < 0.85 else r.choice(["<<", ">>"])
@@ -969,6 +1021,8 @@ class Fn:
 
     def e_bool(self, t, d, ctx, x):
         r, p = self.r, self.p
+        if d < 4 and r.random() < 0.12:
+            return self.over(x, p.ty(1), B, d, *r.choice([("any", lambda l, f: any(map(f, l))), ("all", lambda l, f: all(map(f, l)))]))
         k = r.randint(0, 9)
         if k < 3:
             a, b = x(B), x(B)
@@ -1018,6 +1072,10 @@ class Fn:
 
     def e_str(self, t, d, ctx, x):
         r, p = self.r, self.p
+        if r.random() < 0.06:
+            a, n, left = x(S), r.randint(-1, 9), r.random() < 0.5
+            q = r.choice(["0", " ", "ў"])
+            return f'{a[0]}.pad_{"left" if left else "right"}({n}, "{q}")', lambda e: a[1](e).rjust(n, q) if left else a[1](e).ljust(n, q)
         k = r.randint(0, 11)
         if k < 3:
             a, b = x(S), x(S)
@@ -1087,6 +1145,10 @@ class Fn:
         r, p = self.r, self.p
         k = r.randint(0, 9)
         y = t[1]
+        if d < 4 and r.random() < 0.25:
+            if r.random() < 0.5:
+                return self.over(x, y, B, d, "filter", lambda l, f: tuple(filter(f, l)))
+            return self.over(x, p.ty(1), y, d, "map", lambda l, f: tuple(map(f, l)))
         if k < 3:
             a, b = x(t), x(t)
 
@@ -1132,6 +1194,25 @@ class Fn:
 
     def e_opt(self, t, d, ctx, x):
         r = self.r
+        k = r.random()
+        if k < 0.12 and d < 4:
+            return self.over(x, t[1], B, d, "find", lambda l, f: next(((v,) for v in l if f(v)), ()))
+        if k < 0.2:
+            a = x(("list", t[1]))
+            return f"{a[0]}.last()", lambda e: a[1](e)[-1:]
+        if k < 0.4 and t[1] == S:
+            a, b, pre = x(S), x(S), r.random() < 0.5
+
+            def run(e):
+                u, v = a[1](e), b[1](e)
+                if pre:
+                    return (u[len(v):],) if u.startswith(v) else ()
+                return (u[: len(u) - len(v)],) if u.endswith(v) else ()
+
+            return f"{a[0]}.strip_{'prefix' if pre else 'suffix'}({b[0]})", run
+        if k < 0.6 and t[1] == ("list", S):
+            a, q = x(S), r.choice(["a", " ", "~"])
+            return f'{a[0]}.split_once("{q}")', lambda e: [u := a[1](e)] and ((tuple(u.split(q, 1)),) if q in u else ())
         k = r.randint(0, 5)
         if k == 0:
             a, i = x(("list", t[1])), r.randint(0, 2)
@@ -1176,7 +1257,15 @@ class Fn:
         return None
 
     def e_res(self, t, d, ctx, x):
-        return None
+        if self.r.random() < 0.5:
+            return None
+        a, b = x(("opt", t[1])), x(S)
+
+        def run(e):
+            u, v = a[1](e), b[1](e)
+            return ("ok", u[0]) if u else ("err", v)
+
+        return f"{a[0]}.or_err({b[0]})", run
 
     def e_s(self, t, d, ctx, x):
         return None
@@ -1262,6 +1351,10 @@ class Fn:
             if pl:
                 return self.method(t, pl)
             return None
+        if k < 0.67 and depth < 3:
+            y = self.pattern_stmt(depth, loop)
+            if y:
+                return y
         if k < 0.7 and depth < 3:
             c = self.expr(B, 1)
             a = self.block(depth + 1, r.randint(1, 3), loop)
@@ -1308,6 +1401,56 @@ class Fn:
             p.print(" ".join(p.show(t, v, True) for t, v in zip(ts, vs)))
 
         return "print(" + ", ".join(x[0] for x in xs) + ")", run
+
+    def pattern_stmt(self, depth, loop):
+        """`if namuna = ifoda` va `while some(x) = joy.pop()`."""
+        r, p = self.r, self.p
+        ind = "    " * (depth + 1)
+        ls = [t[1] for s in self.scopes for _, t, m in s if m and t[0] == "list"]
+        if ls and r.random() < 0.5 and depth < 2:
+            t = r.choice(ls)
+            pl = self.places(("list", t), True, 1)
+            if not pl:
+                return None
+            p.n += 1
+            w, n = f"w{p.n}", r.randint(1, 3)
+            self.scopes.append([])
+            i = self.fresh(t, False)
+            b = self.block(depth + 1, r.randint(1, 3), True)
+            self.scopes.pop()
+
+            def run(e):
+                q = 0
+                while True:
+                    st = pl[1](e)
+                    l = self.get(e[pl[2]], st)
+                    self.store(e, pl, st, l[:-1])
+                    if not l:
+                        break
+                    e[i] = l[-1]
+                    q += 1
+                    if q > n:
+                        break
+                    try:
+                        b[1](e)
+                    except Brk:
+                        break
+                    except Cont:
+                        pass
+
+            return f"var {w} = 0\n{ind}while some({i}) = {pl[0]}.pop() {{\n{ind}    {w} += 1\n{ind}    if {w} > {n} {{ break }}\n{b[0]}{ind}}}", run
+        t = r.choice([("e", r.randrange(p.ne)), ("opt", p.ty(1)), ("res", p.ty(1))])
+        a = self.expr(t, 1)
+        binds = []
+        q = self.pat(t, 0, binds)
+        if q[2] is None or "(" not in q[0]:
+            return None
+        self.scopes.append(list(binds))
+        b = self.block(depth + 1, r.randint(1, 3), loop)
+        self.scopes.pop()
+        c = self.block(depth + 1, r.randint(1, 2), loop) if r.random() < 0.5 else None
+        text = f"if {q[0]} = {a[0]} {{\n{b[0]}{ind}}}" + (f" else {{\n{c[0]}{ind}}}" if c else "")
+        return text, lambda e: b[1](e) if q[1](a[1](e), e) else c and c[1](e)
 
     def loop(self, depth):
         r, p = self.r, self.p

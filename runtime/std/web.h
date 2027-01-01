@@ -694,7 +694,8 @@ static void web_begin(void) {
                         !memcmp(web_cur.t.in, "OPTIONS", 7);
     web_cur.out.len = 0;
     web_cur.set = 0;
-    json_soft = json_row = false;
+    json_soft = false;
+    json_row = 0;
     rv_err[0] = 0;
 }
 // Keyingi so'rovni kutadi. Ilova to'xtagan bo'lsa, false.

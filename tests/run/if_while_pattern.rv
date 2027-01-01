@@ -1,0 +1,54 @@
+enum Shape { circle(Option[int]), empty }
+
+fn radius(s: Shape) -> int {
+    if circle(some(r)) = s {
+        return r
+    }
+    return 0
+}
+
+fn parse(s: str) -> Result[int] { return s.to_int().or_err("son emas: {s}") }
+
+fn main() {
+    print(radius(Shape.circle(some(4))), radius(Shape.circle(none)), radius(Shape.empty))
+
+    for s in ["12", "x"] {
+        if ok(n) = parse(s) {
+            print("son", n)
+        } else if err(e) = parse(s) {
+            print("xato", e.message)
+        }
+    }
+
+    var queue = [1, 2, 3, 4, 5]
+    while some(job) = queue.pop() {
+        if job == 4 {
+            continue
+        }
+        if job == 1 {
+            break
+        }
+        print("ish", job)
+    }
+    print(queue)
+
+    // Ichki `break` faqat ichki siklni to'xtatadi.
+    for i in 0..2 {
+        var xs = [1, 2]
+        while some(x) = xs.pop() {
+            if x == i {
+                break
+            }
+            print(i, x)
+        }
+    }
+
+    let v = if some(x) = [7].last() { x } else { 0 }
+    print(v)
+
+    // Qavssiz taqqoslash va chaqiruv avvalgidek shart.
+    let some_call = fn(x: int) => x == 1
+    if some_call(1) == true {
+        print("shart")
+    }
+}

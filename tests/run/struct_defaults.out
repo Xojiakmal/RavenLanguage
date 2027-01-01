@@ -1,0 +1,13 @@
+Letter(to: "ali", subject: "", cc: [], limit: 20, mode: slow, ref: none, extra: {}, score: -1.5)
+Letter(to: "vali", subject: "salom", cc: [], limit: 3, mode: slow, ref: none, extra: {}, score: -1.5)
+Box(item: none, items: []) Box(item: none, items: ["a"])
+Node(value: 0, next: [Node(value: 1, next: [])]) true
+{"to":"ali","subject":"","cc":[],"limit":20,"mode":"slow","ref":null,"extra":{},"score":-1.5}
+Letter(to: "b", subject: "", cc: ["x"], limit: 20, mode: slow, ref: none, extra: {}, score: -1.5)
+[Inner(a: 1, b: 5, c: true), Inner(a: 2, b: 3, c: false)]
+err(Error(message: "a: maydon yo'q"))
+err(Error(message: "b: int kutilgan, bu yerda satr"))
+err(Error(message: "b: int kutilgan, bu yerda null"))
+[Row(id: 1, name: "a", inner: Inner(a: 1, b: 5, c: true), list: [Inner(a: 4, b: 5, c: true)])]
+err(Error(message: "[0].name: maydon yo'q"))
+Inner(a: 9, b: 5, c: true)

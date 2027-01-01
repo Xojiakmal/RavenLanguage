@@ -1,0 +1,3 @@
+fn main() {
+    print(["1"].map(fn(s) => s.to_int()?)) // xato: E0309
+}

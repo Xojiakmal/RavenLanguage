@@ -135,9 +135,10 @@ fn layout(src: &str, raw: &[Raw]) -> String {
             let blank_before = gap && !lines.is_empty() && !closes && !opened;
             lines.push(Line { indent, code: String::new(), note: None, blank_before });
         }
-        last_line = r.span.line;
         let line = lines.last_mut().unwrap();
         let word: String = text[r.start..r.end].iter().collect();
+        // Ko'p qatorli satr boshqa qatorda tugaydi.
+        last_line = r.span.line + word.matches('\n').count() as u32;
         i += 1;
         let Some(tok) = &r.tok else {
             line.note = Some((word.trim_end().to_string(), r.span.col));
@@ -161,7 +162,10 @@ fn layout(src: &str, raw: &[Raw]) -> String {
         k += 1;
     }
     // Ustma-ust turgan izohlar ustuni saqlanadi, yakkasi bitta bo'shliq bilan yoziladi.
-    let width = |l: &Line| 4 * l.indent + l.code.chars().count();
+    let width = |l: &Line| match l.code.rsplit_once('\n') {
+        Some((_, end)) => end.chars().count(),
+        None => 4 * l.indent + l.code.chars().count(),
+    };
     let trailing = |l: &Line| if l.code.is_empty() { None } else { l.note.as_ref().map(|n| n.1) };
     let mut out = String::new();
     let mut j = 0;

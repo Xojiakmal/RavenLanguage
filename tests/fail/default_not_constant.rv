@@ -1,0 +1,7 @@
+fn f() -> int { return 1 }
+
+struct A { x: int = f() } // xato: E0207
+
+fn main() {
+    print(A())
+}

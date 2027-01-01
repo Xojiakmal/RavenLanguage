@@ -1,0 +1,10 @@
+none false true 0
+some(3) some(2)
+[1, 2, 3, 1, 2, 3] [1, 2]
+[[1, 9], [2]]
+some("c") none some("abc") none
+some("a") none some("abc")
+some(["a", "b=c"]) none some(["", ""])
+007 o'z.. uzun ééş
+err(Error(message: "katta son yo'q")) ok(200)
+err(Error(message: "topilmadi", code: 404)) ok(1)

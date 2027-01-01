@@ -99,7 +99,7 @@ pub fn inspect(decls: &[Decl]) -> (Option<Program>, Vec<Diag>, Ide) {
         match d {
             Decl::Struct(s) => {
                 ide.defs.insert(s.name.s.clone(), s.name.span);
-                ide.defs.extend(s.fields.iter().map(|(n, _)| (format!("{}.{}", s.name.s, n.s), n.span)));
+                ide.defs.extend(s.fields.iter().map(|(n, ..)| (format!("{}.{}", s.name.s, n.s), n.span)));
             }
             Decl::Enum(e) => {
                 ide.defs.insert(e.name.s.clone(), e.name.span);
@@ -178,6 +178,8 @@ impl Checker {
         match (s.method, s.params.first()) {
             (true, Some((_, Type::Struct(i, _), _))) => format!("{}.{}", self.defs.structs[*i].name, s.name),
             (true, Some((_, Type::Enum(i, _), _))) => format!("{}.{}", self.defs.enums[*i].name, s.name),
+            (true, Some((_, Type::List(_), _))) => format!("List.{}", s.name),
+            (true, Some((_, Type::Str, _))) => format!("str.{}", s.name),
             _ => s.name.clone(),
         }
     }
@@ -244,6 +246,7 @@ impl Checker {
         let name = match h {
             Head::Struct(i) => &self.defs.structs[i].name,
             Head::Enum(i) => &self.defs.enums[i].name,
+            Head::List | Head::Str => return,
         };
         let def = self.def(name);
         let text = |c: &Self| {
@@ -260,6 +263,7 @@ impl Checker {
                     let rows = (0..e.variants.len()).map(|k| format!("    {}\n", &c.variant_text(i, k)[cut..])).collect();
                     ("enum", &e.name, &e.tparams, rows)
                 }
+                Head::List | Head::Str => unreachable!(),
             };
             let tps = c.tparams_text(tps);
             if rows.is_empty() { format!("{word} {name}{tps}") } else { format!("{word} {name}{tps} {{\n{}}}", rows.concat()) }
@@ -339,7 +343,7 @@ impl Checker {
             .filter(|(n, _)| !n.contains('.') && !TYPES.contains(&n.as_str()))
             .map(|(n, h)| match h {
                 Head::Struct(_) => (n.clone(), Kind::Struct, "struct".to_string()),
-                Head::Enum(_) => (n.clone(), Kind::Enum, "enum".to_string()),
+                _ => (n.clone(), Kind::Enum, "enum".to_string()),
             })
             .collect();
         out.extend(TYPES.iter().map(|n| (n.to_string(), Kind::Struct, String::new())));
@@ -397,7 +401,11 @@ impl Checker {
             Type::Enum(i, _) => Some(Head::Enum(*i)),
             Type::Str | Type::List(_) | Type::Map(..) => {
                 out.push(("len".into(), Kind::Field, "int".into()));
-                None
+                match ty {
+                    Type::Str => Some(Head::Str),
+                    Type::List(_) => Some(Head::List),
+                    _ => None,
+                }
             }
             _ => None,
         };

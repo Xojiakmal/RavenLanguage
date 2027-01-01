@@ -4,6 +4,11 @@
     "patterns": [
         { "name": "comment.line.shebang.raven", "match": "\\A#!.*$" },
         { "name": "comment.line.double-slash.raven", "match": "//.*$" },
+        {
+            "name": "string.quoted.triple.raven",
+            "begin": "\"\"\"",
+            "end": "\"\"\"(?!\")"
+        },
         { "include": "#string" },
         {
             "match": "\\b(fn)\\s+(?:([A-Za-z_]\\w*)(\\.))?([A-Za-z_]\\w*)",

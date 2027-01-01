@@ -252,6 +252,27 @@ fn main() {
 Rav
 ```
 
+SQL, JSON yoki HTML kabi matnni uchta qo'shtirnoq ichida yozing. Unda `\` ham, `{ }` ham oddiy belgi, umumiy chekinish esa olib tashlanadi:
+
+```raven
+fn main() {
+    let q = """
+        select id, name
+        from users
+        where name = "Ali"
+        """
+    print(q)
+    print("""{"id": 1}""")
+}
+```
+
+```text
+select id, name
+from users
+where name = "Ali"
+{"id": 1}
+```
+
 Foydalanuvchidan o'qish. `input()` bitta qatorni beradi, `or_else` esa kiritish tugagan yoki son noto'g'ri bo'lgandagi zaxira qiymat (to'liq izohi 11-bobda):
 
 ```raven kirish=Ali|20
@@ -538,7 +559,7 @@ fn main() {
     print(add10(5))
 
     var words = ["olma", "uzum", "nok"]
-    words.sort_by(fn(a: str, b: str) -> bool { return a.len < b.len })
+    words.sort_by(fn(a, b) => a.len < b.len)
     print(words)
 }
 ```
@@ -547,6 +568,8 @@ fn main() {
 15
 ["nok", "olma", "uzum"]
 ```
+
+`=>` dan keyin bitta ifoda yoziladi va u natija bo'ladi. `sort_by` qanday funksiya kutishi ma'lum, shuning uchun `a` va `b` ning tipini yozish shart emas.
 
 Closure tashqi o'zgaruvchining yaratilgan paytdagi nusxasini oladi. Ichida uni o'zgartirib bo'lmaydi, natijani `return` bilan qaytaring.
 
@@ -655,6 +678,25 @@ fn main() {
 
 ```text
 ["nok", "olma", "tarvuz"]
+```
+
+Siklsiz ishlash. Har biriga bitta elementni oladigan funksiya beriladi:
+
+```raven
+fn main() {
+    let prices = [1200, 800, 3000]
+    print(prices.map(fn(p) => p / 100))
+    print(prices.filter(fn(p) => p > 1000))
+    print(prices.find(fn(p) => p < 1000), prices.last())
+    print(prices.any(fn(p) => p > 5000), prices.all(fn(p) => p > 0), prices.count(fn(p) => p > 1000))
+}
+```
+
+```text
+[12, 8, 30]
+[1200, 3000]
+some(800) some(3000)
+false true 2
 ```
 
 **Mashq.** `[4, 9, 2, 7]` ning eng kattasi, yig'indisi va o'rtachasini toping.
@@ -777,9 +819,27 @@ Ali: 1500 so'm
 Account(owner: "Ali", balance: 1500)
 ```
 
-- Yaratishda hamma maydon nomi bilan beriladi.
+- Yaratishda maydonlar nomi bilan beriladi.
 - `self` faqat o'qiydi, `inout self` o'zgartira oladi. O'zgartirish uchun obyekt `var` bo'lishi kerak.
 - Struct ham nusxalanadi: `var b = acc` dan keyin ikkalasi mustaqil.
+
+Maydonga boshlang'ich qiymat yozilsa, uni har safar berish shart emas:
+
+```raven
+struct Letter {
+    to: str
+    subject: str = "Mavzusiz"
+    cc: List[str] = []
+}
+
+fn main() {
+    print(Letter(to: "ali@example.com"))
+}
+```
+
+```text
+Letter(to: "ali@example.com", subject: "Mavzusiz", cc: [])
+```
 
 **Mashq.** `Cart` (savat) yozing: `add(name, price)` va `total()` metodlari bo'lsin.
 
@@ -953,6 +1013,27 @@ some(42) none
 son: 42
 ```
 
+Faqat "bor" holati kerak bo'lsa, `if` ichida oching. `while` esa qiymat bor ekan aylanadi:
+
+```raven
+fn main() {
+    if some(n) = "42".to_int() {
+        print("son: {n}")
+    }
+
+    var queue = ["a", "b"]
+    while some(job) = queue.pop() {
+        print("ish: {job}")
+    }
+}
+```
+
+```text
+son: 42
+ish: b
+ish: a
+```
+
 O'z funksiyangizda:
 
 ```raven
@@ -980,10 +1061,9 @@ xato: nolga bo'lib bo'lmaydi
 
 ```raven
 fn parse_age(text: str) -> Result[int] {
-    match text.to_int() {
-        some(n) => { return if n >= 0 { ok(n) } else { err("yosh manfiy") } }
-        none => { return err("'{text}' son emas") }
-    }
+    let n = text.to_int().or_err("'{text}' son emas")?
+    if n < 0 { return err("yosh manfiy") }
+    return ok(n)
 }
 
 fn total_age(a: str, b: str) -> Result[int] {
@@ -1003,11 +1083,14 @@ fn main() -> Result[void] {
 xato: 'abc' son emas
 ```
 
+`or_err("sabab")` `Option` ni `Result` ga aylantiradi, shunda `?` ishlatsa bo'ladi.
+
 `main` xato qaytarsa, xabar ekranga chiqadi va dastur 1 kodi bilan tugaydi.
 
 | Usul | Qachon |
 |---|---|
 | `match` | ikkala holatda ham ish bor |
+| `if some(x) = ...` | faqat qiymat bor bo'lganda ish bor |
 | `or_else(x)` | zaxira qiymat yetarli |
 | `?` | xatoni chaqirgan funksiya hal qilsin |
 | `unwrap()` | bo'lmasligi mumkin emas, bo'lsa dastur to'xtasin |
@@ -2146,6 +2229,9 @@ Dastur ishlayotganda `panic: ... fayl:qator` chiqsa, shu qatorga qarang: indeks 
 | `for i, x in enumerate(xs):` | `for i, x in xs { }` |
 | `for k, v in d.items():` | `for k, v in d { }` |
 | `len(xs)`, `xs.append(1)` | `xs.len`, `xs.push(1)` |
+| `[x * 2 for x in xs if x > 1]` | `xs.filter(fn(x) => x > 1).map(fn(x) => x * 2)` |
+| `lambda x: x + 1` | `fn(x) => x + 1` |
+| `"""matn"""` | `"""matn"""` (xom satr) |
 | `d.get("a", 0)` | `d.get_or("a", 0)` |
 | `None` | `none` (`Option`) |
 | `try: ... except:` | `match` yoki `?` (`Result`) |

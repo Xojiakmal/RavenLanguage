@@ -62,7 +62,8 @@ static inline @J json_str(RvStr* v) { return mk_@J_4(retain_str(v)); }
 // Faqat tip mos kelmaganda tekshiriladi, oddiy JSON sekinlashmaydi.
 static _Thread_local bool json_soft;
 // Baza qatori: bazada yo'q tiplar boshqa ko'rinishda keladi. JSON matn, `bool` 0 yoki 1, aniq o'nlik son matn bo'ladi.
-static _Thread_local bool json_row;
+// 1: qatorning o'zi, yetishmagan ustun doim xato. 2: ustundagi JSON ichi.
+static _Thread_local int json_row;
 
 static @J json_parse(RvStr* s);
 // Matndagi JSON ochilsa, `*j` o'rniga yoziladi va chaqiruvchi uni ozod qiladi.

@@ -202,7 +202,8 @@ impl Lexer {
                 continue;
             }
             if c == '"' {
-                let tok = self.string(start)?;
+                let raw = self.peek(1) == '"' && self.peek(2) == '"';
+                let tok = if raw { self.raw_string(start, inner)? } else { self.string(start)? };
                 out.push(Token { tok, span: self.since(start) });
                 continue;
             }
@@ -306,6 +307,31 @@ impl Lexer {
         }
     }
 
+    /// `"""..."""`: qochirish belgilari va `{}` yo'q, umumiy chekinish olib tashlanadi.
+    fn raw_string(&mut self, start: Span, inner: bool) -> Result<Tok, Diag> {
+        for _ in 0..3 {
+            self.bump();
+        }
+        let mut text = String::new();
+        loop {
+            if self.end() {
+                return Err(err("E0102", start, "`\"\"\"` bilan ochilgan satr yopilmagan"));
+            }
+            if inner && self.peek(0) == '\n' {
+                return Err(err("E0102", start, "satr ichidagi ifoda bir qatorda bo'lishi kerak"));
+            }
+            // Uchtadan ko'p qo'shtirnoqda oxirgi uchtasi yopadi.
+            if (0..3).all(|k| self.peek(k) == '"') && self.peek(3) != '"' {
+                break;
+            }
+            text.push(self.bump());
+        }
+        for _ in 0..3 {
+            self.bump();
+        }
+        Ok(Tok::Str(vec![Part::Lit(dedent(&text.replace("\r\n", "\n")))]))
+    }
+
     fn string(&mut self, start: Span) -> Result<Tok, Diag> {
         self.bump();
         let mut parts = Vec::new();
@@ -366,4 +392,37 @@ impl Lexer {
         }
         Ok(Tok::Str(parts))
     }
+}
+
+/// Ochuvchi qo'shtirnoqdan keyingi bo'sh qator, yopuvchisi turgan bo'sh qator va umumiy chekinishsiz matn.
+fn dedent(text: &str) -> String {
+    let mut lines: Vec<&str> = text.split('\n').collect();
+    if lines.len() == 1 {
+        return text.to_string();
+    }
+    let blank = |l: &str| l.trim().is_empty();
+    // Qo'shtirnoq bilan bir qatorda boshlangan matnning chekinishi yo'q.
+    let first = usize::from(!blank(lines[0]));
+    if first == 0 {
+        lines.remove(0);
+    }
+    if lines.len() > 1 && blank(lines[lines.len() - 1]) {
+        lines.pop();
+    }
+    let lead = |l: &str| l.len() - l.trim_start().len();
+    let mut common: Option<&str> = None;
+    for l in lines[first..].iter().filter(|l| !blank(l)) {
+        let own = &l[..lead(l)];
+        common = Some(match common {
+            None => own,
+            Some(c) => &c[..c.char_indices().zip(own.chars()).take_while(|((_, a), b)| a == b).map(|((i, a), _)| i + a.len_utf8()).last().unwrap_or(0)],
+        });
+    }
+    let cut = common.map_or(0, str::len);
+    let strip = |(i, l): (usize, &&str)| match (blank(l), i < first) {
+        (true, _) => String::new(),
+        (_, true) => l.to_string(),
+        _ => l[cut..].to_string(),
+    };
+    lines.iter().enumerate().map(strip).collect::<Vec<_>>().join("\n")
 }

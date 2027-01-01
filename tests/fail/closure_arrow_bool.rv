@@ -1,0 +1,3 @@
+fn main() {
+    print([1].filter(fn(x) => x + 1)) // xato: E0301
+}

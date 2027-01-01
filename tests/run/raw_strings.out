@@ -1,0 +1,10 @@
+select id,
+  name from "users"
+
+where x = '{y}' and z = '\n'
+---
+{"a": [1, "\d+"]} 0 "qo'shtirnoq"
+ichida: 3
+oxirgi qator
+    ochiq|
+select "x" from {t}

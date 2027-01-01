@@ -1,0 +1,13 @@
+["Ali", "G'ani"]
+true false 2
+true some(User(id: 7, name: "Vali", active: false))
+[[3, 6], [9]] [2, 4]
+bbb
+2
+["kichik", "kichik", "katta"]
+[some(2), none]
+son 1
+son 2
+blok 3
+[3, 2, 1]
+13 13

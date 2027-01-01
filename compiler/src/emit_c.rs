@@ -786,7 +786,7 @@ impl<'a> Gen<'a> {
                     w!(s, "    for (int64_t i = 0; i < x->len; i++) r->data[r->len++] = {f}(x->data[i]);");
                     w!(s, "    return mk_{j}_5(r);");
                 } else {
-                    w!(s, "    if (j.tag == 4 && json_row_open(&j)) {{\n        bool ok = unjson_{m}(j, out, e);\n        release_{j}(j);\n        return ok;\n    }}");
+                    w!(s, "    if (j.tag == 4 && json_row_open(&j)) {{\n        int row = json_row;\n        json_row = 2;\n        bool ok = unjson_{m}(j, out, e);\n        json_row = row;\n        release_{j}(j);\n        return ok;\n    }}");
                     // Formada bitta belgilangan qiymat ro'yxat emas, oddiy matn bo'lib keladi.
                     w!(s, "    if (j.tag != 5 && json_soft && j.tag == 4) {{\n        {ec} v;\n        if (!{f}(j, &v, e)) return false;");
                     w!(s, "        *out = new_{m}(1);\n        (*out)->data[(*out)->len++] = v;\n        return true;\n    }}");
@@ -803,7 +803,7 @@ impl<'a> Gen<'a> {
                     w!(s, "    {jm}* r = retain_{jm}(&empty_{jm});\n    for (int64_t i = 0; i < x->used; i++)");
                     w!(s, "        if (x->ents[i].h) set_{jm}(&r, x->ents[i].k, {f}(x->ents[i].v));\n    return mk_{j}_6(r);");
                 } else {
-                    w!(s, "    if (j.tag == 4 && json_row_open(&j)) {{\n        bool ok = unjson_{m}(j, out, e);\n        release_{j}(j);\n        return ok;\n    }}");
+                    w!(s, "    if (j.tag == 4 && json_row_open(&j)) {{\n        int row = json_row;\n        json_row = 2;\n        bool ok = unjson_{m}(j, out, e);\n        json_row = row;\n        release_{j}(j);\n        return ok;\n    }}");
                     w!(s, "    if (j.tag != 6) return rv_json_want(e, j, \"obyekt\");\n    {jm}* a = j.u.v6.f0;");
                     w!(s, "    {m}* r = retain_{m}(&empty_{m});\n    for (int64_t i = 0; i < a->used; i++) {{\n        {vc} v;");
                     w!(s, "        if (!a->ents[i].h) continue;\n        if (!{f}(a->ents[i].v, &v, e)) {{");
@@ -839,7 +839,7 @@ impl<'a> Gen<'a> {
                 if to {
                     w!(s, "    {jm}* r = retain_{jm}(&empty_{jm});");
                 } else {
-                    w!(s, "    if (j.tag == 4 && json_row_open(&j)) {{\n        bool ok = unjson_{m}(j, out, e);\n        release_{j}(j);\n        return ok;\n    }}");
+                    w!(s, "    if (j.tag == 4 && json_row_open(&j)) {{\n        int row = json_row;\n        json_row = 2;\n        bool ok = unjson_{m}(j, out, e);\n        json_row = row;\n        release_{j}(j);\n        return ok;\n    }}");
                     w!(s, "    if (j.tag != 6) return rv_json_want(e, j, \"obyekt\");\n    {jm}* a = j.u.v6.f0;\n    {j}* v;\n    int n = 0;");
                 }
                 for (k, f) in fs.iter().enumerate() {
@@ -851,7 +851,8 @@ impl<'a> Gen<'a> {
                         continue;
                     }
                     w!(s, "    v = json_field(a, {key});");
-                    if let Type::Enum(OPTION, _) = f {
+                    let default = self.p.defaults.get(&(*i, k)).map(|&id| self.fn_name(id, a.clone()));
+                    if let (Type::Enum(OPTION, _), None) = (f, &default) {
                         w!(s, "    if (!v) out->f{k} = mk_{}_1();\n    else", self.mangle(f));
                     } else if code {
                         w!(s, "    if (!v) out->f{k} = 0;\n    else");
@@ -864,8 +865,11 @@ impl<'a> Gen<'a> {
                         if let Some(v) = &soft {
                             w!(s, "    if (!v && json_soft) out->f{k} = {v};\n    else");
                         }
+                        if let Some(d) = &default {
+                            w!(s, "    if (!v && json_row != 1) out->f{k} = {d}();\n    else");
+                        }
                         w!(s, "    if (!v) {{\n        rv_json_missing(e);\n        goto bad;\n    }}");
-                        if soft.is_some() {
+                        if soft.is_some() || default.is_some() {
                             w!(s, "    else");
                         }
                     }
@@ -956,11 +960,15 @@ impl<'a> Gen<'a> {
         self.frames.clear();
         self.owned_locals.clear();
         self.tmp = 0;
-        let mut ps = Vec::new();
+        let (mut ps, mut calls) = (Vec::new(), String::new());
         for i in 0..self.f.params {
             let t = self.ty(&self.f.locals[i].ty);
             let star = if self.f.locals[i].inout { "*" } else { "" };
-            ps.push(format!("{}{star} {}", self.cty(&t), self.local(i)));
+            let l = self.local(i);
+            ps.push(format!("{}{star} {l}", self.cty(&t)));
+            if self.fn_param(i) {
+                w!(calls, "__typeof__({l}->call) call_{i} = {l}->call;");
+            }
         }
         let f = self.f;
         if f.captures.is_some() {
@@ -970,7 +978,13 @@ impl<'a> Gen<'a> {
         }
         let ps = if ps.is_empty() { "void".into() } else { ps.join(", ") };
         let ret = self.cty(&self.ret.clone());
-        w!(self.out, "static {ret} {name}({ps}) {{");
+        // Funksiya oladigan funksiya chaqirilgan joyga qo'yilsa, berilgan closure ham sikl ichiga kiradi.
+        let inline = match calls.is_empty() {
+            true => "",
+            false if self.p.core.contains(&id) => "inline __attribute__((always_inline)) ",
+            false => "inline ",
+        };
+        w!(self.out, "static {inline}{ret} {name}({ps}) {{\n{calls}");
         // Muhit chaqiruv davomida tirik: ushlanganlar qarzga olinadi.
         for (k, &i) in f.captures.iter().flatten().enumerate() {
             let t = self.ty(&f.locals[i].ty);
@@ -982,6 +996,12 @@ impl<'a> Gen<'a> {
         }
         w!(self.out, "}}");
         std::mem::take(&mut self.out)
+    }
+
+    /// Parametrdagi funksiya: manzili `call_N` ga bir marta o'qiladi.
+    fn fn_param(&self, i: usize) -> bool {
+        let l = &self.f.locals[i];
+        i < self.f.params && !l.inout && matches!(self.ty(&l.ty), Type::Fn(..))
     }
 
     /// Foydalanuvchining `extern "C"` funksiyasi uchun o'ram: satrlar `char*` ga aylanadi.
@@ -1365,11 +1385,16 @@ impl<'a> Gen<'a> {
                 self.finish(format!("{f}({})", a.join(", ")), ty)
             }
             TKind::CallPtr(f, args) => {
+                let call = match f.kind {
+                    TKind::Local(i) if self.fn_param(i) => Some(format!("call_{i}")),
+                    _ => None,
+                };
                 let f = self.ex(f);
                 let f = if args.iter().any(has_ref) { self.stabilize(f) } else { f };
                 let a = self.args(args);
                 let a: String = a.iter().map(|a| format!(", {a}")).collect();
-                self.finish(format!("{0}->call({0}{a})", f.c), ty)
+                let call = call.unwrap_or_else(|| format!("{}->call", f.c));
+                self.finish(format!("{call}({}{a})", f.c), ty)
             }
             TKind::Builtin(name, args) => self.builtin(name, args, ty, line),
             TKind::Try(x) => {
